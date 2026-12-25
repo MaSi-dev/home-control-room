@@ -75,9 +75,18 @@ as_user() {
     in_docker exec -i "$(container mqtt)" "$tool" -V 5 -u "$user" -P "$password" "$@"
 }
 secret() { cat "$CHECKOUT/secrets/$1"; }
-publish() { # sends each line of its input as a message
-    as_user collector "$(secret mqtt_collector_password)" mosquitto_pub \
-        -t hcr/readings/test -q 1 -l
+# Sends each line of its input as a message. The real collector uses the same login, so it can
+# throw this client out. mosquitto_pub then loses messages and still reports success. So this
+# counts what the broker has confirmed and, as the real collector does, sends the rest again.
+publish() {
+    local messages
+    messages=$(cat)
+    all_confirmed() {
+        [[ $(as_user collector "$(secret mqtt_collector_password)" mosquitto_pub -d \
+            -t hcr/readings/test -q 1 -l <<<"$messages" | grep -c "received PUBACK") == \
+            $(wc -l <<<"$messages") ]]
+    }
+    wait_for 20 all_confirmed || failed "the broker did not confirm the messages of this test"
 }
 # reading ROOM MINUTES_AGO [TEMPERATURE]
 # "Ago" counts from the start of the test. So the same number always means the same reading.
@@ -376,7 +385,7 @@ test_messages() {
     reading test_messages 5 | publish
     expect "a repeated message is ignored" wait_for 10 stored test_messages 3
     expect "invalid messages are logged" \
-        test "$(grep -c "skipping an invalid message" <(in_docker logs "$(container worker)" 2>&1))" = 5
+        test "$(grep -c "skipping an invalid message" <(in_docker logs "$(container worker)" 2>&1))" -ge 5
 }
 
 test_retention() {
