@@ -19,7 +19,7 @@ The first lines appear after 60 seconds. Press Ctrl+C to stop.
 
 ## Read real sensors
 
-1. On a Raspberry Pi with Bluetooth turned on, install uv, clone this repository and
+1. On a Raspberry Pi with Bluetooth turned on, install uv 0.14.0 or newer, clone this repository and
    install the collector:
 
    ```sh
@@ -47,7 +47,22 @@ The first lines appear after 60 seconds. Press Ctrl+C to stop.
    uv run --no-dev govee-collector
    ```
 
-The collector uses active Bluetooth scanning. It never connects to or pairs with a sensor.
+Real sensors need Linux with BlueZ, as on the Pi. The collector uses active Bluetooth
+scanning. It never connects to or pairs with a sensor.
+
+### Check the reception
+
+Add `--debug` to see every 60 seconds how many new advertisements each room received.
+The messages contain no sensor names or addresses:
+
+```text
+DEBUG bedroom: 28 new advertisements in 60 s, last one 1.4 s ago
+DEBUG bathroom: 0 new advertisements in 60 s, last one 95.0 s ago
+```
+
+If you take the batteries out of a sensor, its count must drop to 0 and the seconds must
+keep growing. At most one more line is printed for its room, for the minute in which it
+stopped.
 
 ## Output
 
@@ -73,6 +88,8 @@ Messages go to stderr:
 - A sensor is silent for 10 minutes, or was never seen within 10 minutes after the
   start. This is logged once per silent period, and again when the sensor is back.
 - A sensor sends invalid data or reports an error.
+
+- With `--debug`: the reception per room, see above.
 
 ## Development
 

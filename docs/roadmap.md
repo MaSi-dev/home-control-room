@@ -8,7 +8,7 @@ before the next one starts. The rules are in [AGENTS.md](../AGENTS.md).
 | 1 | Sensor collector: read Govee H5075 sensors, or simulate them | In progress |
 | 2 | Storage | Planned |
 | 3 | Mobile web app with login | Planned |
-| 4 | Humidity incidents | Planned |
+| 4 | Humidity incidents | Planned. Needs protection against imitated sensors first |
 | 5 | Bosch and IKEA devices | Planned |
 | 6 | Camera and trip mode | Planned |
 | 7 | AI adviser with human approval | Planned |
@@ -28,3 +28,18 @@ It then only warns about silent sensors until someone restarts it.
 
 Goal: the collector must recover by itself, or exit with an error so that a system
 service can restart it.
+
+In the same task: limit how often one sensor can log "invalid data" and "valid again".
+A faulty or imitated sensor that alternates between both could fill the log.
+
+### Later
+
+- Lock the version of the build tool (Hatchling). Today only a range is set.
+
+## Before step 4: imitated sensors
+
+Bluetooth names are no proof of identity. Someone nearby could imitate a sensor and send
+false readings, or keep a missing sensor looking alive.
+
+Goal: decide how to detect and handle this, and build it, before readings can create
+incidents. Step 4 must not start earlier.
