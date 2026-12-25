@@ -5,7 +5,8 @@ description = "Smart home control room on a Raspberry Pi 5"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "bleak>=3.1,<4",
+    # Exact version on purpose: NewDataFilter in bluetooth.py relies on internal behaviour.
+    "bleak==3.1.0",
     "pyyaml>=6.0.3,<7",
 ]
 
@@ -14,6 +15,8 @@ govee-collector = "home_control_room.collectors.govee.cli:main"
 
 [dependency-groups]
 dev = [
+    # bleak installs this only on Linux. The BlueZ replay tests need it everywhere.
+    "dbus-fast>=5.2,<6",
     "pytest>=9,<10",
     "ruff>=0.17,<0.18",
 ]

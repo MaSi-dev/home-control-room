@@ -1,15 +1,18 @@
+"""Tests of our own Bluetooth code with a fake scanner. No real Bluetooth is used."""
+
 import asyncio
-import sys
 from types import SimpleNamespace
 
 import pytest
 from bleak.exc import BleakError
 
 from home_control_room.collectors.govee import bluetooth
-from home_control_room.collectors.govee.decoder import GOVEE_COMPANY_ID
 
 NAME = "GVH5075_AB12"
 PAYLOAD = bytes.fromhex("0003215D6400")
+OTHER_PAYLOAD = bytes.fromhex("0080D0EC4B00")
+# Written out on purpose: a wrong company ID in the code must make these tests fail.
+GOVEE = 0xEC88
 
 
 class FakeScanner:
@@ -32,25 +35,37 @@ class FakeScanner:
         self.running = False
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def scanner(monkeypatch):
     monkeypatch.setattr(FakeScanner, "start_error", None)
     monkeypatch.setattr(bluetooth, "BleakScanner", FakeScanner)
+    monkeypatch.setattr(bluetooth, "SUPPORTED", True)
     return FakeScanner
 
 
-def receive(*advertisements):
-    """Send (device name, local name, manufacturer data, RSSI) and return the handled ones."""
+def event(payload=PAYLOAD, *, company=GOVEE, name=NAME, local_name=NAME, rssi=-60, address="one"):
+    """Build the two callback arguments of bleak. Each event has its own data object."""
+    data = {} if payload is None else {company: payload}
+    return (
+        SimpleNamespace(address=address, name=name),
+        SimpleNamespace(
+            local_name=local_name,
+            manufacturer_data=data,
+            rssi=rssi,
+            platform_data=("path", {"ManufacturerData": dict(data)}),
+        ),
+    )
+
+
+def receive(*events):
+    """Send the events and return what reaches the collector."""
     handled = []
 
     async def scenario():
         async with bluetooth.bluetooth_source(lambda *values: handled.append(values)):
             assert FakeScanner.last.running
-            for device_name, local_name, data, rssi in advertisements:
-                FakeScanner.last.callback(
-                    SimpleNamespace(name=device_name),
-                    SimpleNamespace(local_name=local_name, manufacturer_data=data, rssi=rssi),
-                )
+            for arguments in events:
+                FakeScanner.last.callback(*arguments)
 
     asyncio.run(scenario())
     assert not FakeScanner.last.running
@@ -65,43 +80,56 @@ def test_scan_is_active_and_reports_unchanged_advertisements(scanner):
     }
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="BlueZ is only available on Linux")
-def test_bluez_backend_receives_the_duplicate_setting(monkeypatch):
-    created = []
-
-    class RecordingScanner(bluetooth.BleakScanner):
-        def __init__(self, *args, **options):
-            super().__init__(*args, **options)
-            created.append(self)
-
-        async def start(self):
-            raise BleakError("no need to scan")
-
-    monkeypatch.setattr(bluetooth, "BleakScanner", RecordingScanner)
-    with pytest.raises(bluetooth.BluetoothError):
-        receive()
-    assert created[0]._backend._filters["DuplicateData"].value is True
+def test_first_data_of_a_device_is_skipped():
+    assert receive(event(PAYLOAD), event(OTHER_PAYLOAD)) == [(NAME, OTHER_PAYLOAD, -60)]
 
 
-def test_identical_advertisements_are_all_passed_on(scanner):
-    advertisement = (NAME, NAME, {GOVEE_COMPANY_ID: PAYLOAD}, -60)
-    assert receive(advertisement, advertisement) == [(NAME, PAYLOAD, -60)] * 2
+def test_identical_new_advertisements_are_all_passed_on():
+    assert receive(event(), event(), event()) == [(NAME, PAYLOAD, -60)] * 2
 
 
-def test_device_name_is_used_if_the_advertisement_has_no_name(scanner):
-    assert receive((NAME, None, {GOVEE_COMPANY_ID: PAYLOAD}, -60)) == [(NAME, PAYLOAD, -60)]
+def test_repeated_old_data_is_ignored():
+    new = event()
+    assert receive(event(), new, new, new) == [(NAME, PAYLOAD, -60)]
 
 
-def test_irrelevant_events_are_ignored(scanner):
-    assert (
-        receive(
-            (None, None, {GOVEE_COMPANY_ID: PAYLOAD}, -60),  # no name yet
-            (NAME, NAME, {0x004C: PAYLOAD}, -60),  # other company
-            (NAME, NAME, {}, -60),
-            (NAME, NAME, {GOVEE_COMPANY_ID: PAYLOAD}, -127),  # BlueZ cleared old data
-        )
-        == []
-    )
+def test_devices_are_tracked_separately():
+    one, two = event(address="one"), event(address="two", rssi=-70)
+    assert receive(event(address="one"), event(address="two"), one, two, one, two) == [
+        (NAME, PAYLOAD, -60),
+        (NAME, PAYLOAD, -70),
+    ]
+
+
+def test_memory_for_unknown_devices_is_limited():
+    new_data = bluetooth.NewDataFilter()
+    for number in range(3 * new_data.MAX_DEVICES):
+        new_data.is_new(f"device {number}", event()[1])
+        new_data.is_new("real sensor", event()[1])  # keeps advertising during the flood
+    assert len(new_data._last_data) == new_data.MAX_DEVICES
+    assert new_data.is_new("real sensor", event()[1])
+
+
+def test_advertised_name_wins_over_the_cached_device_name():
+    current = event(name="GVH5075_0000", local_name=NAME)
+    assert receive(event(), current) == [(NAME, PAYLOAD, -60)]
+
+
+def test_device_name_is_used_if_the_advertisement_has_no_name():
+    assert receive(event(), event(local_name=None)) == [(NAME, PAYLOAD, -60)]
+
+
+@pytest.mark.parametrize(
+    "irrelevant",
+    [
+        {"name": None, "local_name": None},
+        {"company": 0x004C},
+        {"payload": None},
+        {"rssi": -127},  # BlueZ cleared old data
+    ],
+)
+def test_irrelevant_events_are_ignored(irrelevant):
+    assert receive(event(), event(**irrelevant)) == []
 
 
 @pytest.mark.parametrize("error", [BleakError("no adapter"), FileNotFoundError("no D-Bus")])
@@ -109,3 +137,11 @@ def test_start_failure_is_reported_clearly(scanner, monkeypatch, error):
     monkeypatch.setattr(scanner, "start_error", error)
     with pytest.raises(bluetooth.BluetoothError, match="no "):
         receive()
+
+
+def test_other_systems_do_not_touch_bluetooth(scanner, monkeypatch):
+    monkeypatch.setattr(bluetooth, "SUPPORTED", False)
+    monkeypatch.setattr(scanner, "last", None, raising=False)
+    with pytest.raises(bluetooth.BluetoothError, match="Linux"):
+        receive()
+    assert scanner.last is None
