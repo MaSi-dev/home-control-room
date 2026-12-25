@@ -56,7 +56,12 @@ PROJECT=home-control-room # the other one is hcr-demo
 script() { "$CHECKOUT/deploy/server.sh" "$@"; }
 # The demo runs at the same time, so each project has its own file.
 output() { echo "$WORK/output-$PROJECT"; }
-quietly() { "$@" >"$(output)" 2>&1 || { cat "$(output)" >&2 && return 1; }; }
+quietly() {
+    local result=0
+    "$@" >"$(output)" 2>&1 || result=$?
+    ((result == 0)) || cat "$(output)" >&2
+    return "$result"
+}
 in_docker() { "${DOCKER[@]}" "$@"; }
 container() { echo "$PROJECT-$1-1"; }
 query() {
@@ -75,9 +80,11 @@ publish() { # sends each line of its input as a message
         -t hcr/readings/test -q 1 -l
 }
 # reading ROOM MINUTES_AGO [TEMPERATURE]
+# "Ago" counts from the start of the test. So the same number always means the same reading.
+START=$(date +%s)
 reading() {
     printf '{"time": "%s", "room": "%s", "temperature": %s, "humidity": 50.0, "battery": 90, "rssi": -60}\n' \
-        "$(date -u -d "$2 minutes ago" +%Y-%m-%dT%H:%M:00Z)" "$1" "${3:-20.5}"
+        "$(date -u -d "@$((START - 60 * $2))" +%Y-%m-%dT%H:%M:00Z)" "$1" "${3:-20.5}"
 }
 stored() { # stored ROOM COUNT
     [[ $(query "SELECT count(*) FROM readings JOIN rooms ON rooms.id = room_id WHERE name = '$1'") == "$2" ]]
@@ -128,6 +135,9 @@ test_demo() {
     expect "the demo has only invented rooms" \
         test "$(query "SELECT string_agg(name, ' ' ORDER BY name) FROM rooms")" = \
         "bathroom bedroom living_room"
+
+    test_topics "$(secret demo/mqtt_collector_password)" "$(secret demo/mqtt_worker_password)"
+
     quietly script demo-stop
     refuse "nothing is left of the demo" grep -q hcr-demo <(
         in_docker ps -a
@@ -137,6 +147,25 @@ test_demo() {
         find "$CHECKOUT/secrets"
     )
 }
+
+# What the logins may do. The broker allows one connection per login, so this disturbs the real
+# clients. In the demo, the collector is already stopped and the worker has nothing left to do.
+test_topics() { # test_topics COLLECTOR_PASSWORD WORKER_PASSWORD
+    local result=0
+    # The broker accepts each subscription, but it passes on only what the user may read. So
+    # this client sends a reading and waits for it itself. 27 means that nothing came.
+    quietly as_user collector "$1" mosquitto_rr -q 1 -W 3 \
+        -t hcr/readings/test -e hcr/readings/test -m "$(reading test_topics 1)" || result=$?
+    expect "the collector cannot read messages" test "$result" = 27
+    expect "the same reading arrives in the database" wait_for 10 stored test_topics 1
+    expect "the collector cannot send to other topics" refused_by_broker \
+        collector "$1" mosquitto_pub -q 1 -t hcr/other -m x
+    expect "the worker cannot send messages" refused_by_broker \
+        worker "$2" mosquitto_pub -q 1 -t hcr/readings/test -m x
+}
+# 135 is the answer "not authorized" of MQTT 5.
+refused_by_broker() { grep -q "RC:135" <(as_user "$@" -d 2>&1); }
+
 healthy_file() { in_docker exec "$(container worker)" test -e /tmp/healthy; }
 
 # --- 2. The collector service ---
@@ -184,16 +213,6 @@ test_access() {
         mosquitto_pub -t hcr/readings/test -m x
     refuse "no login with a wrong password" quietly as_user collector wrong \
         mosquitto_pub -t hcr/readings/test -m x
-    # 135 is the answer "not authorized" of MQTT 5.
-    refused_by_broker() {
-        grep -Eq "RC:135|Subscribed .*: 135" <(as_user "$@" -d 2>&1)
-    }
-    expect "the collector cannot read messages" refused_by_broker \
-        collector "$(secret mqtt_collector_password)" mosquitto_sub -W 2 -t hcr/readings/test
-    expect "the collector cannot send to other topics" refused_by_broker \
-        collector "$(secret mqtt_collector_password)" mosquitto_pub -q 1 -t hcr/other -m x
-    expect "the worker cannot send messages" refused_by_broker \
-        worker "$(secret mqtt_worker_password)" mosquitto_pub -q 1 -t hcr/readings/test -m x
     reading test_access 1 | publish
     expect "a reading arrives" wait_for 10 stored test_access 1
 
@@ -255,7 +274,7 @@ test_backup() {
     refuse "a backup is never replaced" quietly script backup "$file"
 
     reading test_later 1 | publish
-    wait_for 10 stored test_later 1
+    expect "a reading after the backup arrives" wait_for 10 stored test_later 1
     head -c "$(($(stat -c %s "$file") * 3 / 4))" "$file" >"$WORK/incomplete.dump"
     refuse "an incomplete backup is refused" quietly script restore "$WORK/incomplete.dump" --yes
     refuse "another file is refused" quietly script restore "$CHECKOUT/README.md" --yes
@@ -267,7 +286,7 @@ test_backup() {
     quietly script backup "$WORK/newer.dump"
     query "DELETE FROM schema_migrations WHERE version = 99"
     reading test_later 2 | publish
-    wait_for 10 stored test_later 2
+    expect "another one arrives" wait_for 10 stored test_later 2
     refuse "a backup of a newer version is refused" quietly script restore "$WORK/newer.dump" --yes
     expect "it says why" grep -q "newer version of the server" "$(output)"
     expect "a failed restore changes nothing" stored test_later 2
@@ -317,7 +336,7 @@ secrets_before=$(cat "$CHECKOUT"/secrets/*)
 pid=$(collector_property MainPID)
 expect "install again" quietly script install
 expect "the passwords are the same" test "$(cat "$CHECKOUT"/secrets/*)" = "$secrets_before"
-refuse "the collector was restarted" test "$(collector_property MainPID)" = "$pid"
+expect "the collector was restarted" test "$(collector_property MainPID)" != "$pid"
 collector_start=$SECONDS
 
 test_demo >"$WORK/demo" 2>&1 &

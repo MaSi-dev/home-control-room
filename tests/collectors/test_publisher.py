@@ -63,6 +63,8 @@ def test_only_unix_sockets_are_used(broker, monkeypatch):
     async def scenario():
         async with create(broker) as publisher:
             publisher.publish("line")
+            await until(lambda: len(broker.published) == 1)
+            publisher.check()  # the task that watches the connection still runs
 
     asyncio.run(scenario())
     assert lines(broker) == ["line"]
