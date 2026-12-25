@@ -1,0 +1,185 @@
+/*
+ * The colours come from real control rooms. Since the 1940s many of them have been painted in a
+ * quiet sea green, because people look at them for hours. The wall is green, the panels are
+ * lighter, and strong colours are only for things that need a look.
+ */
+:root {
+  color-scheme: light;
+
+  --wall: #dde7e0;
+  --panel: #f7faf7;
+  --well: #e9f0eb; /* places for typing and choosing */
+  --line: #c5d3ca;
+  --edge: #6f8479; /* borders of controls, at least 3:1 */
+  --ink: #12241c;
+  --ink-soft: #465a50;
+  --action: #0d5c49;
+  --action-press: #0a4637;
+  --on-action: #ffffff;
+  --alert: #7d4300;
+  --alert-wash: #fbe9c9;
+  --alert-mark: #c97a12;
+  --error: #a3211a;
+  --temperature: #c4501b;
+  --humidity: #1f6d99;
+  --shadow: 0 1px 2px rgb(18 36 28 / 8%), 0 12px 32px -12px rgb(18 36 28 / 25%);
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --radius: 0.75rem;
+  --radius-small: 0.5rem;
+  --gap: 1rem;
+}
+
+/* The night shift. The same values stand twice, because CSS cannot join both conditions. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --wall: #0f1714;
+    --panel: #18221e;
+    --well: #111a16;
+    --line: #2d3c35;
+    --edge: #6d8278;
+    --ink: #e4eee8;
+    --ink-soft: #a0b3a9;
+    --action: #86d3b6;
+    --action-press: #a5e2ca;
+    --on-action: #0a231b;
+    --alert: #f3bf6b;
+    --alert-wash: #33270f;
+    --alert-mark: #dd9a33;
+    --error: #ff9d92;
+    --temperature: #e9814d;
+    --humidity: #5aabd8;
+    --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 16px 40px -12px rgb(0 0 0 / 70%);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --wall: #0f1714;
+  --panel: #18221e;
+  --well: #111a16;
+  --line: #2d3c35;
+  --edge: #6d8278;
+  --ink: #e4eee8;
+  --ink-soft: #a0b3a9;
+  --action: #86d3b6;
+  --action-press: #a5e2ca;
+  --on-action: #0a231b;
+  --alert: #f3bf6b;
+  --alert-wash: #33270f;
+  --alert-mark: #dd9a33;
+  --error: #ff9d92;
+  --temperature: #e9814d;
+  --humidity: #5aabd8;
+  --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 16px 40px -12px rgb(0 0 0 / 70%);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  background: var(--wall);
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.45;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+h1,
+h2,
+h3 {
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: 1.625rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+h2 {
+  font-size: 1.0625rem;
+  font-weight: 620;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+small {
+  font-size: 0.875rem;
+}
+
+table {
+  border-collapse: collapse;
+}
+
+fieldset {
+  border: 0;
+  min-width: 0;
+}
+
+/* The focus goes to a title or to the content only so that reading starts there. */
+h1:focus,
+main:focus {
+  outline: none;
+}
+
+:focus-visible {
+  outline: 3px solid var(--action);
+  outline-offset: 2px;
+}
+
+.icon {
+  width: 1.25em;
+  height: 1.25em;
+  flex: none;
+}
+
+.quiet,
+.page-note,
+.hint {
+  color: var(--ink-soft);
+}
+
+.hint {
+  font-size: 0.875rem;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

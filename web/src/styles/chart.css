@@ -1,0 +1,252 @@
+.charts {
+  margin-top: var(--gap);
+}
+
+.chart.temperature {
+  --series: var(--temperature);
+}
+
+.chart.humidity {
+  --series: var(--humidity);
+}
+
+.chart-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.chart-head p {
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.chart-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-value .value {
+  font-size: 1.75rem;
+  line-height: 1.1;
+}
+
+.chart-value p {
+  white-space: nowrap;
+}
+
+@media (max-width: 17em) {
+  .chart-head {
+    flex-direction: column;
+  }
+
+  .chart-value {
+    text-align: left;
+  }
+
+  .chart-value p {
+    white-space: normal;
+  }
+}
+
+.chart-empty {
+  padding: 2.5rem 0;
+  color: var(--ink-soft);
+  text-align: center;
+}
+
+.plot {
+  /* The chart needs the sideways movement of the finger. Up and down still scrolls the page. */
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: crosshair;
+  border-radius: 0.25rem;
+  transition: opacity 160ms ease;
+}
+
+.plot.waiting {
+  opacity: 0.45;
+}
+
+.plot svg {
+  display: block;
+  overflow: visible;
+}
+
+.grid {
+  stroke: var(--line);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.grid.time,
+.grid.date {
+  stroke-opacity: 0.55;
+}
+
+.tick {
+  fill: var(--ink-soft);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tick.day {
+  fill: var(--ink);
+  font-weight: 560;
+}
+
+.band {
+  fill: var(--series);
+  fill-opacity: 0.2;
+}
+
+.line {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.dot {
+  fill: var(--series);
+}
+
+.dot.ring {
+  stroke: var(--panel);
+  stroke-width: 2;
+}
+
+.cursor {
+  stroke: var(--ink);
+  stroke-width: 1;
+}
+
+.limit {
+  stroke: var(--ink-soft);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.limit-label {
+  fill: var(--ink);
+  stroke: var(--panel);
+  stroke-width: 4;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  font-size: 0.75rem;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin-top: 0.75rem;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.4375rem;
+}
+
+.key-line,
+.key-band {
+  width: 1.125rem;
+  background: var(--series);
+}
+
+.key-line {
+  height: 2px;
+}
+
+.key-limit {
+  width: 1.125rem;
+  border-top: 2px dashed var(--ink-soft);
+}
+
+.key-band {
+  height: 0.75rem;
+  opacity: 0.3;
+}
+
+.charts + details {
+  margin-top: var(--gap);
+}
+
+details.panel {
+  padding-block: 0.25rem;
+}
+
+summary {
+  min-height: 2.75rem;
+  padding: 0.625rem 0;
+  cursor: pointer;
+  font-weight: 560;
+}
+
+details table {
+  width: 100%;
+  margin-bottom: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+caption {
+  padding: 0.25rem 0 0.75rem;
+  color: var(--ink-soft);
+  text-align: left;
+}
+
+th {
+  font-weight: 560;
+}
+
+thead th {
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+th,
+td {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+th + td,
+td + td,
+th + th {
+  padding-left: 0.75rem;
+  text-align: right;
+}
+
+td small {
+  display: block;
+  color: var(--ink-soft);
+}
+
+@media (forced-colors: active) {
+  .band {
+    fill: GrayText;
+  }
+
+  .line {
+    stroke: CanvasText;
+  }
+
+  .dot {
+    fill: CanvasText;
+  }
+
+  .key-line,
+  .key-band {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+}
