@@ -1,0 +1,44 @@
+[project]
+name = "home-control-room"
+version = "0.1.0"
+description = "Smart home control room on a Raspberry Pi 5"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    # Exact version on purpose: NewDataFilter in bluetooth.py relies on internal behaviour.
+    "bleak==3.1.0",
+    "pyyaml>=6.0.3,<7",
+]
+
+[project.scripts]
+govee-collector = "home_control_room.collectors.govee.cli:main"
+
+[dependency-groups]
+dev = [
+    # bleak installs this only on Linux. The BlueZ replay tests need it everywhere.
+    "dbus-fast>=5.2,<6",
+    "pytest>=9,<10",
+    "ruff>=0.17,<0.18",
+]
+
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/home_control_room"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+addopts = ["--import-mode=importlib", "--strict-markers"]
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "S", "DTZ", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]

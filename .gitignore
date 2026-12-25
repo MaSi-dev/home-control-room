@@ -1,0 +1,33 @@
+# Private settings and secrets
+config.local.*
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Real readings, images and logs
+/data/
+/captures/
+*.jsonl
+*.log
+*.db
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+/build/
+/dist/
+*.egg-info/
+
+# Editors, tools and operating systems
+.DS_Store
+.idea/
+.vscode/
+.claude/settings.local.json

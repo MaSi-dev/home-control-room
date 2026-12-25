@@ -1,0 +1,206 @@
+"""Tests of our own Bluetooth code with a fake scanner. No real Bluetooth is used."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from bleak.exc import (
+    BleakBluetoothNotAvailableError,
+    BleakBluetoothNotAvailableReason,
+    BleakDBusError,
+    BleakError,
+)
+
+from home_control_room.collectors.govee import bluetooth
+
+NAME = "GVH5075_AB12"
+PAYLOAD = bytes.fromhex("0003215D6400")
+OTHER_PAYLOAD = bytes.fromhex("0080D0EC4B00")
+# Written out on purpose: a wrong company ID in the code must make these tests fail.
+GOVEE = 0xEC88
+
+
+class FakeScanner:
+    """Stands in for BleakScanner. It has no way to connect or pair."""
+
+    start_error = None
+
+    def __init__(self, callback, **options):
+        type(self).last = self
+        self.callback = callback
+        self.options = options
+        self.running = False
+
+    async def start(self):
+        if self.start_error:
+            raise self.start_error
+        self.running = True
+
+    async def stop(self):
+        self.running = False
+
+
+@pytest.fixture(autouse=True)
+def scanner(monkeypatch):
+    monkeypatch.setattr(FakeScanner, "start_error", None)
+    monkeypatch.setattr(bluetooth, "BleakScanner", FakeScanner)
+    monkeypatch.setattr(bluetooth, "SUPPORTED", True)
+    return FakeScanner
+
+
+def event(payload=PAYLOAD, *, company=GOVEE, name=NAME, local_name=NAME, rssi=-60, address="one"):
+    """Build the two callback arguments of bleak. Each event has its own data object."""
+    data = {} if payload is None else {company: payload}
+    return (
+        SimpleNamespace(address=address, name=name),
+        SimpleNamespace(
+            local_name=local_name,
+            manufacturer_data=data,
+            rssi=rssi,
+            platform_data=("path", {"ManufacturerData": dict(data)}),
+        ),
+    )
+
+
+def receive(*events):
+    """Send the events and return what reaches the collector."""
+    handled = []
+
+    async def scenario():
+        async with bluetooth.bluetooth_source(lambda *values: handled.append(values)):
+            assert FakeScanner.last.running
+            for arguments in events:
+                FakeScanner.last.callback(*arguments)
+
+    asyncio.run(scenario())
+    assert not FakeScanner.last.running
+    return handled
+
+
+def test_scan_is_active_and_reports_unchanged_advertisements(scanner):
+    receive()
+    assert scanner.last.options == {
+        "scanning_mode": "active",
+        "bluez": {"filters": {"DuplicateData": True}},
+    }
+
+
+def test_first_data_of_a_device_is_skipped():
+    assert receive(event(PAYLOAD), event(OTHER_PAYLOAD)) == [(NAME, OTHER_PAYLOAD, -60)]
+
+
+def test_identical_new_advertisements_are_all_passed_on():
+    assert receive(event(), event(), event()) == [(NAME, PAYLOAD, -60)] * 2
+
+
+def test_repeated_old_data_is_ignored():
+    new = event()
+    assert receive(event(), new, new, new) == [(NAME, PAYLOAD, -60)]
+
+
+def test_devices_are_tracked_separately():
+    one, two = event(address="one"), event(address="two", rssi=-70)
+    assert receive(event(address="one"), event(address="two"), one, two, one, two) == [
+        (NAME, PAYLOAD, -60),
+        (NAME, PAYLOAD, -70),
+    ]
+
+
+def test_memory_for_unknown_devices_is_limited():
+    elapsed = 0.0
+    new_data = bluetooth.NewDataFilter(lambda: elapsed)
+    for number in range(3 * new_data.MAX_DEVICES):
+        new_data.is_new(f"device {number}", event()[1])
+        new_data.is_new("real sensor", event()[1])  # keeps advertising during the flood
+        new_data.mark_used("real sensor", real := event()[1])
+    assert len(new_data._used_data) == new_data.MAX_DEVICES
+
+    # A sensor from before the flood and one that appears after it both still work.
+    elapsed = 100.0
+    new_data.mark_used("late sensor", late := event()[1])
+    for address, used in (("real sensor", real), ("late sensor", late)):
+        assert not new_data.is_new(address, used)
+        assert new_data.is_new(address, event()[1])
+    assert len(new_data._used_data) == new_data.MAX_DEVICES
+
+
+def test_data_waits_for_a_missing_name():
+    device, data = event(name=None, local_name=None)
+    named = SimpleNamespace(address=device.address, name=NAME)
+    assert receive(event(), (device, data), (named, data), (named, data)) == [(NAME, PAYLOAD, -60)]
+
+
+def test_advertised_name_wins_over_the_cached_device_name():
+    current = event(name="GVH5075_0000", local_name=NAME)
+    assert receive(event(), current) == [(NAME, PAYLOAD, -60)]
+
+
+def test_device_name_is_used_if_the_advertisement_has_no_name():
+    assert receive(event(), event(local_name=None)) == [(NAME, PAYLOAD, -60)]
+
+
+@pytest.mark.parametrize(
+    "irrelevant",
+    [
+        {"name": None, "local_name": None},
+        {"company": 0x004C},
+        {"payload": None},
+        {"rssi": -127},  # no signal strength
+    ],
+)
+def test_irrelevant_events_are_ignored(irrelevant):
+    assert receive(event(), event(**irrelevant)) == []
+
+
+PRIVATE = f"{NAME} at invented-address sent 0003215d6400"
+
+
+@pytest.mark.parametrize(
+    ("error", "kind", "next_step"),
+    [
+        (BleakError(PRIVATE), "BleakError", "bluetoothctl show"),
+        (FileNotFoundError(PRIVATE), "FileNotFoundError", "systemctl status bluetooth"),
+        (RuntimeError(PRIVATE), "RuntimeError", "bluetoothctl show"),
+        (
+            BleakBluetoothNotAvailableError(PRIVATE, BleakBluetoothNotAvailableReason.POWERED_OFF),
+            "POWERED_OFF",
+            "bluetoothctl power on",
+        ),
+        (
+            BleakDBusError("org.freedesktop.DBus.Error.AccessDenied", [PRIVATE]),
+            "org.freedesktop.DBus.Error.AccessDenied",
+            "group bluetooth",
+        ),
+        (BleakDBusError(PRIVATE, [PRIVATE]), "BleakDBusError", "bluetoothctl show"),
+    ],
+)
+def test_start_failure_gives_type_and_next_step_only(scanner, monkeypatch, error, kind, next_step):
+    monkeypatch.setattr(scanner, "start_error", error)
+    with pytest.raises(bluetooth.BluetoothError) as raised:
+        receive()
+    text = str(raised.value)
+    assert text.startswith(f"{kind}. ")
+    assert next_step in text
+    assert "GVH5075" not in text
+    assert "invented-address" not in text
+    assert "0003215d" not in text
+
+
+def test_stop_failure_is_logged_without_details(scanner, monkeypatch, caplog):
+    async def stop(self):
+        self.running = False
+        raise BleakError(PRIVATE)
+
+    monkeypatch.setattr(scanner, "stop", stop)
+    assert receive() == []
+    assert len(caplog.messages) == 1
+    assert "did not stop cleanly: BleakError. If the next start fails" in caplog.text
+    assert "GVH5075" not in caplog.text
+
+
+def test_other_systems_do_not_touch_bluetooth(scanner, monkeypatch):
+    monkeypatch.setattr(bluetooth, "SUPPORTED", False)
+    monkeypatch.setattr(scanner, "last", None, raising=False)
+    with pytest.raises(bluetooth.BluetoothError, match="Linux"):
+        receive()
+    assert scanner.last is None
