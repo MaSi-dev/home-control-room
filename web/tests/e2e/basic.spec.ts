@@ -75,6 +75,19 @@ test("rooms open with all ranges", async ({ page }) => {
   }
 });
 
+test("tickets open, if there are any", async ({ page }) => {
+  await logIn(page);
+  const answer = page.waitForResponse((one) => one.url().endsWith("/api/tickets?state=all"));
+  await page.getByRole("link", { name: "Tickets", exact: true }).click();
+  await page.getByRole("radio", { name: "All" }).check();
+  const [ticket] = (await (await answer).json()).items;
+  test.skip(!ticket, "There are no tickets.");
+  await page.getByRole("main").getByRole("listitem").getByRole("link").first().click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(/: too humid$/);
+  await expect(page.getByText(ticket.number, { exact: true })).toBeVisible();
+  await expect(page.getByText("System opened the ticket")).toBeVisible();
+});
+
 test("language and appearance are remembered on the device", async ({ page }) => {
   await logIn(page);
   await page.getByRole("link", { name: "Account" }).click();

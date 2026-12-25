@@ -18,7 +18,11 @@ async function showSecret(page: Page) {
 async function isAtStartAsResident(page: Page) {
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("5 rooms need a look");
   await expect(page).toHaveURL(/\/#\/$/);
-  await expect(page.getByRole("navigation").getByRole("link")).toHaveText(["Rooms", "Account"]);
+  await expect(page.getByRole("navigation").getByRole("link")).toHaveText([
+    "Rooms",
+    "Tickets",
+    "Account",
+  ]);
   await expect(page.getByText(SECRET)).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
 }

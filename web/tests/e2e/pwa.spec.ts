@@ -66,7 +66,7 @@ test("nothing from the API is ever stored on the device", async ({ page, openAs 
   await expect(page.getByRole("slider", { name: "Humidity" })).toBeVisible();
   await installed(page);
   await page.reload();
-  for (const path of ["/#/users", "/#/audit", "/#/account"]) {
+  for (const path of ["/#/tickets", "/#/tickets/57", "/#/users", "/#/audit", "/#/account"]) {
     await page.goto(path);
     await expect(page.locator("h1")).toBeVisible();
   }
@@ -138,6 +138,26 @@ test("a new version waits while someone types", async ({ page, server, openAs })
   await page.getByRole("button", { name: "Load it now" }).click();
   await isNew(page);
   await expect(page.getByRole("heading", { name: "Users", level: 1 })).toBeVisible();
+});
+
+test("a new version waits for a comment and for an unsaved choice", async ({
+  page,
+  server,
+  openAs,
+}) => {
+  await openAs("resident", "/#/tickets/57");
+  await installed(page);
+  await page.getByLabel("New comment").fill("Hello");
+  publishNewVersion(server);
+  await setVisible(page, true);
+  await expect(page.getByText("A new version is ready.")).toBeAttached();
+  await expect(page.getByLabel("New comment")).toHaveValue("Hello");
+  await page.getByLabel("New comment").fill("");
+  await page.getByLabel("Priority").selectOption("High");
+  // The app tries again when the page changes.
+  await page.evaluate(() => dispatchEvent(new Event("hashchange")));
+  await expect(page.getByLabel("Priority")).toHaveValue("high");
+  await expect(page.locator("html")).not.toHaveAttribute("data-version");
 });
 
 test("the build has no mock and no invented data", async ({ server, mock }) => {

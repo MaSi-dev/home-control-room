@@ -12,6 +12,10 @@ const PAGES: [name: string, person: "admin" | "temporary" | null, path: string, 
   ["overview", "admin", "/#/", "5 rooms need a look"],
   ["room", "admin", "/#/rooms/3", "Bathroom"],
   ["silent room", "admin", "/#/rooms/4", "Hallway"],
+  ["tickets", "admin", "/#/tickets", "Tickets"],
+  ["closed tickets", "admin", "/#/tickets?state=closed", "Tickets"],
+  ["ticket", "admin", "/#/tickets/57", "Bathroom: too humid"],
+  ["closed ticket", "admin", "/#/tickets/55", "Kitchen: too humid"],
   ["users", "admin", "/#/users", "Users"],
   ["log", "admin", "/#/audit", "Log"],
   ["account", "admin", "/#/account", "Account"],
@@ -33,6 +37,9 @@ for (const [name, person, path, title] of PAGES) {
       await expect(page.getByRole("slider")).toHaveCount(2);
       await page.getByText("Show as a table").click();
     }
+    if (name.includes("ticket")) {
+      await expect(page.locator(".tickets, .history").first()).toBeVisible();
+    }
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
       expect(await violations(page), colorScheme).toEqual([]);
@@ -52,6 +59,16 @@ test("axe finds nothing in dialogs and errors", async ({ page, openAs, mock, exp
     expect(await violations(page), colorScheme).toEqual([]);
     await page.keyboard.press("Escape");
   }
+  await page.goto("/#/rooms/3");
+  await page.getByRole("button", { name: "Change limits" }).click();
+  await page.getByLabel("Open a ticket above (%)").fill("x");
+  await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".field-error")).toHaveCount(1);
+  expect(await violations(page), "limits").toEqual([]);
+  await page.goto("/#/tickets/57");
+  await page.getByRole("button", { name: "Add comment" }).click();
+  await expect(page.locator(".field-error")).toHaveCount(1);
+  expect(await violations(page), "comment").toEqual([]);
   mock.failure = "unavailable";
   await page.goto("/#/audit");
   await expect(page.getByRole("alert")).toBeVisible();
@@ -82,12 +99,15 @@ test("the keyboard is enough", async ({ page, mock, isMobile }) => {
   await expect(page.getByRole("button", { name: "Skip to content" })).toBeInViewport();
   await keys("Enter", "Tab");
   await expect(page.getByRole("link", { name: "Bathroom" })).toBeFocused();
+  await keys("Tab");
+  await expect(page.getByRole("link", { name: "Ticket INC-000057" })).toBeFocused();
+  await keys("Shift+Tab");
   await keys("Enter");
   await expect(page.getByRole("heading", { name: "Bathroom", level: 1 })).toBeFocused();
 
-  // Over the back link. The range is one stop, and the arrow keys change it.
+  // Over the back link and the ticket. The range is one stop, and the arrow keys change it.
   await expect(page.getByRole("slider")).toHaveCount(2);
-  await keys("Tab");
+  await keys("Tab", "Tab");
   await expect(page.getByRole("radio", { name: "24 hours" })).toBeFocused();
   await keys("ArrowRight");
   await expect(page).toHaveURL(/range=7d/);
@@ -107,9 +127,10 @@ test("targets are large enough and nothing is cut off", async ({ page, openAs })
       const problems = await page.evaluate(() => {
         const found: string[] = [];
         if (document.documentElement.scrollWidth > innerWidth) found.push("scrolls sideways");
-        for (const one of document.querySelectorAll<HTMLElement>("a, button, summary, label")) {
-          // The link of a room covers its whole plate. The text of a field is no target.
-          if (one.closest(".plate, .field") || one.matches(".skip")) continue;
+        const targets = "a, button, summary, label, select, textarea";
+        for (const one of document.querySelectorAll<HTMLElement>(targets)) {
+          // The link of a room or a ticket covers its whole box. The text of a field is no target.
+          if (one.matches(".plate h2 a, .tickets h2 a, .field label, .skip")) continue;
           const { width, height } = one.getBoundingClientRect();
           if (height < 44 || width < 44) found.push(`${one.textContent}: ${width} x ${height}`);
         }
@@ -129,7 +150,15 @@ test("calm for people who want less movement", async ({ page, openAs }) => {
   expect(Number.parseFloat(duration)).toBeLessThan(0.001);
 });
 
-for (const path of ["/#/", "/#/rooms/3", "/#/users", "/#/audit", "/#/account"]) {
+for (const path of [
+  "/#/",
+  "/#/rooms/3",
+  "/#/tickets",
+  "/#/tickets/57",
+  "/#/users",
+  "/#/audit",
+  "/#/account",
+]) {
   test(`the menu never covers the element with the focus: ${path}`, async ({
     page,
     openAs,
@@ -139,7 +168,9 @@ for (const path of ["/#/", "/#/rooms/3", "/#/users", "/#/audit", "/#/account"]) 
     // A keyboard can be connected to a phone too.
     await page.setViewportSize({ width: 320, height: 620 });
     await openAs("admin", path);
-    await expect(page.locator(".board, .plot, .list, .log, .person").first()).toBeVisible();
+    await expect(
+      page.locator(".board, .plot, .list, .log, .person, .history").first(),
+    ).toBeVisible();
     for (const key of ["Tab", "Shift+Tab"]) {
       const seen = new Set<string>();
       for (let step = 0; step < 30; step++) {

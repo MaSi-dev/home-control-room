@@ -4,7 +4,17 @@ import { expect, test } from "./fixtures.ts";
 /** The browser itself has text at 200 %, as a person sets it in the settings. */
 test.use({ launchOptions: { args: ["--blink-settings=defaultFontSize=32"] } });
 
-const PAGES = ["/#/", "/#/rooms/3", "/#/rooms/2", "/#/users", "/#/audit", "/#/account"];
+const PAGES = [
+  "/#/",
+  "/#/rooms/3",
+  "/#/rooms/2",
+  "/#/tickets",
+  "/#/tickets/57",
+  "/#/tickets/55",
+  "/#/users",
+  "/#/audit",
+  "/#/account",
+];
 
 /** Texts that are cut off or cover each other, and boxes that are wider than their place. */
 function findProblems(page: Page, within = "body") {
@@ -78,7 +88,10 @@ for (const language of ["en", "de"]) {
           await expect(page.getByRole("slider")).toHaveCount(2);
           await page.locator("summary").click();
           await expect(page.getByRole("table")).toBeVisible();
-        } else await expect(page.locator(".board, .list, .log, .person").first()).toBeVisible();
+        } else
+          await expect(
+            page.locator(".board, .list, .log, .person, .history").first(),
+          ).toBeVisible();
         expect(await findProblems(page), path).toEqual([]);
       }
     });
@@ -106,6 +119,13 @@ for (const language of ["en", "de"]) {
       await submit.click();
       await expect(dialog.locator(".credentials")).toBeVisible();
       await check("new password of an inactive user");
+
+      await page.goto("/#/rooms/3");
+      await page.locator(".limits .button").click();
+      for (const field of await dialog.locator("input").all()) await field.fill("x");
+      await submit.click();
+      await expect(dialog.locator(".field-error")).toHaveCount(3);
+      await check("limits");
     });
   });
 }

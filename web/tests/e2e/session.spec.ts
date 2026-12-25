@@ -116,7 +116,11 @@ test("a login in another tab does not break this one", async ({
 
 test("residents see no pages for admins", async ({ page, mock, openAs }) => {
   await openAs("resident");
-  await expect(page.getByRole("navigation").getByRole("link")).toHaveText(["Rooms", "Account"]);
+  await expect(page.getByRole("navigation").getByRole("link")).toHaveText([
+    "Rooms",
+    "Tickets",
+    "Account",
+  ]);
   for (const path of ["/#/users", "/#/audit"]) {
     await page.goto(path);
     await expect(page.getByRole("heading", { name: "Only for admins" })).toBeVisible();
