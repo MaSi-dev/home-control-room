@@ -162,9 +162,43 @@ test("a refresh does not hide that someone else changed the ticket", async ({
   await page.clock.runFor(31_000);
   await expect(page.getByText("Priority: Critical")).toBeVisible();
   await expect(page.getByLabel("Priority")).toHaveValue("low");
+  // Another choice does not mean that the person has noticed it.
+  await page.getByLabel("Assignee").selectOption("Nobody");
   await save(page);
   await expect(page.getByText(/Someone else changed this ticket/)).toBeVisible();
   expect(mock.ticket(57).priority).toBe("critical");
+});
+
+test("a slow answer does not bring back the old state", async ({ page, openAs }) => {
+  await page.clock.install();
+  await openAs("resident", "/#/tickets/57");
+  await expect(entries(page)).toHaveCount(3);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let answered = () => {};
+  const refresh = new Promise<void>((resolve) => {
+    answered = resolve;
+  });
+  await page.route("**/api/tickets/57", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    answered();
+    await held;
+    await route.fulfill({ response });
+  });
+  await page.clock.runFor(31_000);
+  await refresh;
+  await page.getByLabel("Priority").selectOption("Low");
+  await save(page);
+  await expect(entries(page)).toHaveCount(4);
+  const old = page.waitForResponse((one) => one.request().method() === "GET");
+  release();
+  await (await old).finished();
+  await page.clock.runFor(1000);
+  await expect(entries(page)).toHaveCount(4);
+  await expect(page.getByLabel("Priority")).toHaveValue("low");
 });
 
 test("the system closes a ticket while a person writes", async ({
@@ -189,20 +223,35 @@ test("an assignee who is not active any more stays until someone changes it", as
   page,
   openAs,
   mock,
-  expectProblem,
 }) => {
-  expectProblem(/422 .*\/api\/tickets\/57/);
   mock.ticket(57).assignee = { id: 4, display_name: "Robin" };
-  await openAs("admin", "/#/tickets/57");
+  await openAs("resident", "/#/tickets/57");
   await expect(page.getByLabel("Assignee")).toHaveValue("4");
-  await page.getByLabel("Assignee").selectOption("Alex (you)");
-  // Alex chooses Robin again, but Robin has been removed in the meantime.
-  mock.ticket(57).assignee = null;
-  await page.getByLabel("Assignee").selectOption("Robin");
   await page.getByLabel("Priority").selectOption("Low");
   await save(page);
   await expect(page.getByText("The ticket is saved.")).toBeVisible();
-  await expect(page.getByLabel("Assignee")).toHaveValue("");
+  await expect(page.getByLabel("Assignee")).toHaveValue("4");
+  await page.getByLabel("Assignee").selectOption("Nobody");
+  await save(page);
+  await expect(page.getByText("The ticket is saved.")).toBeVisible();
+  // Now nobody can choose Robin again.
+  await expect(page.getByRole("option", { name: "Robin" })).toHaveCount(0);
+});
+
+test("a person who has just become inactive cannot be chosen", async ({
+  page,
+  openAs,
+  expectProblem,
+}) => {
+  expectProblem(/422 .*\/api\/tickets\/57/);
+  await page.route("**/api/people", (route) =>
+    route.fulfill({ json: { items: [{ id: 4, display_name: "Robin" }] } }),
+  );
+  await openAs("resident", "/#/tickets/57");
+  await page.getByLabel("Assignee").selectOption("Robin");
+  await save(page);
+  await expect(page.getByText("This person cannot be chosen any more.")).toBeVisible();
+  await expect(page.getByLabel("Assignee")).toHaveValue("4");
 });
 
 test("an unknown ticket and a missing connection say so", async ({
