@@ -27,6 +27,12 @@ htmlcov/
 /dist/
 *.egg-info/
 
+# Web app
+node_modules/
+/web/dist/
+/web/test-results/
+/web/playwright-report/
+
 # Editors, tools and operating systems
 .DS_Store
 .idea/

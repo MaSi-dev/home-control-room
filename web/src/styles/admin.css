@@ -1,0 +1,162 @@
+.list {
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem;
+}
+
+.list li + li {
+  border-top: 1px solid var(--line);
+}
+
+.list-main {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.list h2 .quiet {
+  font-weight: 400;
+}
+
+.list p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+
+.list .quiet {
+  font-size: 0.875rem;
+}
+
+.list li.inactive h2 {
+  color: var(--ink-soft);
+}
+
+.tag {
+  padding: 0 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.tag.admin {
+  border-color: var(--action);
+  color: var(--action);
+}
+
+.toast span {
+  display: block;
+  margin-bottom: 1rem;
+  color: var(--action);
+  font-weight: 560;
+}
+
+.aside {
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.with-action .button {
+  margin-top: 0.625rem;
+}
+
+.activate {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+  margin-bottom: 1.25rem;
+}
+
+.credentials {
+  display: grid;
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+  padding: 1rem;
+  border-radius: var(--radius-small);
+  background: var(--well);
+}
+
+.credentials dt {
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.credentials dd {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 1.125rem;
+  overflow-wrap: anywhere;
+}
+
+.person {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.person [role="alert"]:empty {
+  display: none;
+}
+
+.log + .log {
+  margin-top: 1.75rem;
+}
+
+.log h2 {
+  margin-bottom: 0.625rem;
+  font-size: 0.9375rem;
+}
+
+.log ol {
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.log li {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  overflow-wrap: anywhere;
+}
+
+.log li + li {
+  border-top: 1px solid var(--line);
+}
+
+.log time {
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.end {
+  margin-top: var(--gap);
+  text-align: center;
+}
+
+@media (max-width: 20em) {
+  .list li {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .log li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.125rem;
+  }
+}
+
+@media (min-width: 48em) {
+  .list li {
+    padding: 1.125rem 1.5rem;
+  }
+}

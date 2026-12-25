@@ -1,0 +1,232 @@
+import { useEffect, useState } from "preact/hooks";
+import { ApiError } from "../api/client.ts";
+import type { History, HistoryRange, Reading } from "../api/types.ts";
+import { useLanguage } from "../i18n/index.ts";
+import { type Summary, tableRows } from "../lib/chart.ts";
+import { useNow } from "../lib/clock.ts";
+import type { Measure } from "../lib/format.ts";
+import { usePolling } from "../lib/poll.ts";
+import { isFresh, roomName, signalOf, statusOf } from "../lib/rooms.ts";
+import { RANGES, replaceRoute } from "../lib/router.ts";
+import { useStore } from "../lib/store.ts";
+import {
+  isOld,
+  knownHistory,
+  type LoadedHistory,
+  loadHistory,
+  REFRESH,
+  roomsState,
+  serverNow,
+} from "../state/rooms.ts";
+import { Chart } from "../ui/chart.tsx";
+import { Choices } from "../ui/form.tsx";
+import { BackIcon } from "../ui/icons.tsx";
+import { LoadError, Loading, PageTitle } from "../ui/page.tsx";
+import { Age, Battery, SensorStatus } from "../ui/status.tsx";
+
+/** The smallest step of a chart. Asking more often would show nothing new. */
+const CHART_REFRESH = 5 * 60_000;
+
+export function RoomPage({ id, range }: { id: number; range: HistoryRange }) {
+  const { t, format } = useLanguage();
+  const state = useStore(roomsState);
+  const clock = useNow();
+  const room = state.rooms?.find((one) => one.id === id);
+
+  const back = (
+    <a class="back" href="#/">
+      <BackIcon />
+      {t.room.back}
+    </a>
+  );
+  if (!room) {
+    return (
+      <>
+        {back}
+        <PageTitle name={t.nav.overview}>{state.rooms ? t.room.unknown : t.nav.overview}</PageTitle>
+        {state.rooms ? (
+          <p class="page-note">{t.room.unknownText}</p>
+        ) : (
+          !state.problem && <Loading />
+        )}
+      </>
+    );
+  }
+
+  const name = roomName(room.name, t.roomNames);
+  const now = serverNow(state, Math.max(clock, state.receivedAt));
+  const old = isOld(state, clock);
+  const { latest } = room;
+  const status = statusOf(room, now);
+  const help = t.statusHelp[status];
+  return (
+    <>
+      {back}
+      <header class="page-head">
+        <PageTitle name={name}>{name}</PageTitle>
+        <SensorStatus status={status} old={old} />
+      </header>
+      {help && !old && <p class={`explain ${status}`}>{help}</p>}
+      {latest && (
+        <>
+          <Charts id={id} range={range} current={!old && isFresh(latest, now) ? latest : null} />
+          <dl class="facts">
+            <div>
+              <dt>{t.room.lastReading}</dt>
+              <dd>
+                <Age reading={latest} now={now} />
+              </dd>
+            </div>
+            <div>
+              <dt>{t.room.battery}</dt>
+              <dd>
+                <Battery level={latest.battery} named />
+              </dd>
+            </div>
+            <div>
+              <dt>{t.room.signal}</dt>
+              <dd>
+                {t.room.signals[signalOf(latest.rssi)]}{" "}
+                <span class="quiet">({format.axisNumber(latest.rssi)} dBm)</span>
+              </dd>
+            </div>
+          </dl>
+        </>
+      )}
+    </>
+  );
+}
+
+interface ChartsProps {
+  id: number;
+  range: HistoryRange;
+  /** The latest reading, only while it says something about now. */
+  current: Reading | null;
+}
+
+function Charts({ id, range, current }: ChartsProps) {
+  const { t, format } = useLanguage();
+  const state = useStore(roomsState);
+  const [shown, setShown] = useState<LoadedHistory | null>(() => knownHistory(id, range));
+  const [error, setError] = useState<ApiError | null>(null);
+  const [table, setTable] = useState(false);
+
+  async function load() {
+    try {
+      const loaded = await loadHistory(id, range);
+      // The answer can be for a range that is not chosen any more.
+      if (wanted.current === range) {
+        setShown(loaded);
+        setError(null);
+      }
+      return CHART_REFRESH;
+    } catch (reason) {
+      if (wanted.current === range) {
+        setError(reason instanceof ApiError ? reason : new ApiError("unexpected"));
+      }
+      // Sooner than usual, so that the chart recovers together with the rooms.
+      return REFRESH;
+    }
+  }
+  const [wanted] = useState({ current: range });
+  wanted.current = range;
+
+  useEffect(() => {
+    setError(null);
+    const known = knownHistory(id, range);
+    if (known) setShown(known);
+  }, [id, range]);
+  usePolling(load, CHART_REFRESH, range);
+
+  const limits = state.rooms?.find((room) => room.id === id)?.limits;
+  const waiting = shown?.history.range !== range;
+  // Next to an old chart, "now" would be misleading.
+  const latest = error ? null : current;
+  return (
+    <>
+      <Choices
+        legend={t.chart.range}
+        hideLegend
+        look="row"
+        value={range}
+        choices={RANGES.map((value) => ({ value, label: t.chart.ranges[value] }))}
+        onValue={(value) => replaceRoute({ page: "room", id, range: value })}
+      />
+      {error && waiting ? (
+        <LoadError error={error} onRetry={load} />
+      ) : shown ? (
+        <>
+          {error && (
+            <LoadError error={error} onRetry={load}>
+              {t.connection.asOf(format.dateTime(shown.at))}
+            </LoadError>
+          )}
+          <div class="charts" aria-busy={waiting}>
+            <Chart
+              history={shown.history}
+              quantity="temperature"
+              latest={latest}
+              waiting={waiting}
+            />
+            <Chart
+              history={shown.history}
+              quantity="humidity"
+              latest={latest}
+              waiting={waiting}
+              {...(limits && { limits })}
+            />
+          </div>
+          {shown.history.points.length > 0 && (
+            <details class="panel" onToggle={(event) => setTable(event.currentTarget.open)}>
+              <summary>{t.chart.table}</summary>
+              {/* Only when it is open, because it is long. */}
+              {table && <HistoryTable history={shown.history} />}
+            </details>
+          )}
+        </>
+      ) : (
+        <Loading />
+      )}
+    </>
+  );
+}
+
+function HistoryTable({ history }: { history: History }) {
+  const { t, format } = useLanguage();
+  const hours = history.range === "24h";
+  const caption = hours ? t.chart.tableCaption.hours : t.chart.tableCaption.days;
+  const cells = (value: Summary, show: (value: number) => Measure) => (
+    <td>
+      {show(value.average).text}
+      <small>{t.chart.fromTo(show(value.min).value, show(value.max).value)}</small>
+    </td>
+  );
+  return (
+    // With large text the table is wider than a phone. Then only the table moves sideways, and
+    // for that the keyboard must reach it.
+    // biome-ignore lint/a11y/noNoninteractiveTabindex: see above
+    <section class="table" tabIndex={0} aria-label={caption}>
+      <table>
+        <caption>{caption}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{hours ? t.chart.time : t.chart.day}</th>
+            <th scope="col">{t.room.temperature}</th>
+            <th scope="col">{t.room.humidity}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {tableRows(history).map((row) => (
+            <tr key={row.start}>
+              <th scope="row">
+                {hours ? format.weekdayAndTime(row.start) : format.day(row.start)}
+              </th>
+              {cells(row.temperature, format.temperature)}
+              {cells(row.humidity, format.humidity)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}

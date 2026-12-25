@@ -5,6 +5,11 @@ config.local.*
 !.env.example
 data
 captures
+# Large, and made for this computer
+**/node_modules
+web/dist
+web/test-results
+web/playwright-report
 *.jsonl
 *.log
 *.pem

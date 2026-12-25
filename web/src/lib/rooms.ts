@@ -1,0 +1,62 @@
+import type { Reading, Room, RoomStatus } from "../api/types.ts";
+import type { Dictionary } from "../i18n/en.ts";
+
+/** Below this, the battery should be changed soon. */
+export const LOW_BATTERY = 15;
+
+/**
+ * Known names like `living_room` are translated, also with a number behind them. Others are
+ * shown readable: `wine_cellar` becomes "Wine cellar".
+ */
+export function roomName(name: string, known: Dictionary["roomNames"]): string {
+  const words = name
+    .trim()
+    .replace(/[\s_-]+/g, " ")
+    .trim();
+  const [, base = words, number = ""] = /^(.*?)( \d+)?$/.exec(words) ?? [];
+  const key = base.toLowerCase().replace(/['’]/g, "").replaceAll(" ", "_");
+  const translated = Object.hasOwn(known, key) ? known[key as keyof typeof known] : undefined;
+  if (translated) return translated + number;
+  return words.charAt(0).toLocaleUpperCase() + words.slice(1);
+}
+
+export type Issue = "suspicious" | "no_data" | "silent" | "too_humid" | "low_battery";
+
+/** Like in the contract: from this age on, a reading says nothing about now. */
+const SILENT_AFTER = 10 * 60_000;
+
+/** `now` is always the time of the server. */
+export function isFresh(reading: Reading | null, now: number): boolean {
+  return reading !== null && now - Date.parse(reading.measured_at) < SILENT_AFTER;
+}
+
+/** A reading can become too old between two answers of the server. */
+export function statusOf(room: Room, now: number): RoomStatus {
+  return room.status === "ok" && !isFresh(room.latest, now) ? "silent" : room.status;
+}
+
+/** Everything that needs attention, the most important first. */
+export function issuesOf(room: Room, now: number): Issue[] {
+  const issues: Issue[] = [];
+  const status = statusOf(room, now);
+  if (status !== "ok") issues.push(status);
+  if (isTooHumid(room, now)) issues.push("too_humid");
+  if (room.latest && room.latest.battery <= LOW_BATTERY) issues.push("low_battery");
+  return issues;
+}
+
+/**
+ * Only with a fresh value, and not only for a silent sensor: a suspicious one can also have a
+ * `latest` that is hours old.
+ */
+export function isTooHumid({ latest, limits }: Room, now: number): boolean {
+  return latest !== null && isFresh(latest, now) && latest.humidity > limits.open_above;
+}
+
+export type Signal = "good" | "medium" | "weak";
+
+/** Rough steps for the signal strength of Bluetooth, in dBm. */
+export function signalOf(rssi: number): Signal {
+  if (rssi >= -70) return "good";
+  return rssi >= -85 ? "medium" : "weak";
+}
