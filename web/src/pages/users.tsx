@@ -4,8 +4,8 @@ import type { Role, SessionUser, User, UserChangeRequest } from "../api/types.ts
 import { useLanguage } from "../i18n/index.ts";
 import { generatePassword } from "../lib/password.ts";
 import { api } from "../state/session.ts";
-import { Dialog } from "../ui/dialog.tsx";
-import { Choices, checkText, Field, Form, SubmitButton, useAction } from "../ui/form.tsx";
+import { Dialog, DialogButtons } from "../ui/dialog.tsx";
+import { Choices, checkText, Field, Form, useAction } from "../ui/form.tsx";
 import { PlusIcon } from "../ui/icons.tsx";
 import { LoadError, Loading, PageTitle } from "../ui/page.tsx";
 
@@ -413,20 +413,6 @@ function TemporaryPassword(props: InputProps<string>) {
       <button type="button" class="button" onClick={() => props.onValue(generatePassword())}>
         {t.users.generate}
       </button>
-    </div>
-  );
-}
-
-function DialogButtons(props: { busy: boolean; submit: string; onClose: () => void }) {
-  const { t } = useLanguage();
-  return (
-    <div class="buttons">
-      <button type="button" class="button" onClick={props.onClose}>
-        {t.cancel}
-      </button>
-      <SubmitButton busy={props.busy} busyText={t.saving}>
-        {props.submit}
-      </SubmitButton>
     </div>
   );
 }

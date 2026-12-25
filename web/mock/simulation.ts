@@ -2,6 +2,7 @@ import type {
   History,
   HistoryPoint,
   HistoryRange,
+  HumidityLimits,
   Reading,
   Room,
   RoomStatus,
@@ -31,7 +32,11 @@ export interface SimulatedRoom {
   suspicious?: boolean;
   empty?: boolean;
   shower?: boolean;
+  /** Only if they are different from the normal ones. */
+  limits?: HumidityLimits;
 }
+
+export const LIMITS: HumidityLimits = { open_above: 65, close_below: 60, minutes: 30 };
 
 export const ROOMS: readonly SimulatedRoom[] = [
   {
@@ -204,7 +209,7 @@ export function simulatedRooms(rooms: readonly SimulatedRoom[], now: number): Ro
       name: room.name,
       status: statusOf(room, latest, now),
       latest,
-      limits: { open_above: 65, close_below: 60, minutes: 30 },
+      limits: room.limits ?? LIMITS,
       open_ticket: null,
     };
   });

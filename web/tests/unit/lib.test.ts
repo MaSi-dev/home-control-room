@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Room } from "../../src/api/types.ts";
+import type { Page, Room, Ticket } from "../../src/api/types.ts";
 import { de } from "../../src/i18n/de.ts";
 import { en } from "../../src/i18n/en.ts";
-import { checkField } from "../../src/lib/fields.ts";
+import { fieldName, valueText } from "../../src/lib/changes.ts";
+import { checkField, readLimits } from "../../src/lib/fields.ts";
+import { createFormat } from "../../src/lib/format.ts";
 import { generatePassword } from "../../src/lib/password.ts";
 import { startPolling } from "../../src/lib/poll.ts";
 import { isFresh, issuesOf, isTooHumid, roomName, statusOf } from "../../src/lib/rooms.ts";
 import { href, parseRoute } from "../../src/lib/router.ts";
 import { chooseAppearance, chooseLanguage } from "../../src/lib/settings.ts";
 import { createStore } from "../../src/lib/store.ts";
+import { withFreshPage } from "../../src/lib/tickets.ts";
 import { fieldText } from "../../src/ui/form.tsx";
 
 describe("router", () => {
@@ -18,6 +21,12 @@ describe("router", () => {
     ["#/rooms/3", { page: "room", id: 3, range: "24h" }],
     ["#/rooms/3?range=30d", { page: "room", id: 3, range: "30d" }],
     ["#/rooms/3?range=1y", { page: "room", id: 3, range: "24h" }],
+    ["#/tickets", { page: "tickets", state: "open" }],
+    ["#/tickets?state=closed", { page: "tickets", state: "closed" }],
+    ["#/tickets?state=new", { page: "tickets", state: "open" }],
+    ["#/tickets/7", { page: "ticket", id: 7 }],
+    ["#/tickets/x", { page: "not_found" }],
+    ["#/tickets/7/comments", { page: "not_found" }],
     ["#/users", { page: "users" }],
     ["#/audit", { page: "audit" }],
     ["#/account", { page: "account" }],
@@ -30,12 +39,19 @@ describe("router", () => {
     expect(parseRoute(hash)).toEqual(expected);
   });
 
-  it.each(["#/", "#/rooms/3", "#/rooms/12?range=7d", "#/users", "#/audit", "#/account"])(
-    "writes %s as it reads it",
-    (hash) => {
-      expect(href(parseRoute(hash))).toBe(hash);
-    },
-  );
+  it.each([
+    "#/",
+    "#/rooms/3",
+    "#/rooms/12?range=7d",
+    "#/tickets",
+    "#/tickets?state=all",
+    "#/tickets/7",
+    "#/users",
+    "#/audit",
+    "#/account",
+  ])("writes %s as it reads it", (hash) => {
+    expect(href(parseRoute(hash))).toBe(hash);
+  });
 });
 
 describe("settings", () => {
@@ -114,6 +130,16 @@ describe("issues", () => {
     ]);
     expect(issuesOf(room({}), NOW)).toEqual([]);
   });
+
+  it("knows an open ticket, also of a silent sensor", () => {
+    const open_ticket = { id: 7, number: "INC-000007" };
+    expect(issuesOf(room({ open_ticket }, 90, 5), NOW)).toEqual([
+      "too_humid",
+      "ticket",
+      "low_battery",
+    ]);
+    expect(issuesOf(room({ open_ticket }), OLD)).toEqual(["silent", "ticket"]);
+  });
 });
 
 describe("passwords", () => {
@@ -166,6 +192,69 @@ describe("problems of fields", () => {
     for (const wrong of ["Jo1", "j o", "jörg"]) {
       expect(checkField("username", wrong)).toBe("invalid");
     }
+  });
+});
+
+describe("limits", () => {
+  const typed = (open_above: string, close_below = "60", minutes = "30") =>
+    readLimits({ open_above, close_below, minutes });
+
+  it("reads numbers with a point or a comma", () => {
+    expect(typed("65")).toEqual({ open_above: 65, close_below: 60, minutes: 30 });
+    expect(typed(" 65,5 ", "59.5").open_above).toBe(65.5);
+    expect(typed("65", "59.5").close_below).toBe(59.5);
+  });
+
+  it("refuses everything else", () => {
+    for (const text of ["", "x", "65.55", "6 5", "-65", "1e1", "95.1", "29.9", "65%", "65,"]) {
+      expect(typed(text).open_above, text).toBeNull();
+      expect(typed("65", text).close_below, text).toBeNull();
+    }
+    for (const text of ["", "4", "241", "30.5"]) expect(typed("65", "60", text).minutes).toBeNull();
+    expect(typed("95", "30", "240")).toEqual({ open_above: 95, close_below: 30, minutes: 240 });
+  });
+});
+
+describe("changes", () => {
+  const show = (t: typeof en, locale: string, key: string, value: unknown) =>
+    `${fieldName(t, key)}: ${valueText(t, createFormat(locale), key, value)}`;
+
+  it("are written with the words of the app", () => {
+    const english = (key: string, value: unknown) => show(en, "en-GB", key, value);
+    expect(english("status", ["new", "in_progress"])).toBe("Status: New → In progress");
+    expect(english("priority", ["medium", "high"])).toBe("Priority: Medium → High");
+    expect(english("assignee", [null, "Sam"])).toBe("Assignee: Nobody → Sam");
+    expect(english("minutes", [30, 45])).toBe("Minutes: 30 → 45");
+    expect(english("active", [true, false])).toBe("Can log in: yes → no");
+    expect(show(de, "de-DE", "open_above", [65, 67.5])).toMatch(
+      /^Zu feucht über: 65\s% → 67,5\s%$/,
+    );
+    expect(show(de, "de-DE", "room", "bathroom")).toBe("Raum: Bad");
+  });
+
+  it("show unknown fields and values as they are", () => {
+    expect(show(en, "en-GB", "status", ["new", "constructor"])).toBe("Status: New → constructor");
+    expect(show(en, "en-GB", "constructor", 5)).toBe("constructor: 5");
+    // Nobody can choose this name, but a person can have it.
+    expect(show(en, "en-GB", "assignee", "closed")).toBe("Assignee: closed");
+  });
+});
+
+describe("list of tickets", () => {
+  const page = (ids: number[], next: string | null = null) =>
+    ({ items: ids.map((id) => ({ id })), next }) as unknown as Page<Ticket>;
+
+  it("takes the fresh first page and keeps the older ones", () => {
+    expect(withFreshPage(null, page([3, 2], "2"))).toEqual(page([3, 2], "2"));
+    expect(withFreshPage(page([5, 4, 3, 2], "2"), page([6, 4], "4"))).toEqual(
+      page([6, 4, 3, 2], "2"),
+    );
+    expect(withFreshPage(page([4, 3, 2, 1]), page([6, 5], "5"))).toEqual(page([6, 5, 4, 3, 2, 1]));
+  });
+
+  it("forgets the older ones if the fresh page has everything", () => {
+    expect(withFreshPage(page([5, 4, 3]), page([4]))).toEqual(page([4]));
+    expect(withFreshPage(page([5]), page([]))).toEqual(page([]));
   });
 });
 

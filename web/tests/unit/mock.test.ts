@@ -1,6 +1,15 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { COOKIE, LOGINS, MockApi } from "../../mock/api.ts";
-import type { ErrorBody, History, RoomList, Session, UserList } from "../../src/api/types.ts";
+import type {
+  AuditEntry,
+  ErrorBody,
+  History,
+  Page,
+  RoomList,
+  Session,
+  Ticket,
+  UserList,
+} from "../../src/api/types.ts";
 
 /** The browser tests trust the mock, so the mock itself must follow docs/api.md. */
 const ORIGIN = "http://localhost:1234";
@@ -248,5 +257,103 @@ describe("audit log", () => {
       { action: "login.failed", actor: null, target: null, details: {} },
       { action: "login.failed", actor: null, target: "user:2", details: { username: "sam" } },
     ]);
+  });
+});
+
+describe("tickets", () => {
+  const list = async (query = "") => {
+    const answer = await call("GET", `/tickets${query}`, undefined, await openAs("resident"));
+    return answer.body as Page<Ticket>;
+  };
+
+  it("have pages for each state", async () => {
+    expect((await list()).items.map((one) => one.id)).toEqual([57, 56]);
+    const first = await list("?state=closed");
+    expect(first.items).toHaveLength(50);
+    const second = await list(`?state=closed&before=${first.next}`);
+    expect(second).toMatchObject({ next: null });
+    expect(second.items).toHaveLength(5);
+    expect(second.items[0]).not.toHaveProperty("history");
+  });
+
+  it("belong to the room", async () => {
+    const { body } = await call("GET", "/rooms", undefined, await openAs("resident"));
+    const open = (body as RoomList).items.flatMap(({ name, open_ticket }) =>
+      open_ticket ? [[name, open_ticket.number]] : [],
+    );
+    expect(open).toEqual([
+      ["bathroom", "INC-000057"],
+      ["wine_cellar", "INC-000056"],
+    ]);
+  });
+
+  it("change with the right version, and the log knows it", async () => {
+    const access = await openAs("resident");
+    const change = (body: unknown) => call("PATCH", "/tickets/57", body, access);
+    expect(await change({ version: 2, priority: "high" })).toMatchObject(refused(409, "conflict"));
+    expect(await change({ priority: "high" })).toMatchObject(refused(422, "invalid"));
+    expect(await change({ version: 3, priority: "urgent" })).toMatchObject(refused(422, "invalid"));
+    expect(await change({ version: 3, assignee_id: 4 })).toMatchObject(refused(422, "invalid"));
+    expect(await change({ version: 3 })).toMatchObject({ status: 200, body: { version: 3 } });
+    const answer = await change({ version: 3, priority: "high", assignee_id: null });
+    expect(answer.body).toMatchObject({ version: 4, priority: "high", assignee: null });
+    expect(answer.body.history.at(-1)).toMatchObject({
+      kind: "changed",
+      actor: { id: 2 },
+      changes: { priority: ["medium", "high"], assignee: ["Sam", null] },
+    });
+    const log = await call("GET", "/audit-log", undefined, await openAs("admin"));
+    expect((log.body as Page<AuditEntry>).items[0]).toMatchObject({
+      action: "ticket.changed",
+      target: "ticket:57",
+      details: { number: "INC-000057", room: "bathroom" },
+    });
+  });
+
+  it("can only get comments when they are closed", async () => {
+    const access = await openAs("resident");
+    await call("PATCH", "/tickets/57", { version: 3, status: "closed" }, access);
+    const again = { version: 4, status: "new" };
+    expect(await call("PATCH", "/tickets/57", again, access)).toMatchObject(
+      refused(409, "conflict"),
+    );
+    const comment = await call("POST", "/tickets/57/comments", { text: " Hello " }, access);
+    expect(comment).toMatchObject({ status: 201, body: { version: 5, status: "closed" } });
+    expect(comment.body.history.at(-1).text).toBe("Hello");
+    expect(await call("POST", "/tickets/57/comments", { text: " " }, access)).toMatchObject(
+      refused(422, "invalid"),
+    );
+  });
+});
+
+describe("limits", () => {
+  const limits = { open_above: 70.5, close_below: 55, minutes: 45 };
+
+  it("are changed by admins only", async () => {
+    expect(await call("PUT", "/rooms/3/limits", limits, await openAs("resident"))).toMatchObject(
+      refused(403, "forbidden"),
+    );
+    const access = await openAs("admin");
+    expect(await call("PUT", "/rooms/3/limits", limits, access)).toMatchObject({
+      status: 200,
+      body: { id: 3, limits },
+    });
+  });
+
+  it("follow the rules", async () => {
+    const access = await openAs("admin");
+    for (const wrong of [
+      { open_above: 95.1 },
+      { open_above: 70.55 },
+      { close_below: 70.5 },
+      { close_below: "55" },
+      { minutes: 4 },
+      { minutes: 30.5 },
+    ]) {
+      expect(
+        await call("PUT", "/rooms/3/limits", { ...limits, ...wrong }, access),
+        JSON.stringify(wrong),
+      ).toMatchObject(refused(422, "invalid"));
+    }
   });
 });

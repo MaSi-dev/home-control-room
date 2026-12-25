@@ -1,7 +1,6 @@
 /**
  * The types of docs/api.md, and nothing else. Names and order follow the contract, so this file
  * is easy to compare with docs/openapi.json, or to replace when the backend delivers it.
- * Tickets are part 5 and still missing here.
  */
 
 /** UTC in ISO 8601. */
@@ -105,7 +104,76 @@ export interface History {
   points: HistoryPoint[];
 }
 
+// Tickets
+
+export type TicketState = "open" | "closed" | "all";
+
+export type TicketStatus = "new" | "in_progress" | "on_hold" | "closed";
+
+export type Priority = "critical" | "high" | "medium" | "low";
+
+export interface TicketRoom {
+  id: number;
+  name: string;
+}
+
+export interface TicketDetails extends HumidityLimits {
+  highest_humidity: number;
+}
+
+export interface Ticket {
+  id: number;
+  number: string;
+  kind: "humidity";
+  room: TicketRoom;
+  status: TicketStatus;
+  priority: Priority;
+  assignee: Person | null;
+  opened_at: Time;
+  due_at: Time;
+  overdue: boolean;
+  closed_at: Time | null;
+  version: number;
+  details: TicketDetails;
+}
+
+export interface TicketEntry {
+  id: number;
+  time: Time;
+  /** `null` is the system. */
+  actor: Person | null;
+  kind: "opened" | "changed" | "comment" | "closed";
+  /** The old and the new value of each field. */
+  changes: Record<string, (string | null)[]>;
+  /** What a person has typed. Never show it as HTML. */
+  text: string | null;
+}
+
+export interface TicketWithHistory extends Ticket {
+  history: TicketEntry[];
+}
+
+export interface TicketChangeRequest {
+  version: number;
+  status?: TicketStatus;
+  priority?: Priority;
+  assignee_id?: number | null;
+}
+
+export interface CommentRequest {
+  text: string;
+}
+
 // Users
+
+export interface Person {
+  id: number;
+  display_name: string;
+}
+
+export interface PersonList {
+  items: Person[];
+}
 
 export interface User {
   id: number;
@@ -141,16 +209,11 @@ export interface PasswordResetRequest {
 
 // Audit log
 
-export interface Actor {
-  id: number;
-  display_name: string;
-}
-
 export interface AuditEntry {
   id: number;
   time: Time;
   /** `null` is the system or the command line. */
-  actor: Actor | null;
+  actor: Person | null;
   /** For example `user.created`. New actions can appear at any time, so this is only text. */
   action: string;
   /** For example `user:2`. */

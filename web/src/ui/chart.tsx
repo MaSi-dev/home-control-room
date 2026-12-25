@@ -82,8 +82,8 @@ export function Chart({ history, quantity, latest, limits, waiting }: ChartProps
   });
   const marks = limits
     ? [
-        mark(limits.open_above, t.chart.limitOpen(show(limits.open_above).text), true),
-        mark(limits.close_below, t.chart.limitClose(show(limits.close_below).text), false),
+        mark(limits.open_above, t.chart.limitOpen(format.limit(limits.open_above)), true),
+        mark(limits.close_below, t.chart.limitClose(format.limit(limits.close_below)), false),
       ]
     : [];
 
@@ -158,7 +158,7 @@ export function Chart({ history, quantity, latest, limits, waiting }: ChartProps
                 show(total.min).text,
                 show(total.max).text,
               )}
-              {limits && ` ${t.chart.limitOpen(show(limits.open_above).text)}.`}
+              {limits && ` ${t.chart.limitOpen(format.limit(limits.open_above))}.`}
             </p>
           )}
           <div

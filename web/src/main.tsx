@@ -10,6 +10,7 @@ import "./styles/controls.css";
 import "./styles/rooms.css";
 import "./styles/chart.css";
 import "./styles/admin.css";
+import "./styles/tickets.css";
 
 loadSettings();
 startRouter();
