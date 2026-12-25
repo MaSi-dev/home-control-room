@@ -39,6 +39,9 @@ async def short_run(collector, source):
                 self.add_device(device=other, address=OTHER_ADDRESS, payload=FALSE_PAYLOAD)
                 self.change(ManufacturerData=manufacturer_data(FALSE_PAYLOAD))
                 self.change(ManufacturerData=manufacturer_data())
+            if "REPLAY_DATA" in os.environ:
+                data = bytes.fromhex(os.environ["REPLAY_DATA"])
+                self.change(ManufacturerData=manufacturer_data(data))
             if "REPLAY_LIBRARY_PROBLEMS" in os.environ:
                 library = logging.getLogger("bleak.backends.bluezdbus.manager")
                 library.warning("connection lost: %s", ADDRESS)

@@ -50,7 +50,7 @@ deploy/server.sh demo-stop    # removes it again, with its data
 3. Create your private config file and enter the name, room and address of each sensor:
 
    ```sh
-   cp config.example.yaml config.local.yaml
+   install -m 600 config.example.yaml config.local.yaml    # only you can read it
    nano config.local.yaml
    uv run --no-dev govee-collector --check-config
    ```
@@ -64,7 +64,8 @@ deploy/server.sh demo-stop    # removes it again, with its data
    ```
 
    The addresses of the example do not work. A sensor is matched by the end of its name, so
-   `"AB12"` works too. Git ignores `config.local.yaml`. Never commit real sensor names or addresses.
+   `"AB12"` works too. The room appears in the output and in the database, so it must not contain a
+   sensor name or an address. Git ignores `config.local.yaml`. Never commit real sensor names or addresses.
 
 4. Start the collector:
 
@@ -94,15 +95,15 @@ stopped.
 ### Imitated sensors
 
 Somebody nearby could imitate a sensor. So data counts only if its name **and** its address fit to
-your config file. Readings that jump too far from the last ones are rejected too, because an address
-can also be imitated. In both cases, the log shows one warning for the room, and the
+your config file. Readings that jump too far from those of the last 10 minutes are rejected too,
+because an address can also be imitated. In both cases, the log shows one warning for the room, and the
 [server](#server) notes when it happened.
 
-If you move a sensor to a very different place, its readings may be rejected for 10 minutes. Then
-the new values are accepted. If you replace a sensor, enter its new name and address.
+If you move a sensor to a very different place, such as the balcony, its readings may be rejected for
+about 10 minutes. Then the new values are accepted. If you replace a sensor, enter its new name and address.
 
 This makes an imitation harder, but not impossible: false values close to the real ones are not
-noticed. See [decision 0005](docs/decisions/0005-imitated-sensors.md).
+noticed, and an imitator can stop the readings of a room. The log then shows a warning. See [decision 0005](docs/decisions/0005-imitated-sensors.md).
 
 To see it with invented sensors: `uv run govee-collector --simulate-attack --interval 5`
 

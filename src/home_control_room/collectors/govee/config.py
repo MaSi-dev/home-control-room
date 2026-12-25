@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from home_control_room.mqtt import MAX_ROOM_LENGTH
+from home_control_room.mqtt import MAX_ROOM_LENGTH, names_a_device
 
 # Shorter endings could match a neighbour's sensor by accident.
 MIN_NAME_LENGTH = 4
@@ -65,7 +65,8 @@ def load_sensors(path: Path) -> list[SensorConfig]:
         )
     except FileNotFoundError:
         raise ConfigError(
-            f"{path} not found. Copy config.example.yaml to {path}, or use --simulate."
+            f"{path} not found. Create it with: install -m 600 config.example.yaml {path}, "
+            "or use --simulate."
         ) from None
     except OSError as error:
         raise ConfigError(f"cannot read {path}: {error.strerror}") from None
@@ -96,10 +97,18 @@ def _position(error: yaml.YAMLError) -> str:
 
 
 def _check_sensors(sensors: Mapping[object, object]) -> list[SensorConfig]:
-    checked: list[SensorConfig] = []
-    for number, (name, entry) in enumerate(sensors.items(), start=1):
-        sensor = _check_sensor(f"sensor {number} in the list", name, entry)
-        for other in checked:
+    checked = [
+        _check_sensor(f"sensor {number} in the list", name, entry)
+        for number, (name, entry) in enumerate(sensors.items(), start=1)
+    ]
+    # Before any message that contains a room.
+    for number, sensor in enumerate(checked, start=1):
+        room = sensor.room.casefold()
+        # The last characters are enough to recognise a sensor.
+        if any(other.name_ending[-MIN_NAME_LENGTH:].casefold() in room for other in checked):
+            raise ConfigError(_wrong_room(f"sensor {number} in the list"))
+    for number, sensor in enumerate(checked):
+        for other in checked[:number]:
             if sensor.room == other.room:
                 raise ConfigError(f"room {sensor.room!r} is used more than once")
             rooms = f"rooms {other.room!r} and {sensor.room!r}"
@@ -109,7 +118,6 @@ def _check_sensors(sensors: Mapping[object, object]) -> list[SensorConfig]:
                 raise ConfigError(f"the names for {rooms} match the same sensor")
             if sensor.address == other.address:
                 raise ConfigError(f"the addresses for {rooms} are the same")
-        checked.append(sensor)
     return checked
 
 
@@ -133,13 +141,22 @@ def _check_sensor(which: str, name: object, entry: object) -> SensorConfig:
     )
 
 
+def _wrong_room(which: str) -> str:
+    return (
+        f"{which}: its room contains an address or the name of a sensor. These must stay private, "
+        "but the room appears in the output and in the database. Enter a name such as bedroom."
+    )
+
+
 def _check_room(which: str, room: object) -> str:
     if not isinstance(room, str) or not room.strip():
         raise ConfigError(f"{which} needs a room name")
     if not room.isprintable():
-        raise ConfigError(f"room {room!r} contains a line break or control character")
+        raise ConfigError(f"{which}: its room name contains a line break or control character")
     if len(room) > MAX_ROOM_LENGTH:
         raise ConfigError(f"{which}: its room name is longer than {MAX_ROOM_LENGTH} characters")
+    if names_a_device(room):
+        raise ConfigError(_wrong_room(which))
     return room
 
 

@@ -38,14 +38,15 @@ def test_battery_limits(battery):
 @pytest.mark.parametrize(
     ("payload", "message"),
     [
-        ("", "expected 6 bytes, got 0"),
-        ("0003215D64", "expected 6 bytes, got 5"),
-        ("0003215D640000", "expected 6 bytes, got 7"),
-        ("0003215DE400", "sensor reports an error"),
-        ("0003215D6500", "battery out of range: 101"),
-        ("00FFFFFF6400", "temperature out of range"),
+        ("", "wrong length"),
+        ("0003215D64", "wrong length"),
+        ("0003215D640000", "wrong length"),
+        ("0003215DE400", "the sensor reports an error"),
+        ("0003215D6500", "the battery level is out of range"),
+        ("00FFFFFF6400", "the temperature is out of range"),
     ],
 )
 def test_invalid_data(payload, message):
-    with pytest.raises(DecodeError, match=message):
+    with pytest.raises(DecodeError) as error:
         decode(bytes.fromhex(payload))
+    assert str(error.value) == message  # exactly, because the values must not get into the log

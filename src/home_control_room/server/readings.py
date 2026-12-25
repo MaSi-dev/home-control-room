@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from home_control_room.mqtt import MAX_ROOM_LENGTH
+from home_control_room.mqtt import MAX_ROOM_LENGTH, names_a_device
 
 # The clocks of the sender and the server may differ a little.
 MAX_FUTURE = timedelta(minutes=5)
@@ -67,6 +67,8 @@ def _room(document: dict) -> str:
         raise InvalidMessage("room is not a name")
     if len(room) > MAX_ROOM_LENGTH:
         raise InvalidMessage("room is too long")
+    if names_a_device(room):
+        raise InvalidMessage("room contains an address or the name of a sensor")
     return room
 
 

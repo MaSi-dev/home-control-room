@@ -48,6 +48,19 @@ def test_output_of_the_collector_is_valid():
     assert (reading.room, reading.temperature, reading.humidity) == ("Küche", -5.3, 48.4)
 
 
+@pytest.mark.parametrize("separator", [":", "-", "_", ".", " ", ""])
+def test_room_with_an_address_or_sensor_name_is_not_stored(separator):
+    private = separator.join(["02", "00", "00", "00", "00", "a1"])
+    rejection = {"time": "2030-01-01T11:59:58Z", "reason": "jump"}
+    for room in (private, private.upper(), f"attic {private}", "GVH5075_AB12"):
+        with pytest.raises(InvalidMessage) as error:
+            parse_changed(room=room)
+        assert str(error.value) == "room contains an address or the name of a sensor"
+        with pytest.raises(InvalidMessage, match="room contains an address"):
+            payload = json.dumps(rejection | {"room": room}).encode()
+            parse_rejection(payload, now=NOW, max_age=MAX_AGE)
+
+
 def test_rejection():
     def parse_text(**changes):
         document = {"time": "2030-01-01T11:59:58Z", "room": "attic", "reason": "jump"} | changes

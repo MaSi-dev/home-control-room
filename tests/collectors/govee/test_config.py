@@ -34,8 +34,18 @@ def test_example_config_needs_only_the_real_addresses(tmp_path):
 
 
 def test_missing_file(tmp_path):
-    with pytest.raises(ConfigError, match=r"config\.example\.yaml"):
-        load_sensors(tmp_path / "config.local.yaml")
+    path = tmp_path / "config.local.yaml"
+    with pytest.raises(ConfigError) as error:
+        load_sensors(path)
+    assert f"install -m 600 config.example.yaml {path}," in str(error.value)
+
+
+def test_readme_creates_a_config_file_that_only_its_owner_can_read():
+    text = EXAMPLE.with_name("README.md").read_text(encoding="utf-8")
+    commands = [line.strip() for line in text.splitlines() if " config.example.yaml " in line]
+    assert commands
+    for command in commands:
+        assert command.startswith("install -m 600 config.example.yaml config.local.yaml")
 
 
 @pytest.mark.parametrize(
@@ -92,6 +102,52 @@ def test_invalid_sensors(tmp_path, sensors, message):
     private = f"B12|1234|{ADDRESS[:8]}|00:5E|12:34"
     assert not re.search(private, text, re.IGNORECASE), "it must not name sensors or addresses"
     assert error.value.__suppress_context__ or error.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    "room",
+    [
+        ADDRESS,
+        ADDRESS.lower(),
+        *(
+            ADDRESS.replace(":", separator)
+            for separator in ("-", "_", ".", " ", "", " : ", "\u2013")
+        ),
+        ADDRESS.replace(":", "")[:4] + "." + ADDRESS.replace(":", "")[4:],
+        f"bedroom {address(9)}",  # also the address of another device
+        f"dev_{address(9).replace(':', '_')}",
+        "GVH5075_CD34",
+        "gvh5075 cd34",
+        "bathroom (CD34)",
+        "ab12",
+        "GVH5075_9999",  # not configured
+        "GVH5075",
+        f"{ADDRESS}\n",
+    ],
+)
+def test_room_with_an_address_or_sensor_name_is_refused(tmp_path, room):
+    path = tmp_path / "config.yaml"
+    for entries in (
+        f"{{GVH5075_AB12: {sensor(room, 1)}, CD34: {BATHROOM}}}",
+        f"{{CD34: {BATHROOM}, GVH5075_AB12: {sensor(room, 1)}}}",
+        # Other mistakes at the same time must not show the room either.
+        f"{{GVH5075_AB12: {sensor(room, 1)}, CD34: {sensor(room, 2)}}}",
+        f"{{CD34: {sensor(room, 1)}, GVH5075_AB12: {sensor(room, 1)}}}",
+        f"{{AB12: {sensor(room, 1)}, GVH5075_AB12: {BATHROOM}, CD34: {BATHROOM}}}",
+    ):
+        path.write_text(f"govee: {{sensors: {entries}}}", encoding="utf-8")
+        with pytest.raises(ConfigError, match=r"sensor \d in the list: its room") as error:
+            load_sensors(path)
+        assert room.strip().lower() not in str(error.value).lower()
+
+
+@pytest.mark.parametrize(
+    "room", ["Bad 2", "cafe", "facade 1", "2. Etage, 2. Tür links", "Room 12345", "GVH"]
+)
+def test_other_rooms_are_not_taken_for_an_address(tmp_path, room):
+    path = tmp_path / "config.yaml"
+    path.write_text(f"govee: {{sensors: {{AB12: {sensor(room)}}}}}", encoding="utf-8")
+    assert load_sensors(path)[0].room == room
 
 
 def test_address_may_be_written_in_small_letters(tmp_path):

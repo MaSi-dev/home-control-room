@@ -162,6 +162,17 @@ def test_check_config(tmp_path, monkeypatch, caplog, capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_private_room_never_gets_out(tmp_path, caplog, capsys):
+    for room in (ADDRESS, SENSOR):
+        config = write_config(tmp_path / "config.yaml", SENSOR, room, ADDRESS)
+        for arguments in (["--check-config"], ["--debug"], []):
+            assert cli.main([*arguments, "--config", str(config)]) == 2
+    assert caplog.text.count("its room contains an address or the name of a sensor") == 6
+    output = caplog.text + "".join(capsys.readouterr())
+    assert ADDRESS not in output
+    assert SENSOR not in output
+
+
 @pytest.mark.parametrize("simulation", ["--simulate", "--simulate-attack"])
 def test_check_config_does_not_fit_to_a_simulation(capsys, simulation):
     with pytest.raises(SystemExit):
@@ -181,6 +192,26 @@ def test_attack_leaves_no_addresses_or_values_in_any_output(tmp_path, environmen
     assert f"{ROOM}: ignoring readings that jump too far" in log
     for private in (*bluez_replay.PRIVATE, "35.0", "95.0"):
         assert private not in log
+
+
+@pytest.mark.parametrize(
+    ("payload", "problem", "values"),
+    [
+        ("000A98F16400", "the temperature is out of range", ["69.4", "694", "14.5", "0A98F1"]),
+        ("0080D0EC7B00", "the battery level is out of range", ["123", "-5.3", "48.4", "7B"]),
+        ("0003215DE400", "the sensor reports an error", ["20.5", "14.9", "228", "E4"]),
+        ("0003215D64", "wrong length", ["20.5", "14.9", " 5", "215D"]),
+    ],
+)
+def test_invalid_data_leaves_no_values_in_any_output(tmp_path, payload, problem, values):
+    lines, messages = replay_in_own_process(tmp_path, "--debug", REPLAY_DATA=payload)
+    assert [line["temperature"] for line in lines] == [20.5]  # from the valid data before
+    [message] = [message for message in messages if "invalid" in message]
+    text = message.partition("WARNING ")[2]
+    assert text == f"{ROOM}: ignoring invalid sensor data: {problem}"
+    log = "\n".join(message.split(" ", 2)[2] for message in messages)  # without the time
+    for value in values:
+        assert value.lower() not in log.lower()
 
 
 def test_unexpected_error_shows_no_address(tmp_path):

@@ -23,7 +23,7 @@ _ERROR_FLAG = 0x80
 
 
 class DecodeError(ValueError):
-    """The data is not a valid H5075 reading."""
+    """The data is not a valid H5075 reading. The text never contains any part of the data."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +36,7 @@ class Reading:
 def decode(payload: bytes) -> Reading:
     """Decode the data sent with company ID 0xEC88, without the ID itself."""
     if len(payload) != PAYLOAD_LENGTH:
-        raise DecodeError(f"expected {PAYLOAD_LENGTH} bytes, got {len(payload)}")
+        raise DecodeError("wrong length")
     if payload[4] & _ERROR_FLAG:
         raise DecodeError("the sensor reports an error")
 
@@ -51,7 +51,7 @@ def decode(payload: bytes) -> Reading:
     battery = payload[4]
 
     if not MIN_TEMPERATURE <= temperature <= MAX_TEMPERATURE:
-        raise DecodeError(f"temperature out of range: {temperature} °C")
+        raise DecodeError("the temperature is out of range")
     if battery > 100:
-        raise DecodeError(f"battery out of range: {battery} %")
+        raise DecodeError("the battery level is out of range")
     return Reading(temperature, humidity, battery)
