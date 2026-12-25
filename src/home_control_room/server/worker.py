@@ -1,0 +1,242 @@
+"""Store the readings from the MQTT broker in the database, and delete old ones.
+
+A message is confirmed only after it is in the database. Until then the broker keeps it, also
+while this program or the database does not run. So nothing has to be kept in memory here:
+after each problem, the worker drops both connections and starts again.
+"""
+
+import logging
+import os
+import signal
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import psycopg
+from paho.mqtt.client import Client, MQTTMessage, error_string
+
+from home_control_room.mqtt import (
+    ALL_READINGS,
+    BrokerSettings,
+    SettingsError,
+    create_client,
+    load_broker_settings,
+)
+from home_control_room.server.database import connection_options
+from home_control_room.server.readings import InvalidMessage, Reading, parse
+from home_control_room.server.store import ReadingStore
+
+DEFAULT_RETENTION_DAYS = 365
+MIN_RETENTION_DAYS = 31  # the charts show up to 30 days
+MAX_RETENTION_DAYS = 36_500
+
+# The health check of the container looks at the age of this file.
+HEALTHY_FILE = Path("/tmp/healthy")  # noqa: S108 - a private folder in the container
+CHECK_INTERVAL = 30.0  # seconds
+CLEANUP_INTERVAL = 24 * 3600.0  # seconds
+MAX_BATCH = 100  # messages in one transaction
+RECEIVE_TIMEOUT = 1.0  # seconds; also the longest delay of a clean stop
+RETRY_DELAY = 1.0  # seconds; doubled after each attempt that fails
+MAX_RETRY_DELAY = 30.0  # seconds
+
+logger = logging.getLogger(__name__)
+
+
+class BrokerError(Exception):
+    """There is no working connection to the MQTT broker."""
+
+
+class Worker:
+    def __init__(
+        self,
+        broker: BrokerSettings,
+        open_store: Callable[[], AbstractContextManager[ReadingStore]],
+        *,
+        retention: timedelta,
+        healthy_file: Path = HEALTHY_FILE,
+        retry_delay: float = RETRY_DELAY,
+        utc_now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._broker = broker
+        self._open_store = open_store
+        self._retention = retention
+        self._healthy_file = healthy_file
+        self._retry_delay = retry_delay
+        self._utc_now = utc_now
+        self._stop = threading.Event()
+        self._ready = False  # both connections work
+        self._outage: str | None = None  # what does not work; logged once, not on each attempt
+        self._next_check = 0.0
+        self._next_cleanup = 0.0
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def run(self) -> None:
+        """Work until `stop` is called. Problems with a connection never end this."""
+        delay = self._retry_delay
+        while not self._stop.is_set():
+            try:
+                with self._open_store() as store:
+                    self._work(store)
+            except (psycopg.OperationalError, psycopg.InterfaceError) as error:
+                self._report_outage("database", error)
+            except BrokerError as error:
+                self._report_outage("MQTT broker", error)
+            finally:
+                self._healthy_file.unlink(missing_ok=True)
+            if self._ready:
+                self._ready = False
+                delay = self._retry_delay
+            self._stop.wait(delay)
+            delay = min(2 * delay, MAX_RETRY_DELAY)
+
+    def _report_outage(self, what: str, error: Exception) -> None:
+        if self._outage != what:
+            self._outage = what
+            reason = (str(error).splitlines() or [type(error).__name__])[0]
+            logger.warning("no connection to the %s, trying again: %s", what, reason)
+
+    def _work(self, store: ReadingStore) -> None:
+        messages: list[MQTTMessage] = []
+        with self._session(messages) as client:
+            while not self._stop.is_set():
+                self._receive(client, messages)
+                if messages:
+                    self._save(store, messages)
+                    for message in messages:
+                        client.ack(message.mid, message.qos)
+                    messages.clear()
+                if self._ready:
+                    self._maintain(store)
+
+    @contextmanager
+    def _session(self, messages: list[MQTTMessage]) -> Iterator[Client]:
+        """Connect to the broker. It continues with the messages that were not confirmed."""
+        client = create_client(self._broker, clean_session=False, manual_ack=True)
+        self._refusal = None
+
+        def on_connect(client, userdata, flags, reason, properties) -> None:
+            if reason.is_failure:
+                self._refusal = reason
+            else:
+                client.subscribe(ALL_READINGS, qos=1)
+
+        def on_subscribe(client, userdata, message_id, reasons, properties) -> None:
+            if any(reason.is_failure for reason in reasons):
+                self._refusal = "the subscription was refused"
+            else:
+                self._ready = True
+                self._outage = None
+                self._next_check = 0.0
+                logger.info("connected, storing readings")
+
+        client.on_connect = on_connect
+        client.on_subscribe = on_subscribe
+        client.on_message = lambda client, userdata, message: messages.append(message)
+        try:
+            client.reconnect()
+        except OSError as error:
+            raise BrokerError(error.strerror or type(error).__name__) from None
+        try:
+            yield client
+        finally:
+            client.disconnect()
+
+    def _receive(self, client: Client, messages: list[MQTTMessage]) -> None:
+        """Wait for a message, then also take those that are already there."""
+        timeout = RECEIVE_TIMEOUT
+        count = -1
+        while count < len(messages) < MAX_BATCH:
+            count = len(messages)
+            result = client.loop(timeout)
+            if self._refusal or result:
+                raise BrokerError(self._refusal or error_string(result))
+            timeout = 0.0
+
+    def _save(self, store: ReadingStore, messages: list[MQTTMessage]) -> None:
+        """Store all valid messages. The others are logged and must not come back."""
+        readings = []
+        for message in messages:
+            try:
+                readings.append(
+                    parse(message.payload, now=self._utc_now(), max_age=self._retention)
+                )
+            except InvalidMessage as error:
+                logger.warning("skipping an invalid message: %s", error)
+        if not readings:
+            return
+        try:
+            store.save(readings)
+        except (psycopg.DataError, psycopg.IntegrityError):
+            self._save_one_by_one(store, readings)
+
+    def _save_one_by_one(self, store: ReadingStore, readings: list[Reading]) -> None:
+        for reading in readings:
+            try:
+                store.save([reading])
+            except (psycopg.DataError, psycopg.IntegrityError) as error:
+                # The full text would contain the reading.
+                logger.warning("the database refused a message: %s", type(error).__name__)
+
+    def _maintain(self, store: ReadingStore) -> None:
+        """Delete old readings once a day, and show that everything works."""
+        now = time.monotonic()
+        if now >= self._next_cleanup:
+            deleted = store.delete_older_than(self._utc_now() - self._retention)
+            if deleted:
+                logger.info("deleted %d old readings", deleted)
+            else:
+                self._next_cleanup = now + CLEANUP_INTERVAL
+        if now >= self._next_check:
+            store.check()
+            self._healthy_file.touch()
+            self._next_check = now + CHECK_INTERVAL
+
+
+def load_retention(environment: Mapping[str, str]) -> timedelta:
+    text = environment.get("READINGS_RETENTION_DAYS", "") or str(DEFAULT_RETENTION_DAYS)
+    if not text.isdecimal() or not MIN_RETENTION_DAYS <= int(text) <= MAX_RETENTION_DAYS:
+        raise SettingsError(
+            f"READINGS_RETENTION_DAYS must be a whole number from {MIN_RETENTION_DAYS} "
+            f"to {MAX_RETENTION_DAYS}"
+        )
+    return timedelta(days=int(text))
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        retention = load_retention(os.environ)
+        broker = load_broker_settings(os.environ)
+        if broker is None:
+            raise SettingsError("HCR_MQTT_HOST is missing")
+        options = connection_options(os.environ)
+    except SettingsError as error:
+        logger.error("%s", error)
+        return 2
+
+    @contextmanager
+    def open_store() -> Iterator[ReadingStore]:
+        with psycopg.connect(**options) as connection:
+            yield ReadingStore(connection)
+
+    worker = Worker(broker, open_store, retention=retention)
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: worker.stop())
+    try:
+        worker.run()
+    except psycopg.Error as error:
+        # For example a missing table or right. Trying again would not help, and the broker
+        # keeps the messages. The full text could contain a reading.
+        logger.error("unexpected database error: %s", type(error).__name__)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

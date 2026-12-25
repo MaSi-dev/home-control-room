@@ -1,0 +1,263 @@
+import contextlib
+import json
+import logging
+import threading
+from datetime import UTC, datetime, timedelta
+
+import psycopg
+import pytest
+from support.fake_broker import wait_until
+
+from home_control_room.mqtt import SettingsError
+from home_control_room.server import worker as worker_module
+from home_control_room.server.worker import Worker, load_retention
+
+NOW = datetime(2030, 1, 1, 12, tzinfo=UTC)
+
+# paho leaves it to Python to close a Unix socket whose connection failed.
+pytestmark = pytest.mark.filterwarnings("ignore:unclosed <socket:ResourceWarning")
+
+
+def message(second, room="bedroom"):
+    time = (NOW - timedelta(hours=1) + timedelta(seconds=second)).isoformat()
+    values = {"temperature": 20.5, "humidity": 50.0, "battery": 100, "rssi": -60}
+    return json.dumps({"time": time, "room": room} | values).encode()
+
+
+class FakeStore:
+    """Stands in for ReadingStore. It can be unavailable, or refuse a room."""
+
+    def __init__(self):
+        self.available = True
+        self.error = None
+        self.refused_room = None
+        self.saved = []
+        self.batches = 0
+        self.opened = 0
+        self.old = 0
+        self.limits = []
+
+    @contextlib.contextmanager
+    def open(self):
+        self.opened += 1
+        self.check()
+        yield self
+
+    def check(self):
+        if not self.available:
+            raise psycopg.OperationalError("server is down\nmore details")
+        if self.error:
+            raise self.error
+
+    def save(self, readings):
+        self.check()
+        if any(reading.room == self.refused_room for reading in readings):
+            raise psycopg.errors.CheckViolation("private reading")
+        self.batches += 1
+        self.saved += readings
+
+    def delete_older_than(self, limit):
+        self.limits.append(limit)
+        deleted, self.old = min(self.old, 10), max(self.old - 10, 0)
+        return deleted
+
+
+@pytest.fixture
+def store():
+    return FakeStore()
+
+
+@pytest.fixture
+def healthy_file(tmp_path):
+    return tmp_path / "healthy"
+
+
+@pytest.fixture
+def start(broker, store, healthy_file, monkeypatch, caplog):
+    """Return a function that starts a worker in the background."""
+    monkeypatch.setattr(worker_module, "RECEIVE_TIMEOUT", 0.01)
+    monkeypatch.setattr(worker_module, "MAX_RETRY_DELAY", 0.02)
+    caplog.set_level(logging.INFO)
+    errors = []
+    running = []
+
+    def start(**options):
+        worker = Worker(
+            broker.settings,
+            store.open,
+            **{
+                "retention": timedelta(days=31),
+                "healthy_file": healthy_file,
+                "retry_delay": 0.01,
+                "utc_now": lambda: NOW,
+            }
+            | options,
+        )
+
+        def run():
+            try:
+                worker.run()
+            except Exception as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        running.append((worker, thread))
+        return worker, thread, errors
+
+    yield start
+    for worker, thread in running:
+        worker.stop()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+def test_readings_are_stored_and_then_confirmed(start, broker, store):
+    start()
+    payloads = [message(second) for second in range(250)]
+    broker.deliver(*payloads)
+    wait_until(lambda: len(broker.confirmed) == 250)
+    assert broker.confirmed == payloads
+    assert [reading.measured_at.second for reading in store.saved[:3]] == [0, 1, 2]
+    assert len(store.saved) == 250
+
+
+def test_waiting_messages_are_stored_in_batches(start, broker, store):
+    broker.deliver(*[message(second) for second in range(250)])
+    start()
+    wait_until(lambda: len(broker.confirmed) == 250)
+    assert store.batches < 50
+
+
+def test_nothing_is_confirmed_while_the_database_is_down(start, broker, store, caplog):
+    start()
+    broker.deliver(message(1))
+    wait_until(lambda: len(broker.confirmed) == 1)
+    store.available = False
+    broker.deliver(message(2), message(3))
+    wait_until(lambda: store.opened > 5)
+    assert len(broker.confirmed) == 1
+    store.available = True
+    wait_until(lambda: len(broker.confirmed) == 3)
+    assert [reading.measured_at.second for reading in store.saved] == [1, 2, 3]
+    # Logged once in spite of many attempts.
+    assert caplog.messages == [
+        "connected, storing readings",
+        "no connection to the database, trying again: server is down",
+        "connected, storing readings",
+    ]
+
+
+def test_missing_database_at_the_start(start, broker, store):
+    store.available = False
+    broker.deliver(message(1))
+    start()
+    wait_until(lambda: store.opened > 3)
+    assert broker.logins == 0  # messages stay in the broker until they can be stored
+    store.available = True
+    wait_until(lambda: len(broker.confirmed) == 1)
+
+
+def test_missing_broker_at_the_start_and_later(start, broker, store, caplog):
+    broker.stop()
+    start()
+    wait_until(lambda: store.opened > 3)
+    broker.deliver(message(1))
+    broker.start()
+    wait_until(lambda: len(broker.confirmed) == 1)
+    broker.stop()
+    wait_until(lambda: store.opened > 8)
+    broker.deliver(message(2))
+    broker.start()
+    wait_until(lambda: len(broker.confirmed) == 2)
+    assert len(store.saved) == 2
+    assert sum("no connection to the MQTT broker" in text for text in caplog.messages) == 2
+
+
+def test_invalid_messages_are_skipped_and_do_not_come_back(start, broker, store, caplog):
+    start()
+    broker.deliver(b"private text", message(1), b'{"room": "private"}', message(2))
+    wait_until(lambda: len(broker.confirmed) == 4)
+    assert len(store.saved) == 2
+    assert "skipping an invalid message: not valid JSON" in caplog.messages
+    assert "private" not in caplog.text
+
+
+def test_message_that_the_database_refuses_does_not_block_the_others(start, broker, store, caplog):
+    store.refused_room = "refused"
+    broker.deliver(message(1), message(2, room="refused"), message(3))
+    start()
+    wait_until(lambda: len(broker.confirmed) == 3)
+    assert [reading.room for reading in store.saved] == ["bedroom", "bedroom"]
+    assert "the database refused a message: CheckViolation" in caplog.messages
+    assert "private" not in caplog.text
+
+
+def test_other_database_errors_end_the_worker_without_losing_messages(start, broker, store):
+    store.error = psycopg.errors.InsufficientPrivilege("not allowed")
+    broker.deliver(message(1))
+    _, thread, errors = start()
+    thread.join(timeout=5)
+    assert [type(error) for error in errors] == [psycopg.errors.InsufficientPrivilege]
+    assert broker.confirmed == []
+
+
+@pytest.mark.parametrize("problem", ["login", "subscription"])
+def test_refusal_of_the_broker_is_reported(start, broker, caplog, healthy_file, problem):
+    if problem == "login":
+        broker.settings = type(broker.settings)(
+            broker.settings.address, True, broker.settings.username, "wrong password"
+        )
+    else:
+        broker.refuse_subscription = True
+    start()
+    wait_until(lambda: broker.logins > 3)
+    text = {"login": "Not authorized", "subscription": "the subscription was refused"}[problem]
+    assert caplog.messages == [f"no connection to the MQTT broker, trying again: {text}"]
+    assert not healthy_file.exists()
+
+
+def test_health_file_shows_whether_both_connections_work(
+    start, broker, store, healthy_file, monkeypatch
+):
+    monkeypatch.setattr(worker_module, "CHECK_INTERVAL", 0.01)
+    worker, thread, _ = start()
+    wait_until(healthy_file.exists)
+    store.available = False  # noticed without any message
+    wait_until(lambda: not healthy_file.exists())
+    store.available = True
+    wait_until(healthy_file.exists)
+    broker.stop()
+    wait_until(lambda: not healthy_file.exists())
+    broker.start()
+    wait_until(healthy_file.exists)
+    worker.stop()
+    thread.join(timeout=5)
+    assert not healthy_file.exists()
+
+
+def test_old_readings_are_deleted_completely_and_then_once_a_day(start, broker, store, monkeypatch):
+    store.old = 25
+    start()
+    wait_until(lambda: len(store.limits) == 4)  # 10, 10, 5 and nothing left
+    broker.deliver(message(1))
+    wait_until(lambda: len(broker.confirmed) == 1)
+    assert store.limits == [NOW - timedelta(days=31)] * 4
+
+    monkeypatch.setattr(worker_module, "CLEANUP_INTERVAL", 0.0)
+    broker.drop_connections()  # does not start an extra cleanup
+    broker.deliver(message(2))
+    wait_until(lambda: len(broker.confirmed) == 2)
+    assert len(store.limits) == 4
+
+
+def test_retention_setting():
+    assert load_retention({}) == timedelta(days=365)
+    assert load_retention({"READINGS_RETENTION_DAYS": ""}) == timedelta(days=365)
+    assert load_retention({"READINGS_RETENTION_DAYS": "31"}) == timedelta(days=31)
+
+
+@pytest.mark.parametrize("value", ["30", "0", "-40", "90.5", "one year", "999999999"])
+def test_wrong_retention_is_an_error(value):
+    with pytest.raises(SettingsError, match="whole number from 31"):
+        load_retention({"READINGS_RETENTION_DAYS": value})

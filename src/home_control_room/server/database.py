@@ -1,0 +1,25 @@
+"""Connect to PostgreSQL."""
+
+from collections.abc import Mapping
+
+from home_control_room.mqtt import read_secret
+
+SCHEMA = "hcr"  # our own schema, so that a restore can replace everything in one step
+APP_ROLE = "hcr_app"  # the role of all programs except the migrations
+
+
+def connection_options(environment: Mapping[str, str]) -> dict[str, object]:
+    """Return the arguments for `psycopg.connect`.
+
+    The host, user and database come from PGHOST, PGUSER and PGDATABASE, which PostgreSQL's
+    own library reads.
+    """
+    return {
+        "password": read_secret(environment, "HCR_DB_PASSWORD_FILE"),
+        "autocommit": True,  # transactions are opened explicitly where they are needed
+        "options": f"-c search_path={SCHEMA}",
+        # Notice within seconds that the database is gone.
+        "connect_timeout": 5,
+        "keepalives_idle": 10,
+        "tcp_user_timeout": 20_000,
+    }
