@@ -34,7 +34,7 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _print_line(line: str) -> None:
+def print_line(line: str) -> None:
     print(line, flush=True)
 
 
@@ -59,7 +59,7 @@ class Collector:
         self,
         sensors: Mapping[str, str],
         *,
-        output: Callable[[str], None] = _print_line,
+        output: Callable[[str], None] = print_line,
         report_interval: float = REPORT_INTERVAL,
         silence_limit: float = SILENCE_LIMIT,
         monotonic: Callable[[], float] = time.monotonic,

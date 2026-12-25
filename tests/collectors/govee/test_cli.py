@@ -1,15 +1,18 @@
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from support import bluez_replay
+from support.fake_broker import wait_until
 
 from home_control_room.collectors.govee import bluetooth, cli
 from home_control_room.collectors.govee.collector import Collector, run
@@ -46,7 +49,7 @@ def run_with_config(tmp_path, monkeypatch):
         config = tmp_path / "config.yaml"
         config.write_text(f"govee: {{sensors: {{{SENSOR}: {ROOM}}}}}", encoding="utf-8")
         monkeypatch.setattr(bluetooth, "bluetooth_source", source)
-        monkeypatch.setattr(cli, "Collector", lambda s: Collector(s, report_interval=0.05))
+        monkeypatch.setattr(cli, "Collector", functools.partial(Collector, report_interval=0.05))
         monkeypatch.setattr(cli, "run", short_run)
         assert cli.main(["--config", str(config), *arguments]) == 0
 
@@ -167,7 +170,7 @@ def test_simulation_needs_no_config(tmp_path, monkeypatch):
 
 
 def test_ctrl_c_ends_without_a_traceback(monkeypatch):
-    def interrupted(config, simulate):
+    def interrupted(options):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli, "_collect", interrupted)
@@ -177,3 +180,65 @@ def test_ctrl_c_ends_without_a_traceback(monkeypatch):
 def test_simulation_does_not_load_bluetooth():
     code = "import sys, home_control_room.collectors.govee.cli; sys.exit('bleak' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0  # noqa: S603
+
+
+def test_interval_works_only_with_the_simulation(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--interval", "5"])
+    assert "--interval works only with --simulate" in capsys.readouterr().err
+
+
+@pytest.fixture
+def mqtt_environment(broker, monkeypatch, tmp_path):
+    password = tmp_path / "password"
+    password.write_text(broker.settings.password, encoding="utf-8")
+    monkeypatch.setenv("HCR_MQTT_SOCKET", str(broker.path))
+    monkeypatch.setenv("HCR_MQTT_USERNAME", broker.settings.username)
+    monkeypatch.setenv("HCR_MQTT_PASSWORD_FILE", str(password))
+
+
+def test_printed_lines_also_go_to_the_broker(broker, mqtt_environment, run_with_config, capsys):
+    run_with_config()
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    assert broker.published == [("hcr/readings/govee", lines[0])]
+
+
+# paho leaves it to Python to close a Unix socket whose connection failed.
+@pytest.mark.filterwarnings("ignore:unclosed <socket:ResourceWarning")
+def test_missing_broker_does_not_disturb_the_collector(
+    broker, mqtt_environment, run_with_config, capsys, caplog
+):
+    broker.stop()
+    run_with_config()
+    assert len(capsys.readouterr().out.splitlines()) == 1
+    assert "no connection to the MQTT broker (No such file or directory)" in caplog.text
+
+
+def test_simulation_with_an_interval_goes_to_the_broker(broker, mqtt_environment):
+    """The real program in its own process, stopped as by systemd."""
+    # Programs that a shell runs in the background ignore Ctrl+C, and we would inherit that.
+    code = (
+        "import signal, sys; signal.signal(signal.SIGINT, signal.default_int_handler); "
+        "from home_control_room.collectors.govee.cli import main; "
+        "sys.exit(main(['--simulate', '--interval', '2']))"
+    )
+    with subprocess.Popen(  # noqa: S603
+        [sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as process:
+        try:
+            wait_until(lambda: len(broker.published) >= 3, seconds=15)
+            process.send_signal(signal.SIGINT)
+            output, messages = process.communicate(timeout=10)
+        finally:
+            process.kill()
+    assert process.returncode == 0, messages
+    assert [line for _, line in broker.published] == output.splitlines()
+    rooms = {json.loads(line)["room"] for line in output.splitlines()}
+    assert rooms == {"bedroom", "living_room", "bathroom"}
+
+
+def test_wrong_mqtt_settings_stop_with_an_error(monkeypatch, caplog):
+    monkeypatch.setenv("HCR_MQTT_SOCKET", "/run/mqtt.sock")
+    assert cli.main(["--simulate"]) == 2
+    assert "MQTT settings: HCR_MQTT_USERNAME is missing" in caplog.text

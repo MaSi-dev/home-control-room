@@ -41,6 +41,7 @@ def test_missing_file(tmp_path):
         ('{AB12: "bed\\nroom"}', "line break"),
         ('{AB12: "bed\\eroom"}', "control character"),
         ("{AB12: bedroom, GVH5075_AB12: bathroom}", "match the same sensor"),
+        (f"{{AB12: {'x' * 101}}}", "longer than 100 characters"),
     ],
 )
 def test_invalid_sensors(tmp_path, sensors, message):

@@ -14,6 +14,8 @@ User=govee-collector
 Group=govee-collector
 ExecStart=/opt/home-control-room/current/venv/bin/govee-collector --config /etc/home-control-room/config.local.yaml
 Environment=PYTHONDONTWRITEBYTECODE=1
+# Written by deploy/server.sh. Without this file, the collector only prints its readings.
+EnvironmentFile=-/etc/home-control-room/mqtt.env
 
 # Bluetooth problems end the collector with exit code 1.
 Restart=on-failure
@@ -39,7 +41,8 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 DevicePolicy=closed
-# No network. The local connection to D-Bus is a file (a Unix socket) and still works.
+# No network. The local connections to D-Bus and to the MQTT broker are files (Unix sockets)
+# and still work.
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
 # The rest of the system.

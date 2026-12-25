@@ -5,6 +5,8 @@ from pathlib import Path
 
 import yaml
 
+from home_control_room.mqtt import MAX_ROOM_LENGTH
+
 # Shorter endings could match a neighbour's sensor by accident.
 MIN_NAME_LENGTH = 4
 
@@ -94,6 +96,11 @@ def _check_sensors(sensors: Mapping[object, object]) -> dict[str, str]:
             raise ConfigError(f"sensor {number} in the list needs a room name")
         if not room.isprintable():
             raise ConfigError(f"room {room!r} contains a line break or control character")
+        if len(room) > MAX_ROOM_LENGTH:
+            raise ConfigError(
+                f"the room name of sensor {number} in the list is longer than "
+                f"{MAX_ROOM_LENGTH} characters"
+            )
         if room in checked.values():
             raise ConfigError(f"room {room!r} is used more than once")
         for other, other_room in checked.items():
