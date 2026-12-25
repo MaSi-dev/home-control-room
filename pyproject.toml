@@ -15,8 +15,11 @@ dependencies = [
 [project.optional-dependencies]
 # Only for the containers of the server. The collector on the Pi does not install this.
 server = [
+    "argon2-cffi>=25.1,<26",
+    "fastapi==0.168.5",
     "psycopg[binary]>=3.3,<4",
     "psycopg-pool>=3.3,<4",
+    "uvicorn==0.58.0",
 ]
 
 [project.scripts]
@@ -29,6 +32,7 @@ dev = [
     "dbus-fast>=5.2,<6",
     "pytest>=9,<10",
     "ruff>=0.17,<0.18",
+    "httpx2>=2,<3",
 ]
 
 [build-system]
@@ -51,7 +55,7 @@ line-length = 100
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "S", "DTZ", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+"tests/**" = ["S101", "S105", "S106"]
 # D-Bus types are written as annotations there.
 "tests/support/fake_bluez.py" = ["F722", "F821"]
 # The patterns are easier to read in one line.
