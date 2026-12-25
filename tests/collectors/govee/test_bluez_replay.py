@@ -8,7 +8,15 @@ import asyncio
 
 import pytest
 from dbus_fast import Variant
-from support.bluez_replay import ADAPTER, NAME, PAYLOAD, ReplayManager, install, manufacturer_data
+from support.bluez_replay import (
+    ADAPTER,
+    DEVICE,
+    NAME,
+    PAYLOAD,
+    ReplayManager,
+    install,
+    manufacturer_data,
+)
 
 from home_control_room.collectors.govee import bluetooth
 
@@ -30,7 +38,9 @@ def replay(monkeypatch):
 
         async def main():
             async with bluetooth.bluetooth_source(
-                lambda *values: state.received.append(values), monotonic=lambda: state.elapsed
+                lambda *values: state.received.append(values),
+                name_endings=(NAME,),
+                monotonic=lambda: state.elapsed,
             ):
                 scenario(state, state.bluez)
 
@@ -93,13 +103,32 @@ def test_data_from_before_the_start_does_not_count(replay):
     replay(scenario)
 
 
-def test_first_data_counts_when_it_cannot_be_a_leftover(replay):
+@pytest.mark.parametrize("elapsed", [60, 61, 599.9])
+def test_first_data_counts_when_it_cannot_be_a_leftover(replay, elapsed):
     def scenario(state, bluez):
-        state.elapsed = 60
+        state.elapsed = elapsed
         bluez.add_device()
         assert state.received == [(NAME, PAYLOAD, -60)]
         bluez.change(RSSI=signal(-70))
         assert len(state.received) == 1
+
+    replay(scenario)
+
+
+@pytest.mark.parametrize("missing", ["signal strength", "name"])
+def test_incomplete_first_data_long_after_the_start_is_not_lost(replay, missing):
+    def scenario(state, bluez):
+        state.elapsed = 1000
+        if missing == "name":
+            bluez.add_device(name="Unknown")
+            assert state.received == []
+            bluez.change(Name=Variant("s", NAME))
+        else:
+            bluez.add_device(rssi=-127)
+            assert state.received == []
+            bluez.change(RSSI=signal(-60))
+        bluez.change(RSSI=signal(-66))
+        assert state.received == [(NAME, PAYLOAD, -60)]
 
     replay(scenario)
 
@@ -120,7 +149,9 @@ def test_data_waits_for_a_missing_signal_strength(replay):
 def test_device_that_bluez_removed_and_found_again_counts_as_new(replay):
     def scenario(state, bluez):
         bluez.add_device()
+        assert DEVICE in bluez.scanner.seen_devices
         bluez.remove_device()
+        assert DEVICE not in bluez.scanner.seen_devices  # bleak's callback has run
         assert state.received == []
         bluez.add_device(rssi=-80)
         assert state.received == [(NAME, PAYLOAD, -80)]

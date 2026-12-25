@@ -28,6 +28,7 @@ class ReplayManager(BlueZManager):
         return ADAPTER
 
     async def active_scan(self, adapter_path, filters, on_advertisement, on_removed):
+        self.scanner = on_advertisement.__self__
         self.filters = {name: variant.value for name, variant in filters.items()}
         # Register both callbacks in the same way as the real method.
         removed_callback = DeviceRemovedCallbackAndState(on_removed, adapter_path)
@@ -52,12 +53,12 @@ class ReplayManager(BlueZManager):
         )
         self._parse_msg(message)
 
-    def add_device(self, *, rssi=-60):
+    def add_device(self, *, rssi=-60, name=NAME):
         properties = {
             "Address": Variant("s", ADDRESS),
             "Adapter": Variant("o", ADAPTER),
-            "Alias": Variant("s", NAME),
-            "Name": Variant("s", NAME),
+            "Alias": Variant("s", name),
+            "Name": Variant("s", name),
             "RSSI": Variant("n", rssi),
             "ManufacturerData": manufacturer_data(),
         }

@@ -72,10 +72,11 @@ class NewDataFilter:
     its source code clears the old data first if DuplicateData is on.
     """
 
-    # Limits the memory that a flood of invented device addresses can use.
+    # Limits the memory if someone imitates a configured sensor with many addresses.
     MAX_DEVICES = 1000
-    # BlueZ forgets devices that it no longer receives, by default after 30 seconds. After
-    # this time, the first data of a device cannot be a leftover from before the start.
+    # BlueZ forgets devices that it no longer receives, by default after 30 seconds
+    # (TemporaryTimeout in /etc/bluetooth/main.conf). After this time, the first data of a
+    # device cannot be a leftover from before the start.
     LEFTOVER_PERIOD = 60.0  # seconds
 
     def __init__(self, monotonic: Callable[[], float] = time.monotonic) -> None:
@@ -102,21 +103,28 @@ class NewDataFilter:
 
 @asynccontextmanager
 async def bluetooth_source(
-    handler: AdvertisementHandler, *, monotonic: Callable[[], float] = time.monotonic
+    handler: AdvertisementHandler,
+    *,
+    name_endings: tuple[str, ...],
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> AsyncIterator[None]:
-    """Scan for Govee sensors and pass each new advertisement to the handler."""
+    """Scan for the configured sensors and pass each new advertisement to the handler."""
     if not SUPPORTED:
         raise BluetoothError("real sensors need Linux with BlueZ, use --simulate instead")
 
     new_data = NewDataFilter(monotonic)
 
     def on_change(device: BLEDevice, data: AdvertisementData) -> None:
+        # Other devices are ignored first, so that they cannot push out a real sensor. Data
+        # without a name or signal strength stays unused: the next event may bring it.
+        name = data.local_name or device.name
+        if not name or not name.endswith(name_endings):
+            return
         payload = data.manufacturer_data.get(GOVEE_COMPANY_ID)
         if payload is None or not new_data.is_new(device.address, data):
             return
-        name = data.local_name or device.name
-        if not name or data.rssi == _NO_RSSI:
-            return  # still unused: the next event may bring the missing part
+        if data.rssi == _NO_RSSI:
+            return
         new_data.mark_used(device.address, data)
         handler(name, payload, data.rssi)
 

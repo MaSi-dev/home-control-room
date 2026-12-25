@@ -17,6 +17,9 @@ from home_control_room.collectors.govee.decoder import DecodeError, Reading, dec
 
 REPORT_INTERVAL = 60.0  # seconds
 SILENCE_LIMIT = 600.0  # seconds
+# A faulty sensor counts as repaired after this time without invalid data. Shorter faults
+# in a row are one fault, so they cannot fill the log.
+FAULT_LIMIT = 600.0  # seconds
 
 # Called with the Bluetooth name, the 0xEC88 manufacturer data and the RSSI in dBm.
 AdvertisementHandler = Callable[[str, bytes, int], None]
@@ -41,6 +44,7 @@ class _Sensor:
     seen: bool = False
     silent: bool = False
     faulty: bool = False
+    last_fault: float = 0.0  # monotonic time of the latest invalid data
     received: int = 0  # new advertisements since the last report, for debugging
     # Latest valid reading since the last report, or None if there was none.
     pending: tuple[datetime, Reading, int] | None = None
@@ -90,13 +94,14 @@ class Collector:
         try:
             reading = decode(payload)
         except DecodeError as error:
+            sensor.last_fault = now
             if not sensor.faulty:
                 sensor.faulty = True
                 logger.warning("%s: ignoring invalid sensor data: %s", sensor.room, error)
             return
-        if sensor.faulty:
+        if sensor.faulty and now - sensor.last_fault >= FAULT_LIMIT:
             sensor.faulty = False
-            logger.info("%s: sensor data is valid again", sensor.room)
+            logger.info("%s: sensor data has been valid again for 10 minutes", sensor.room)
         sensor.pending = (self._utc_now(), reading, rssi)
 
     def tick(self) -> None:

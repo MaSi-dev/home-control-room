@@ -67,7 +67,9 @@ def receive(*events):
     handled = []
 
     async def scenario():
-        async with bluetooth.bluetooth_source(lambda *values: handled.append(values)):
+        async with bluetooth.bluetooth_source(
+            lambda *values: handled.append(values), name_endings=("AB12", "EF56")
+        ):
             assert FakeScanner.last.running
             for arguments in events:
                 FakeScanner.last.callback(*arguments)
@@ -139,10 +141,17 @@ def test_device_name_is_used_if_the_advertisement_has_no_name():
     assert receive(event(), event(local_name=None)) == [(NAME, PAYLOAD, -60)]
 
 
+def test_other_devices_cannot_push_out_a_sensor():
+    used = event()
+    others = [event(name="other", local_name=None, address=f"device {i}") for i in range(3000)]
+    assert receive(event(), used, *others, used) == [(NAME, PAYLOAD, -60)]
+
+
 @pytest.mark.parametrize(
     "irrelevant",
     [
         {"name": None, "local_name": None},
+        {"name": "GVH5075_9999", "local_name": "GVH5075_9999"},  # not configured
         {"company": 0x004C},
         {"payload": None},
         {"rssi": -127},  # no signal strength
