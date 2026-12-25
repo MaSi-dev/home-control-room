@@ -3,6 +3,9 @@
 A message is confirmed only after it is in the database. Until then the broker keeps it, also
 while this program or the database does not run. So nothing has to be kept in memory here:
 after each problem, the worker drops both connections and starts again.
+
+It always connects to the broker first. A new broker keeps messages only after the worker has
+subscribed once, so this must also work without a database.
 """
 
 import logging
@@ -38,6 +41,9 @@ MAX_RETENTION_DAYS = 36_500
 HEALTHY_FILE = Path("/tmp/healthy")  # noqa: S108 - a private folder in the container
 CHECK_INTERVAL = 30.0  # seconds
 CLEANUP_INTERVAL = 24 * 3600.0  # seconds
+STEADY_TIME = 3600.0  # seconds without a change of the clock before old readings are deleted
+MAX_CLOCK_CHANGE = 60.0  # seconds; smaller corrections are normal
+SUBSCRIBE_TIMEOUT = 30.0  # seconds
 MAX_BATCH = 100  # messages in one transaction
 RECEIVE_TIMEOUT = 1.0  # seconds; also the longest delay of a clean stop
 RETRY_DELAY = 1.0  # seconds; doubled after each attempt that fails
@@ -50,6 +56,28 @@ class BrokerError(Exception):
     """There is no working connection to the MQTT broker."""
 
 
+class ClockWatch:
+    """Notices when somebody or something sets the clock of the computer.
+
+    With a clock that is wrong by a year, all readings would look old and be deleted. The
+    monotonic clock only counts seconds and cannot be set, so both must stay in step.
+    """
+
+    def __init__(self) -> None:
+        self._difference: float | None = None
+        self._steady_since = 0.0
+
+    def is_steady(self, utc: datetime, monotonic: float) -> bool:
+        """Return whether the clock was not set for a while. Call this often."""
+        difference = utc.timestamp() - monotonic
+        if self._difference is None or abs(difference - self._difference) > MAX_CLOCK_CHANGE:
+            if self._difference is not None:
+                logger.warning("the clock was set. No readings are deleted for the next hour")
+            self._difference = difference
+            self._steady_since = monotonic
+        return monotonic - self._steady_since >= STEADY_TIME
+
+
 class Worker:
     def __init__(
         self,
@@ -60,6 +88,7 @@ class Worker:
         healthy_file: Path = HEALTHY_FILE,
         retry_delay: float = RETRY_DELAY,
         utc_now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._broker = broker
         self._open_store = open_store
@@ -67,7 +96,10 @@ class Worker:
         self._healthy_file = healthy_file
         self._retry_delay = retry_delay
         self._utc_now = utc_now
+        self._monotonic = monotonic
+        self._clock = ClockWatch()
         self._stop = threading.Event()
+        self._subscribed = False
         self._ready = False  # both connections work
         self._outage: str | None = None  # what does not work; logged once, not on each attempt
         self._next_check = 0.0
@@ -81,8 +113,7 @@ class Worker:
         delay = self._retry_delay
         while not self._stop.is_set():
             try:
-                with self._open_store() as store:
-                    self._work(store)
+                self._work()
             except (psycopg.OperationalError, psycopg.InterfaceError) as error:
                 self._report_outage("database", error)
             except BrokerError as error:
@@ -101,24 +132,37 @@ class Worker:
             reason = (str(error).splitlines() or [type(error).__name__])[0]
             logger.warning("no connection to the %s, trying again: %s", what, reason)
 
-    def _work(self, store: ReadingStore) -> None:
+    def _work(self) -> None:
         messages: list[MQTTMessage] = []
         with self._session(messages) as client:
-            while not self._stop.is_set():
-                self._receive(client, messages)
-                if messages:
-                    self._save(store, messages)
-                    for message in messages:
-                        client.ack(message.mid, message.qos)
-                    messages.clear()
-                if self._ready:
-                    self._maintain(store)
+            self._wait_for_subscription(client)
+            if self._stop.is_set():
+                return
+            with self._open_store() as store:
+                self._ready = True
+                self._outage = None
+                self._next_check = 0.0
+                logger.info("connected, storing readings")
+                self._store_messages(client, store, messages)
+
+    def _store_messages(
+        self, client: Client, store: ReadingStore, messages: list[MQTTMessage]
+    ) -> None:
+        while not self._stop.is_set():
+            self._receive(client, messages)
+            if messages:
+                self._save(store, messages)
+                for message in messages:
+                    client.ack(message.mid, message.qos)
+                messages.clear()
+            self._maintain(store)
 
     @contextmanager
     def _session(self, messages: list[MQTTMessage]) -> Iterator[Client]:
         """Connect to the broker. It continues with the messages that were not confirmed."""
         client = create_client(self._broker, clean_session=False, manual_ack=True)
         self._refusal = None
+        self._subscribed = False
 
         def on_connect(client, userdata, flags, reason, properties) -> None:
             if reason.is_failure:
@@ -130,10 +174,7 @@ class Worker:
             if any(reason.is_failure for reason in reasons):
                 self._refusal = "the subscription was refused"
             else:
-                self._ready = True
-                self._outage = None
-                self._next_check = 0.0
-                logger.info("connected, storing readings")
+                self._subscribed = True
 
         client.on_connect = on_connect
         client.on_subscribe = on_subscribe
@@ -147,15 +188,25 @@ class Worker:
         finally:
             client.disconnect()
 
+    def _wait_for_subscription(self, client: Client) -> None:
+        end = time.monotonic() + SUBSCRIBE_TIMEOUT
+        while not self._subscribed and not self._stop.is_set():
+            if time.monotonic() > end:
+                raise BrokerError("no answer to the subscription")
+            self._loop(client, RECEIVE_TIMEOUT)
+
+    def _loop(self, client: Client, timeout: float) -> None:
+        result = client.loop(timeout)
+        if self._refusal or result:
+            raise BrokerError(self._refusal or error_string(result))
+
     def _receive(self, client: Client, messages: list[MQTTMessage]) -> None:
         """Wait for a message, then also take those that are already there."""
         timeout = RECEIVE_TIMEOUT
         count = -1
         while count < len(messages) < MAX_BATCH:
             count = len(messages)
-            result = client.loop(timeout)
-            if self._refusal or result:
-                raise BrokerError(self._refusal or error_string(result))
+            self._loop(client, timeout)
             timeout = 0.0
 
     def _save(self, store: ReadingStore, messages: list[MQTTMessage]) -> None:
@@ -185,9 +236,10 @@ class Worker:
 
     def _maintain(self, store: ReadingStore) -> None:
         """Delete old readings once a day, and show that everything works."""
-        now = time.monotonic()
-        if now >= self._next_cleanup:
-            deleted = store.delete_older_than(self._utc_now() - self._retention)
+        now = self._monotonic()
+        utc = self._utc_now()
+        if self._clock.is_steady(utc, now) and now >= self._next_cleanup:
+            deleted = store.delete_older_than(utc - self._retention)
             if deleted:
                 logger.info("deleted %d old readings", deleted)
             else:

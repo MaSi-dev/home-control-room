@@ -4,7 +4,6 @@ Each file in `migrations` is one step. It runs once, in one transaction, and mus
 changed after that. To change the tables, add a file with the next number.
 """
 
-import argparse
 import hashlib
 import importlib.resources
 import logging
@@ -136,21 +135,11 @@ def _apply(connection: psycopg.Connection, migration: Migration) -> None:
 _TABLE = sql.Identifier(SCHEMA, "schema_migrations")
 
 
-def main(arguments: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
-    parser.add_argument(
-        "--print-version",
-        action="store_true",
-        help="only print the database version that this program needs",
-    )
-    options = parser.parse_args(arguments)
+def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     try:
         migrations = load_migrations()
-        if options.print_version:
-            print(len(migrations))
-            return 0
         app_password = read_secret(os.environ, "HCR_DB_APP_PASSWORD_FILE")
         with psycopg.connect(**connection_options(os.environ)) as connection:
             set_up_app_role(connection, app_password)

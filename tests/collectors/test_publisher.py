@@ -1,7 +1,10 @@
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import socket
+import threading
+import time
 
 import pytest
 
@@ -9,9 +12,6 @@ from home_control_room.collectors import publisher as publisher_module
 from home_control_room.collectors.publisher import MAX_WAITING, Publisher
 
 TOPIC = "hcr/readings/test"
-
-# paho leaves it to Python to close a Unix socket whose connection failed.
-pytestmark = pytest.mark.filterwarnings("ignore:unclosed <socket:ResourceWarning")
 
 
 @pytest.fixture(autouse=True)
@@ -115,6 +115,99 @@ def test_unconfirmed_line_is_sent_again_before_the_next_ones(broker):
 
     asyncio.run(scenario())
     assert lines(broker) == ["1", "1", "2"]
+
+
+def test_broker_that_never_confirms_is_replaced(broker, caplog, monkeypatch):
+    """It still accepts connections and answers pings."""
+    monkeypatch.setattr(publisher_module, "CONFIRM_TIMEOUT", 0.05)
+    broker.confirming = False
+
+    async def scenario():
+        async with create(broker) as publisher:
+            publisher.publish("1")
+            publisher.publish("2")
+            await until(lambda: broker.logins >= 4)
+            assert set(lines(broker)) == {"1"}
+            broker.confirming = True
+            await until(lambda: "2" in lines(broker))
+            await asyncio.sleep(0.2)
+            assert lines(broker).count("2") == 1  # confirmed, so the connection stays
+
+    asyncio.run(scenario())
+    # Logged once, in spite of many attempts.
+    assert [message.partition(",")[0] for message in caplog.messages] == [
+        "connected to the MQTT broker",
+        "no connection to the MQTT broker (a reading was not confirmed). Readings wait in memory",
+        "connected to the MQTT broker",
+    ]
+
+
+def test_quiet_connection_is_not_replaced(broker, monkeypatch):
+    monkeypatch.setattr(publisher_module, "CONFIRM_TIMEOUT", 0.05)
+
+    async def scenario():
+        async with create(broker) as publisher:
+            publisher.publish("1")
+            await asyncio.sleep(0.2)
+            publisher.publish("2")
+            await until(lambda: len(broker.published) == 2)
+
+    asyncio.run(scenario())
+    assert broker.logins == 1
+
+
+def test_busy_broker_does_not_stop_the_collector(broker):
+    """Linux lets a blocking connection wait until the broker has time for it."""
+    broker.stop()
+
+    async def scenario():
+        async with create(broker, stop_timeout=0.1) as publisher:
+            longest = 0.0
+            for _ in range(20):
+                before = time.monotonic()
+                await asyncio.sleep(0.01)
+                longest = max(longest, time.monotonic() - before)
+            publisher.check()
+        return longest
+
+    waiting = []
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(broker.path))
+        listener.listen(0)  # and nobody accepts
+        for _ in range(3):
+            client = socket.socket(socket.AF_UNIX)
+            client.setblocking(False)
+            waiting.append(client)
+            with contextlib.suppress(OSError):
+                client.connect(str(broker.path))
+        # Ends the test if the publisher waits.
+        timer = threading.Timer(2, listener.close)
+        timer.start()
+        longest = asyncio.run(scenario())
+        timer.cancel()
+        for client in waiting:
+            client.close()
+    broker.path.unlink()
+    assert longest < 1
+
+
+def test_network_connection_is_opened_outside_of_asyncio(broker, monkeypatch):
+    settings = dataclasses.replace(broker.settings, is_socket=False)
+
+    def slow_connection(address, timeout):
+        assert timeout <= 5
+        time.sleep(0.3)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "create_connection", slow_connection)
+
+    async def scenario():
+        async with Publisher(settings, TOPIC, stop_timeout=0.01):
+            before = time.monotonic()
+            await asyncio.sleep(0.05)
+            assert time.monotonic() - before < 0.2
+
+    asyncio.run(scenario())
 
 
 def test_oldest_lines_are_dropped_when_too_many_wait(broker, caplog):
@@ -234,7 +327,7 @@ def test_refused_line_is_reported_and_does_not_block(broker, caplog):
 def test_broken_background_task_is_reported_by_check(broker, monkeypatch):
     async def scenario():
         publisher = create(broker, stop_timeout=0.01)
-        monkeypatch.setattr(publisher._client, "reconnect", lambda: 1 / 0)
+        monkeypatch.setattr(publisher, "_open_connection", lambda: 1 / 0)
         async with publisher:
             await until(publisher._connection.done)
             with pytest.raises(ZeroDivisionError):
