@@ -1,0 +1,6 @@
+# Only for the service test. Private files must not get into the image.
+.venv
+config.local.*
+.env*
+data
+captures
