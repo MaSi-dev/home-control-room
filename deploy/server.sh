@@ -21,8 +21,8 @@ SECRETS=(db_owner_password db_app_password mqtt_collector_password mqtt_worker_p
 # All services that use the database. They stop during a restore.
 PROGRAMS=(worker)
 
-COLLECTOR=govee-collector
-CONFIG_DIR=/etc/home-control-room
+# shellcheck source=deploy/collector-account.sh
+source "$ROOT/deploy/collector-account.sh"
 BROKER_UID=1883 # the user mosquitto in the container
 
 DOCKER=(docker)
@@ -137,11 +137,7 @@ restart_collector() {
 
 create_socket_folder() {
     local folder=$1
-    # The same user as in govee-service.sh, which can also be installed later.
-    if ! getent passwd "$COLLECTOR" >/dev/null; then
-        sudo useradd --system --user-group --no-create-home --home-dir /nonexistent \
-            --shell /usr/sbin/nologin "$COLLECTOR"
-    fi
+    create_account # the collector itself can also be installed later
     # Files in this folder get its group (2...), so that only the collector can use the socket.
     sudo install -d -m 0755 "$(dirname "$folder")"
     sudo install -d -m 2750 -o "$BROKER_UID" -g "$COLLECTOR" "$folder"
@@ -151,12 +147,12 @@ connect_collector() {
     local folder=$1
     sudo install -d -m 0750 -o root -g "$COLLECTOR" "$CONFIG_DIR"
     sudo install -m 0640 -o root -g "$COLLECTOR" "$SECRETS_DIR/mqtt_collector_password" \
-        "$CONFIG_DIR/mqtt_password"
-    sudo install -m 0640 -o root -g "$COLLECTOR" /dev/stdin "$CONFIG_DIR/mqtt.env" <<TEXT
+        "$SERVER_PASSWORD"
+    sudo install -m 0640 -o root -g "$COLLECTOR" /dev/stdin "$SERVER_SETTINGS" <<TEXT
 # Written by deploy/server.sh. With this file, the collector also sends readings to the server.
 HCR_MQTT_SOCKET=$folder/mqtt.sock
 HCR_MQTT_USERNAME=collector
-HCR_MQTT_PASSWORD_FILE=$CONFIG_DIR/mqtt_password
+HCR_MQTT_PASSWORD_FILE=$SERVER_PASSWORD
 TEXT
     restart_collector
 }
@@ -166,6 +162,7 @@ TEXT
 install_server() {
     local folder
     [[ $(uname) == Linux ]] || fail "this works only on Linux. Try: deploy/server.sh demo"
+    check_account
     find_docker
     if [[ ! -e $ROOT/.env ]]; then
         cp "$ROOT/.env.example" "$ROOT/.env"
@@ -296,8 +293,8 @@ uninstall() {
     esac
     find_docker
 
-    if sudo test -e "$CONFIG_DIR/mqtt.env"; then
-        sudo rm -f "${CONFIG_DIR:?}/mqtt.env" "${CONFIG_DIR:?}/mqtt_password"
+    if sudo test -e "$SERVER_SETTINGS"; then
+        sudo rm -f "${SERVER_SETTINGS:?}" "${SERVER_PASSWORD:?}"
         restart_collector
     fi
     if [[ -n $delete_data ]]; then
@@ -315,9 +312,11 @@ uninstall() {
             sudo rmdir "$folder" "$(dirname "$folder")" 2>/dev/null || true
         fi
     fi
-    if ! collector_installed && getent passwd "$COLLECTOR" >/dev/null; then
-        sudo userdel "$COLLECTOR"
+    if ! collector_installed && account_exists && account_is_ours; then
+        # Before the account is deleted: Linux may give its number to another account later.
+        sudo chown root:root "$CONFIG_DIR"
         sudo rmdir "$CONFIG_DIR" 2>/dev/null || true
+        sudo userdel "$COLLECTOR"
     fi
 
     if [[ -n $delete_data ]]; then
