@@ -6,12 +6,14 @@ import pytest
 from home_control_room.server import audit
 
 RIGHTS = {
-    "rooms": {"SELECT", "INSERT"},
+    "rooms": {"SELECT", "INSERT"},  # and UPDATE for the columns of the humidity
     "readings": {"SELECT", "INSERT", "DELETE"},
     "users": {"SELECT", "INSERT"},  # and UPDATE for some columns
     "sessions": {"SELECT", "INSERT", "DELETE"},  # and UPDATE for one column
     "login_attempts": {"SELECT", "INSERT", "DELETE"},
     "audit_log": {"SELECT", "INSERT"},
+    "tickets": {"SELECT", "INSERT"},  # and UPDATE for some columns
+    "ticket_history": {"SELECT", "INSERT"},
     "schema_migrations": set(),
 }
 
@@ -30,6 +32,30 @@ def test_every_table_has_only_the_rights_that_it_needs(app, owner):
 def test_programs_cannot_rename_users(app, owner, column):
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         app.execute(f"UPDATE users SET {column} = DEFAULT")  # noqa: S608
+
+
+def test_programs_change_only_these_columns_of_rooms_and_tickets(owner):
+    rows = owner.execute(
+        "SELECT table_name, array_agg(column_name::text) FROM information_schema.column_privileges "
+        "WHERE grantee = 'hcr_app' AND privilege_type = 'UPDATE' "
+        "AND table_name IN ('rooms', 'tickets') GROUP BY table_name"
+    )
+    assert {table: set(columns) for table, columns in rows} == {
+        "rooms": {
+            "humidity_open_above",
+            "humidity_close_below",
+            "humidity_minutes",
+            "humidity_checked_until",
+        },
+        "tickets": {
+            "status",
+            "priority",
+            "assignee_id",
+            "closed_at",
+            "version",
+            "highest_humidity",
+        },
+    }
 
 
 @pytest.mark.parametrize(
@@ -56,6 +82,29 @@ def test_the_audit_log_is_append_only(app, owner, statement):
         with pytest.raises(psycopg.errors.InsufficientPrivilege, match="append-only"):
             owner.execute(statement)
     assert app.execute("SELECT action FROM audit_log").fetchall() == [("logout",)]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE ticket_history SET kind = 'closed'",
+        "DELETE FROM ticket_history",
+        "TRUNCATE ticket_history",
+    ],
+)
+def test_the_history_of_a_ticket_is_append_only(app, owner, statement):
+    app.execute("INSERT INTO rooms (name) VALUES ('bathroom')")
+    app.execute(
+        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
+        "highest_humidity) VALUES (1, now(), 65, 60, 30, 70)"
+    )
+    app.execute("INSERT INTO ticket_history (ticket_id, kind) VALUES (1, 'opened')")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        app.execute(statement)
+    for role in ("origin", "replica"):  # "replica" turns off normal triggers
+        owner.execute(f"SET session_replication_role = {role}")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="append-only"):
+            owner.execute(statement)
 
 
 def test_an_entry_needs_a_transaction(app):

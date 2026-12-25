@@ -6,6 +6,7 @@ from datetime import datetime
 
 import psycopg
 
+from home_control_room.server import humidity_check
 from home_control_room.server.readings import Reading
 
 # For each room, so that a long backlog is deleted in short transactions.
@@ -52,6 +53,10 @@ class ReadingStore:
     def delete_older_than(self, limit: datetime, *, batch: int = DELETE_BATCH) -> int:
         """Delete some old readings and return their number. Repeat this until it returns 0."""
         return self._connection.execute(_DELETE_OLD, {"limit": limit, "batch": batch}).rowcount
+
+    def check_humidity(self) -> bool:
+        """Open and close tickets. Return whether there are more readings to check."""
+        return humidity_check.check_rooms(self._connection)
 
     def check(self) -> None:
         """Raise an error if the database does not answer."""

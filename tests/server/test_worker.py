@@ -37,6 +37,9 @@ class FakeStore:
         self.opened = 0
         self.old = 0
         self.limits = []
+        self.checks = 0  # of the humidity
+        self.checks_left = 0
+        self.check_error = None
 
     @contextlib.contextmanager
     def open(self):
@@ -61,6 +64,13 @@ class FakeStore:
         self.limits.append(limit)
         deleted, self.old = min(self.old, 10), max(self.old - 10, 0)
         return deleted
+
+    def check_humidity(self):
+        self.checks += 1
+        if self.check_error:
+            raise self.check_error
+        self.checks_left -= 1
+        return self.checks_left > 0
 
 
 @pytest.fixture
@@ -333,6 +343,50 @@ def test_nothing_is_deleted_after_the_clock_was_set(start, broker, store, caplog
     clocks.pass_time(700)
     wait_until(lambda: len(store.limits) == 1)
     assert store.limits == [clocks.utc - timedelta(days=31)]
+
+
+def test_the_humidity_is_checked_once_a_minute(start, broker, store):
+    clocks = Clocks()
+    store.checks_left = 4  # after an interruption, it goes on at once until it is done
+    start(**clocks.options())
+    wait_until(lambda: broker.subscribed)
+    after_some_messages(broker)
+    wait_until(lambda: store.checks == 4)
+    after_some_messages(broker)
+    assert store.checks == 4
+    for count in (5, 6):
+        clocks.pass_time(59)
+        after_some_messages(broker)
+        assert store.checks == count - 1
+        clocks.pass_time(1)
+        wait_until(lambda count=count: store.checks == count)
+
+
+def test_an_error_in_the_check_does_not_stop_the_readings(start, broker, store, caplog):
+    clocks = Clocks()
+    store.check_error = ValueError("private reading")
+    start(**clocks.options())
+    wait_until(lambda: broker.subscribed)
+    after_some_messages(broker)
+    assert store.checks == 1  # and not again and again
+    clocks.pass_time(60)
+    wait_until(lambda: store.checks == 2)
+    after_some_messages(broker)
+    assert (len(store.saved), store.opened) == (6, 1)
+    assert caplog.messages.count("cannot check the humidity: ValueError") == 2
+    assert "private" not in caplog.text
+
+
+def test_a_lost_database_during_the_check_is_an_outage(start, broker, store, caplog):
+    store.check_error = psycopg.OperationalError("server is down")
+    start()
+    wait_until(lambda: broker.subscribed)
+    wait_until(lambda: "no connection to the database, trying again: server is down"
+        in caplog.messages)  # fmt: skip
+    store.check_error = None
+    broker.deliver(message(1))
+    wait_until(lambda: len(broker.confirmed) == 1)
+    assert store.opened > 1
 
 
 def test_small_corrections_of_the_clock_are_normal():

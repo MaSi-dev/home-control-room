@@ -1,4 +1,5 @@
-"""Store the readings from the MQTT broker in the database, and delete old ones.
+"""Store the readings from the MQTT broker in the database, and delete old ones. Once a minute,
+compare them with the limits of the rooms, which opens and closes tickets.
 
 A message is confirmed only after it is in the database. Until then the broker keeps it, also
 while this program or the database does not run. So nothing has to be kept in memory here:
@@ -40,6 +41,7 @@ MAX_RETENTION_DAYS = 36_500
 # The health check of the container looks at the age of this file.
 HEALTHY_FILE = Path("/tmp/healthy")  # noqa: S108 - a private folder in the container
 CHECK_INTERVAL = 30.0  # seconds
+HUMIDITY_INTERVAL = 60.0  # seconds
 CLEANUP_INTERVAL = 24 * 3600.0  # seconds
 STEADY_TIME = 3600.0  # seconds without a change of the clock before old readings are deleted
 MAX_CLOCK_CHANGE = 60.0  # seconds; smaller corrections are normal
@@ -104,6 +106,7 @@ class Worker:
         self._outage: str | None = None  # what does not work; logged once, not on each attempt
         self._next_check = 0.0
         self._next_cleanup = 0.0
+        self._next_humidity = 0.0
 
     def stop(self) -> None:
         self._stop.set()
@@ -156,6 +159,7 @@ class Worker:
                     client.ack(message.mid, message.qos)
                 messages.clear()
             self._maintain(store)
+            self._check_humidity(store)
 
     @contextmanager
     def _session(self, messages: list[MQTTMessage]) -> Iterator[Client]:
@@ -248,6 +252,21 @@ class Worker:
             store.check()
             self._healthy_file.touch()
             self._next_check = now + CHECK_INTERVAL
+
+    def _check_humidity(self, store: ReadingStore) -> None:
+        """An error here must never stop the storing of readings."""
+        now = self._monotonic()
+        if now < self._next_humidity:
+            return
+        self._next_humidity = now + HUMIDITY_INTERVAL
+        try:
+            if store.check_humidity():
+                self._next_humidity = now  # after an interruption: go on as soon as possible
+        except (psycopg.OperationalError, psycopg.InterfaceError):
+            raise  # the database is gone, which is an outage like any other
+        except Exception as error:
+            # The full text could contain a reading.
+            logger.error("cannot check the humidity: %s", type(error).__name__)
 
 
 def load_retention(environment: Mapping[str, str]) -> timedelta:
