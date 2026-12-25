@@ -16,10 +16,10 @@ UNIT_FILE=/etc/systemd/system/$SERVICE.service
 DBUS_FILE=/etc/dbus-1/system.d/$SERVICE.conf
 JOURNAL_FILE=/etc/systemd/journald@$SERVICE.conf
 CHECK_SECONDS=15
-# Marks the account as ours, so that no other account is used or deleted.
-ACCOUNT_NOTE="Home Control Room collector"
 
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=deploy/collector-account.sh
+source "$SOURCE/deploy/collector-account.sh"
 
 usage() {
     cat <<TEXT
@@ -47,14 +47,6 @@ set_link() {
     sudo mv -T "$ROOT/$1.new" "$ROOT/$1"
 }
 
-account_exists() { getent passwd "$SERVICE" >/dev/null; }
-
-# Return whether the account is the one that create_user_and_config makes, without extra rights.
-account_is_ours() {
-    [[ $(getent passwd "$SERVICE") == "$SERVICE:x:"*":$ACCOUNT_NOTE:/nonexistent:/usr/sbin/nologin" &&
-        $(id -Gn "$SERVICE") == "$SERVICE" ]]
-}
-
 check_requirements() {
     [[ -x $PYTHON ]] || fail "$PYTHON is missing. Install it with: sudo apt install python3"
     command -v uv >/dev/null || fail "uv is missing. The README explains how to install it."
@@ -62,19 +54,14 @@ check_requirements() {
     if pgrep -u "$(id -u)" -f 'bin/govee-collector( |$)' >/dev/null; then
         fail "a manually started collector is still running. Stop it with Ctrl+C first."
     fi
-    if account_exists && ! account_is_ours; then
-        fail "there is already another account with the name $SERVICE. Nothing was changed."
-    fi
+    check_account
     if ! sudo test -e "$CONFIG" && [[ ! -f $SOURCE/config.local.yaml ]]; then
         fail "config.local.yaml is missing. Copy config.example.yaml and enter your sensors."
     fi
 }
 
 create_user_and_config() {
-    if ! account_exists; then
-        sudo useradd --comment "$ACCOUNT_NOTE" --system --user-group --no-create-home --home-dir /nonexistent \
-            --shell /usr/sbin/nologin "$SERVICE"
-    fi
+    create_account
     sudo install -d -m 0750 -o root -g "$SERVICE" "$(dirname "$CONFIG")"
     if sudo test -e "$CONFIG"; then
         # The account can be new, for example after an uninstall.
@@ -85,6 +72,7 @@ create_user_and_config() {
         sudo install -m 0640 -o root -g "$SERVICE" "$SOURCE/config.local.yaml" "$CONFIG"
         echo "Copied config.local.yaml to $CONFIG"
     fi
+    give_server_connection_to "$SERVICE"
 }
 
 # Build a release. The running version is not touched.
@@ -214,6 +202,7 @@ uninstall() {
     sudo systemctl daemon-reload
     sudo systemctl reload dbus.service
     # Before the account is deleted: Linux may give its number to another account later.
+    give_server_connection_to root
     if sudo test -d "$(dirname "$CONFIG")"; then
         sudo chown -R root:root "$(dirname "$CONFIG")"
         sudo chmod -R go= "$(dirname "$CONFIG")"

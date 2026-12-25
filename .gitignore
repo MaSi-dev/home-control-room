@@ -3,6 +3,7 @@ config.local.*
 .env
 .env.*
 !.env.example
+/secrets/
 *.pem
 *.key
 
