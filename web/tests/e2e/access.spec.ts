@@ -1,0 +1,130 @@
+import AxeBuilder from "@axe-core/playwright";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures.ts";
+
+/** Everybody can use the app: axe on every page, keyboard only, large text, small screens. */
+
+const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"];
+
+const PAGES: [name: string, person: "admin" | "temporary" | null, path: string, ready: string][] = [
+  ["login", null, "/", "Log in"],
+  ["first password", "temporary", "/", "Choose your own password"],
+  ["overview", "admin", "/#/", "5 rooms need a look"],
+  ["room", "admin", "/#/rooms/3", "Bathroom"],
+  ["silent room", "admin", "/#/rooms/4", "Hallway"],
+  ["users", "admin", "/#/users", "Users"],
+  ["log", "admin", "/#/audit", "Log"],
+  ["account", "admin", "/#/account", "Account"],
+  ["unknown page", "admin", "/#/nothing", "This page does not exist"],
+];
+
+async function violations(page: Page) {
+  const { violations } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  return violations.map((one) => `${one.id}: ${one.nodes.map((node) => node.target).join(" | ")}`);
+}
+
+for (const [name, person, path, title] of PAGES) {
+  test(`axe finds nothing: ${name}`, async ({ page, mock, openAs }) => {
+    expect(mock.requests).toEqual([]);
+    if (person) await openAs(person, path);
+    else await page.goto(path);
+    await expect(page.getByRole("heading", { name: title, level: 1 })).toBeVisible();
+    if (name === "room") {
+      await expect(page.getByRole("slider")).toHaveCount(2);
+      await page.getByText("Show as a table").click();
+    }
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      expect(await violations(page), colorScheme).toEqual([]);
+    }
+  });
+}
+
+test("axe finds nothing in dialogs and errors", async ({ page, openAs, mock, expectProblem }) => {
+  expectProblem(/503 /);
+  await openAs("admin", "/#/users");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.getByRole("button", { name: "Add user" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Add user" }).click();
+    await expect(page.getByText("Use 1 to 60 characters.")).toBeVisible();
+    expect(await violations(page), colorScheme).toEqual([]);
+    await page.keyboard.press("Escape");
+  }
+  mock.failure = "unavailable";
+  await page.goto("/#/audit");
+  await expect(page.getByRole("alert")).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+});
+
+test("the keyboard is enough", async ({ page, mock, isMobile }) => {
+  test.skip(isMobile, "A phone has no Tab key.");
+  expect(mock.requests).toEqual([]);
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Log in" })).toBeVisible();
+  const keys = async (...names: string[]) => {
+    for (const name of names) await page.keyboard.press(name);
+  };
+  await keys("Tab");
+  await page.keyboard.type("alex");
+  await keys("Tab");
+  await page.keyboard.type("invented-admin-word");
+  await keys("Enter");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("5 rooms need a look");
+
+  // Over the menu straight to the first room.
+  await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+  await page.reload();
+  await expect(page.getByRole("link", { name: "Bathroom" })).toBeVisible();
+  await keys("Tab");
+  await expect(page.getByRole("button", { name: "Skip to content" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Skip to content" })).toBeInViewport();
+  await keys("Enter", "Tab");
+  await expect(page.getByRole("link", { name: "Bathroom" })).toBeFocused();
+  await keys("Enter");
+  await expect(page.getByRole("heading", { name: "Bathroom", level: 1 })).toBeFocused();
+
+  // Over the back link. The range is one stop, and the arrow keys change it.
+  await expect(page.getByRole("slider")).toHaveCount(2);
+  await keys("Tab");
+  await expect(page.getByRole("radio", { name: "24 hours" })).toBeFocused();
+  await keys("ArrowRight");
+  await expect(page).toHaveURL(/range=7d/);
+  await keys("Tab");
+  await expect(page.getByRole("slider", { name: "Temperature" })).toBeFocused();
+  // Every focus is visible.
+  await expect(page.getByRole("slider", { name: "Temperature" })).toHaveCSS("outline-width", "3px");
+});
+
+test("targets are large enough and nothing is cut off", async ({ page, openAs }) => {
+  await openAs("admin");
+  for (const width of [320, 360, 768, 1280]) {
+    await page.setViewportSize({ width, height: 740 });
+    for (const [name, , path, title] of PAGES.slice(2)) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { name: title, level: 1 })).toBeVisible();
+      const problems = await page.evaluate(() => {
+        const found: string[] = [];
+        if (document.documentElement.scrollWidth > innerWidth) found.push("scrolls sideways");
+        for (const one of document.querySelectorAll<HTMLElement>("a, button, summary, label")) {
+          // The link of a room covers its whole plate. The text of a field is no target.
+          if (one.closest(".plate, .field") || one.matches(".skip")) continue;
+          const { width, height } = one.getBoundingClientRect();
+          if (height < 44 || width < 44) found.push(`${one.textContent}: ${width} x ${height}`);
+        }
+        return found;
+      });
+      expect(problems, `${name} at ${width}`).toEqual([]);
+    }
+  }
+});
+
+test("calm for people who want less movement", async ({ page, openAs }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openAs("admin", "/#/users");
+  const duration = await page
+    .getByRole("button", { name: "Add user" })
+    .evaluate((one) => getComputedStyle(one).transitionDuration);
+  expect(Number.parseFloat(duration)).toBeLessThan(0.001);
+});
