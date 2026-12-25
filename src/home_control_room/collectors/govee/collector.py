@@ -1,19 +1,26 @@
 """Turn sensor advertisements into regular JSON lines and warnings.
 
-This module knows nothing about Bluetooth. Real and simulated sources both call
-`Collector.handle`, so they run through the same code.
+This module knows nothing about Bluetooth. Real and simulated sources both use the `Receiver`
+below, so they run through the same code.
 """
 
 import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Protocol
 
+from home_control_room.collectors.govee.config import SensorConfig
 from home_control_room.collectors.govee.decoder import DecodeError, Reading, decode
+from home_control_room.collectors.govee.plausibility import (
+    CONFIRM_TIME,
+    PlausibilityCheck,
+    Verdict,
+)
 from home_control_room.systemd import notify_ready
 
 REPORT_INTERVAL = 60.0  # seconds
@@ -21,12 +28,32 @@ SILENCE_LIMIT = 600.0  # seconds
 # A faulty sensor counts as repaired after this time without invalid data. Shorter faults
 # in a row are one fault, so they cannot fill the log.
 FAULT_LIMIT = 600.0  # seconds
+# In the same way, rejected readings are one incident until there were none for this time.
+INCIDENT_LIMIT = 600.0  # seconds
+# The server learns about rejected readings at most this often for each room.
+REJECTION_INTERVAL = 60.0  # seconds
 
-# Called with the Bluetooth name, the 0xEC88 manufacturer data and the RSSI in dBm.
-AdvertisementHandler = Callable[[str, bytes, int], None]
+# Why a reading was rejected. The server gets these words.
+WRONG_ADDRESS = "address"
+JUMP = "jump"
+
+
+class Receiver(Protocol):
+    """What a source of advertisements uses. The collector implements it."""
+
+    def identify(self, name: str, address: str) -> str | None:
+        """Return the room of the sensor, or None if the data must be ignored completely.
+
+        Call this for each advertisement, before anything is remembered about its sender.
+        """
+
+    def handle(self, room: str, payload: bytes, rssi: int) -> None:
+        """Process the 0xEC88 manufacturer data and the signal strength in dBm."""
+
+
 # A source yields a function that raises an error if the source no longer works.
 SourceCheck = Callable[[], None]
-Source = Callable[[AdvertisementHandler], AbstractAsyncContextManager[SourceCheck]]
+Source = Callable[[Receiver], AbstractAsyncContextManager[SourceCheck]]
 
 logger = logging.getLogger(__name__)
 
@@ -35,14 +62,17 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _text(time: datetime) -> str:
+    return time.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
 def print_line(line: str) -> None:
     print(line, flush=True)
 
 
 @dataclass(slots=True)
 class _Sensor:
-    name_ending: str
-    room: str
+    config: SensorConfig
     last_seen: float  # monotonic time; the start time until the first advertisement
     seen: bool = False
     silent: bool = False
@@ -51,6 +81,16 @@ class _Sensor:
     received: int = 0  # new advertisements since the last report, for debugging
     # Latest valid reading since the last report, or None if there was none.
     pending: tuple[datetime, Reading, int] | None = None
+    plausibility: PlausibilityCheck = field(default_factory=PlausibilityCheck)
+    # For each reason: monotonic time of the latest rejected data.
+    last_rejected: dict[str, float] = field(default_factory=dict)
+    # Latest rejection that the server does not know yet.
+    rejection: tuple[datetime, str] | None = None
+    rejection_sent: float | None = None  # monotonic time
+
+    @property
+    def room(self) -> str:
+        return self.config.room
 
 
 class Collector:
@@ -58,15 +98,18 @@ class Collector:
 
     def __init__(
         self,
-        sensors: Mapping[str, str],
+        sensors: Sequence[SensorConfig],
         *,
         output: Callable[[str], None] = print_line,
+        # Returns False if the message cannot be sent now. It is then tried again.
+        send_rejection: Callable[[str], bool] = lambda line: True,
         report_interval: float = REPORT_INTERVAL,
         silence_limit: float = SILENCE_LIMIT,
         monotonic: Callable[[], float] = time.monotonic,
         utc_now: Callable[[], datetime] = _utc_now,
     ) -> None:
         self._output = output
+        self._send_rejection = send_rejection
         self._report_interval = report_interval
         self._silence_limit = silence_limit
         # Intervals use the monotonic clock: the Pi may correct its wall clock after boot.
@@ -75,14 +118,21 @@ class Collector:
         start = monotonic()
         self._last_report = start
         self._next_report = start + report_interval
-        self._sensors = [_Sensor(ending, room, start) for ending, room in sensors.items()]
+        self._sensors = {config.room: _Sensor(config, start) for config in sensors}
 
-    def handle(self, name: str, payload: bytes, rssi: int) -> None:
-        """Process one received advertisement. Unknown sensors are ignored."""
-        sensor = next((s for s in self._sensors if name.endswith(s.name_ending)), None)
-        if sensor is None:
-            return
+    def identify(self, name: str, address: str) -> str | None:
+        """See `Receiver`. Data from a wrong address is not even a sign of life."""
+        for sensor in self._sensors.values():
+            if name.endswith(sensor.config.name_ending):
+                if address.upper() == sensor.config.address:
+                    return sensor.room
+                self._reject(sensor, WRONG_ADDRESS, self._monotonic())
+                return None
+        return None
 
+    def handle(self, room: str, payload: bytes, rssi: int) -> None:
+        """See `Receiver`."""
+        sensor = self._sensors[room]
         now = self._monotonic()
         # The limit may have passed since the last tick, so check before resetting the time.
         self._check_silence(sensor, now)
@@ -105,7 +155,38 @@ class Collector:
         if sensor.faulty and now - sensor.last_fault >= FAULT_LIMIT:
             sensor.faulty = False
             logger.info("%s: sensor data has been valid again for 10 minutes", sensor.room)
+
+        verdict = sensor.plausibility.check(reading, now)
+        if verdict is Verdict.DISPUTED:
+            sensor.pending = None
+        if verdict in (Verdict.REJECTED, Verdict.DISPUTED):
+            self._reject(sensor, JUMP, now)
+            return
+        if verdict is Verdict.NEW_STATE:
+            logger.info(
+                "%s: the changed values stayed for %g minutes. They are accepted now",
+                sensor.room,
+                CONFIRM_TIME / 60,
+            )
         sensor.pending = (self._utc_now(), reading, rssi)
+
+    def _reject(self, sensor: _Sensor, reason: str, now: float) -> None:
+        """Note rejected data. Its values, name and address must not get into any message."""
+        before = sensor.last_rejected.get(reason)
+        sensor.last_rejected[reason] = now
+        sensor.rejection = (self._utc_now(), reason)
+        if before is not None and now - before < INCIDENT_LIMIT:
+            return
+        if reason == WRONG_ADDRESS:
+            logger.warning(
+                "%s: another device uses the name of this sensor. Its data is ignored. If the "
+                "real readings are missing, check the address in the config file",
+                sensor.room,
+            )
+        else:
+            logger.warning(
+                "%s: ignoring readings that jump too far. They may be false", sensor.room
+            )
 
     def tick(self) -> None:
         """Report and check for silent sensors if it is time. Call this about once a second."""
@@ -116,11 +197,24 @@ class Collector:
             # Keep a steady rhythm, but skip intervals that were missed completely.
             missed = (now - self._next_report) // self._report_interval
             self._next_report += (missed + 1) * self._report_interval
-        for sensor in self._sensors:
+        for sensor in self._sensors.values():
             self._check_silence(sensor, now)
+            self._report_rejection(sensor, now)
+
+    def _report_rejection(self, sensor: _Sensor, now: float) -> None:
+        """Tell the server that readings were rejected, but not too often."""
+        if sensor.rejection is None:
+            return
+        if sensor.rejection_sent is not None and now - sensor.rejection_sent < REJECTION_INTERVAL:
+            return
+        rejected_at, reason = sensor.rejection
+        line = {"time": _text(rejected_at), "room": sensor.room, "reason": reason}
+        if self._send_rejection(json.dumps(line, ensure_ascii=False)):
+            sensor.rejection = None
+            sensor.rejection_sent = now
 
     def _report(self) -> None:
-        for sensor in self._sensors:
+        for sensor in self._sensors.values():
             if sensor.pending is None:
                 continue
             received_at, reading, rssi = sensor.pending
@@ -128,7 +222,7 @@ class Collector:
             self._output(
                 json.dumps(
                     {
-                        "time": received_at.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                        "time": _text(received_at),
                         "room": sensor.room,
                         "temperature": reading.temperature,
                         "humidity": reading.humidity,
@@ -141,7 +235,7 @@ class Collector:
 
     def _log_statistics(self, now: float) -> None:
         """Log how often each sensor was received. Names and addresses stay out of the log."""
-        for sensor in self._sensors:
+        for sensor in self._sensors.values():
             logger.debug(
                 "%s: %d new advertisements in %.0f s, %s %.1f s ago",
                 sensor.room,
@@ -168,7 +262,7 @@ class Collector:
 
 async def run(collector: Collector, source: Source, *, tick_interval: float = 1.0) -> None:
     """Feed the collector from the source until the task is cancelled or the source fails."""
-    async with source(collector.handle) as check_source:
+    async with source(collector) as check_source:
         notify_ready()
         while True:
             await asyncio.sleep(tick_interval)

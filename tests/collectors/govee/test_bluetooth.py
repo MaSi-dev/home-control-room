@@ -2,6 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 from bleak.exc import (
@@ -51,6 +52,21 @@ def scanner(monkeypatch):
     return FakeScanner
 
 
+class Receiver:
+    """Stands in for the collector. It knows two sensors."""
+
+    ROOMS: ClassVar = {(NAME, "one"): "bedroom", ("GVH5075_EF56", "two"): "bathroom"}
+
+    def __init__(self):
+        self.handled = []
+
+    def identify(self, name, address):
+        return self.ROOMS.get((name, address))
+
+    def handle(self, *values):
+        self.handled.append(values)
+
+
 def event(payload=PAYLOAD, *, company=GOVEE, name=NAME, local_name=NAME, rssi=-60, address="one"):
     """Build the two callback arguments of bleak. Each event has its own data object."""
     data = {} if payload is None else {company: payload}
@@ -67,12 +83,10 @@ def event(payload=PAYLOAD, *, company=GOVEE, name=NAME, local_name=NAME, rssi=-6
 
 def receive(*events):
     """Send the events and return what reaches the collector."""
-    handled = []
+    receiver = Receiver()
 
     async def scenario():
-        async with bluetooth.bluetooth_source(
-            lambda *values: handled.append(values), name_endings=("AB12", "EF56")
-        ):
+        async with bluetooth.bluetooth_source(receiver):
             assert FakeScanner.last.running
             for arguments in events:
                 FakeScanner.last.callback(*arguments)
@@ -80,7 +94,7 @@ def receive(*events):
     asyncio.run(scenario())
     assert not FakeScanner.last.running
     assert FakeScanner.monitor.closed
-    return handled
+    return receiver.handled
 
 
 def test_scan_is_active_and_reports_unchanged_advertisements(scanner):
@@ -92,63 +106,58 @@ def test_scan_is_active_and_reports_unchanged_advertisements(scanner):
 
 
 def test_first_data_of_a_device_is_skipped():
-    assert receive(event(PAYLOAD), event(OTHER_PAYLOAD)) == [(NAME, OTHER_PAYLOAD, -60)]
+    assert receive(event(PAYLOAD), event(OTHER_PAYLOAD)) == [("bedroom", OTHER_PAYLOAD, -60)]
 
 
 def test_identical_new_advertisements_are_all_passed_on():
-    assert receive(event(), event(), event()) == [(NAME, PAYLOAD, -60)] * 2
+    assert receive(event(), event(), event()) == [("bedroom", PAYLOAD, -60)] * 2
 
 
 def test_repeated_old_data_is_ignored():
     new = event()
-    assert receive(event(), new, new, new) == [(NAME, PAYLOAD, -60)]
+    assert receive(event(), new, new, new) == [("bedroom", PAYLOAD, -60)]
 
 
 def test_devices_are_tracked_separately():
-    one, two = event(address="one"), event(address="two", rssi=-70)
-    assert receive(event(address="one"), event(address="two"), one, two, one, two) == [
-        (NAME, PAYLOAD, -60),
-        (NAME, PAYLOAD, -70),
+    other = {"address": "two", "local_name": "GVH5075_EF56"}
+    one, two = event(), event(rssi=-70, **other)
+    assert receive(event(), event(**other), one, two, one, two) == [
+        ("bedroom", PAYLOAD, -60),
+        ("bathroom", PAYLOAD, -70),
     ]
-
-
-def test_memory_for_unknown_devices_is_limited():
-    elapsed = 0.0
-    new_data = bluetooth.NewDataFilter(lambda: elapsed)
-    for number in range(3 * new_data.MAX_DEVICES):
-        new_data.is_new(f"device {number}", event()[1])
-        new_data.is_new("real sensor", event()[1])  # keeps advertising during the flood
-        new_data.mark_used("real sensor", real := event()[1])
-    assert len(new_data._used_data) == new_data.MAX_DEVICES
-
-    # A sensor from before the flood and one that appears after it both still work.
-    elapsed = 100.0
-    new_data.mark_used("late sensor", late := event()[1])
-    for address, used in (("real sensor", real), ("late sensor", late)):
-        assert not new_data.is_new(address, used)
-        assert new_data.is_new(address, event()[1])
-    assert len(new_data._used_data) == new_data.MAX_DEVICES
 
 
 def test_data_waits_for_a_missing_name():
     device, data = event(name=None, local_name=None)
     named = SimpleNamespace(address=device.address, name=NAME)
-    assert receive(event(), (device, data), (named, data), (named, data)) == [(NAME, PAYLOAD, -60)]
+    assert receive(event(), (device, data), (named, data), (named, data)) == [
+        ("bedroom", PAYLOAD, -60)
+    ]
 
 
 def test_advertised_name_wins_over_the_cached_device_name():
     current = event(name="GVH5075_0000", local_name=NAME)
-    assert receive(event(), current) == [(NAME, PAYLOAD, -60)]
+    assert receive(event(), current) == [("bedroom", PAYLOAD, -60)]
 
 
 def test_device_name_is_used_if_the_advertisement_has_no_name():
-    assert receive(event(), event(local_name=None)) == [(NAME, PAYLOAD, -60)]
+    assert receive(event(), event(local_name=None)) == [("bedroom", PAYLOAD, -60)]
 
 
-def test_other_devices_cannot_push_out_a_sensor():
+def test_nothing_is_remembered_about_other_devices(monkeypatch):
+    """Otherwise a flood of imitated sensors could fill the memory or push out the real one."""
+    filters = []
+    original = bluetooth.NewDataFilter
+
+    def create(*arguments):
+        filters.append(original(*arguments))
+        return filters[0]
+
+    monkeypatch.setattr(bluetooth, "NewDataFilter", create)
     used = event()
-    others = [event(name="other", local_name=None, address=f"device {i}") for i in range(3000)]
-    assert receive(event(), used, *others, used) == [(NAME, PAYLOAD, -60)]
+    others = [event(address=f"device {number}") for number in range(3000)]
+    assert receive(event(), used, *others, used) == [("bedroom", PAYLOAD, -60)]
+    assert filters[0]._used_data.keys() == {"bedroom"}
 
 
 @pytest.mark.parametrize(
@@ -156,6 +165,8 @@ def test_other_devices_cannot_push_out_a_sensor():
     [
         {"name": None, "local_name": None},
         {"name": "GVH5075_9999", "local_name": "GVH5075_9999"},  # not configured
+        {"address": "two"},  # the address of another sensor
+        {"address": "unknown"},
         {"company": 0x004C},
         {"payload": None},
         {"rssi": -127},  # no signal strength
@@ -221,7 +232,7 @@ def test_lost_scan_raises_an_error_and_stops_cleanly(scanner, monkeypatch, caplo
         monkeypatch.setattr(scanner, "stop", stop)
 
     async def scenario():
-        async with bluetooth.bluetooth_source(lambda *_: None, name_endings=(NAME,)) as check:
+        async with bluetooth.bluetooth_source(Receiver()) as check:
             check()  # no error while the scan works
             scanner.monitor.lost.set()
             await asyncio.sleep(0.01)
@@ -241,7 +252,7 @@ def test_failure_of_the_monitor_itself_is_an_error_without_details(scanner, monk
     monkeypatch.setattr(scanner.monitor, "wait_until_lost", broken)
 
     async def scenario():
-        async with bluetooth.bluetooth_source(lambda *_: None, name_endings=(NAME,)) as check:
+        async with bluetooth.bluetooth_source(Receiver()) as check:
             await asyncio.sleep(0.01)
             check()
 

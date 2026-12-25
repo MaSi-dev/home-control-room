@@ -15,9 +15,13 @@ from home_control_room.collectors.govee import bluetooth
 
 ADAPTER = "/org/bluez/hci0"
 DEVICE = f"{ADAPTER}/dev_fake"
-ADDRESS = "invented-address"
+ADDRESS = "02:00:00:00:00:" + "A1"  # see sensors.py
 NAME = "GVH5075_AB12"
 PAYLOAD = bytes.fromhex("0003215D6400")
+FALSE_PAYLOAD = bytes.fromhex("00055A8E6400")  # 35.0 °C and 95.0 %
+OTHER_ADDRESS = "02:00:00:00:00:" + "FF"
+# No message may contain any of these.
+PRIVATE = ("GVH5075", ADDRESS, OTHER_ADDRESS, DEVICE)
 
 
 class ReplayManager(BlueZManager):
@@ -54,30 +58,30 @@ class ReplayManager(BlueZManager):
         )
         self._parse_msg(message)
 
-    def add_device(self, *, rssi=-60, name=NAME):
+    def add_device(self, *, rssi=-60, name=NAME, device=DEVICE, address=ADDRESS, payload=PAYLOAD):
         properties = {
-            "Address": Variant("s", ADDRESS),
+            "Address": Variant("s", address),
             "Adapter": Variant("o", ADAPTER),
             "Alias": Variant("s", name),
             "Name": Variant("s", name),
             "RSSI": Variant("n", rssi),
-            "ManufacturerData": manufacturer_data(),
+            "ManufacturerData": manufacturer_data(payload),
         }
         self._send(
             "/",
             "org.freedesktop.DBus.ObjectManager",
             "InterfacesAdded",
             "oa{sa{sv}}",
-            [DEVICE, {"org.bluez.Device1": properties}],
+            [device, {"org.bluez.Device1": properties}],
         )
 
-    def remove_device(self):
+    def remove_device(self, device=DEVICE):
         self._send(
             "/",
             "org.freedesktop.DBus.ObjectManager",
             "InterfacesRemoved",
             "oas",
-            [DEVICE, ["org.bluez.Device1"]],
+            [device, ["org.bluez.Device1"]],
         )
 
     def change(self, removed=(), **changed):

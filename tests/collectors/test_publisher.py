@@ -48,6 +48,20 @@ def test_lines_arrive_in_order(broker):
     assert lines(broker) == [str(number) for number in range(50)] + ["ä"]
 
 
+def test_lines_for_another_topic_keep_the_order(broker):
+    async def scenario():
+        async with create(broker) as publisher:
+            assert not publisher.connected
+            publisher.publish("1")
+            publisher.publish("2", f"{TOPIC}/other")
+            publisher.publish("3")
+            await until(lambda: len(broker.published) == 3)
+            assert publisher.connected
+
+    asyncio.run(scenario())
+    assert broker.published == [(TOPIC, "1"), (f"{TOPIC}/other", "2"), (TOPIC, "3")]
+
+
 def test_only_unix_sockets_are_used(broker, monkeypatch):
     """The sandbox of the service forbids all others, see deploy/govee-collector.service."""
     real_socket = socket.socket

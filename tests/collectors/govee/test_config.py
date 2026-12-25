@@ -1,19 +1,36 @@
+import json
 import re
 from pathlib import Path
 
 import pytest
+from support.sensors import address
 
-from home_control_room.collectors.govee.config import ConfigError, load_sensors
+from home_control_room.collectors.govee.config import ConfigError, SensorConfig, load_sensors
 
 EXAMPLE = Path(__file__).parents[3] / "config.example.yaml"
+ADDRESS = address(1)
 
 
-def test_example_config_is_valid():
-    assert load_sensors(EXAMPLE) == {
-        "GVH5075_AB12": "bedroom",
-        "GVH5075_CD34": "living_room",
-        "GVH5075_EF56": "bathroom",
-    }
+def sensor(room="bedroom", number=1, *, at=None):
+    """Return the entry of a sensor as it appears in the file. JSON is also valid YAML."""
+    return json.dumps({"room": room, "address": at or address(number)})
+
+
+BEDROOM = sensor()
+BATHROOM = sensor("bathroom", 2)
+
+
+def test_example_config_needs_only_the_real_addresses(tmp_path):
+    with pytest.raises(ConfigError, match="still has the address of an example"):
+        load_sensors(EXAMPLE)
+    path = tmp_path / "config.yaml"
+    example = EXAMPLE.read_text(encoding="utf-8")
+    path.write_text(example.replace("00:00:5E:00:53:0", address(0)[:-1]), encoding="utf-8")
+    assert load_sensors(path) == [
+        SensorConfig("GVH5075_AB12", address(1), "bedroom"),
+        SensorConfig("GVH5075_CD34", address(2), "living_room"),
+        SensorConfig("GVH5075_EF56", address(3), "bathroom"),
+    ]
 
 
 def test_missing_file(tmp_path):
@@ -26,22 +43,43 @@ def test_missing_file(tmp_path):
     [
         ("{}", "at least one sensor"),
         ("[AB12]", "at least one sensor"),
-        ("{1234: bedroom}", "in quotes"),
-        ("{B12: bedroom}", "at least 4 characters"),
-        ("{'AB12 ': bedroom}", "no spaces"),
-        ("{AB12: }", "needs a room"),
-        ("{AB12: ' '}", "needs a room"),
-        ("{AB12: bedroom, CD34: bedroom}", "more than once"),
-        ("{AB12: bedroom, AB12: bathroom}", "line 2: this entry is listed twice"),
-        ("{AB12: bedroom, 'AB12': bathroom}", "line 2: this entry is listed twice"),
-        ("{<<: {AB12: bedroom, AB12: bathroom}}", "<< is not supported"),
-        ("{AB12: bedroom, <<: {CD34: bathroom}}", "<< is not supported"),
-        ("{AB12: bedroom, !!str {=: AB12}: bathroom}", "line 2: only plain text"),
-        ("{AB12: bedroom, [AB12]: bathroom}", "line 2: only plain text"),
-        ('{AB12: "bed\\nroom"}', "line break"),
-        ('{AB12: "bed\\eroom"}', "control character"),
-        ("{AB12: bedroom, GVH5075_AB12: bathroom}", "match the same sensor"),
-        (f"{{AB12: {'x' * 101}}}", "longer than 100 characters"),
+        (f"{{1234: {BEDROOM}}}", "put its name in quotes"),
+        (f"{{B12: {BEDROOM}}}", "at least 4 characters"),
+        (f"{{'AB12 ': {BEDROOM}}}", "no spaces"),
+        (f"{{AB12: {sensor(None)}}}", "needs a room"),
+        (f"{{AB12: {sensor(' ')}}}", "needs a room"),
+        (f"{{AB12: {sensor(5)}}}", "needs a room"),
+        (f"{{AB12: {BEDROOM}, CD34: {sensor('bedroom', 2)}}}", "more than once"),
+        (f"{{AB12: {BEDROOM}, AB12: {BATHROOM}}}", "line 2: this entry is listed twice"),
+        (f"{{AB12: {BEDROOM}, 'AB12': {BATHROOM}}}", "line 2: this entry is listed twice"),
+        ("{AB12: {room: a, room: b}}", "line 2: this entry is listed twice"),
+        (f"{{<<: {{AB12: {BEDROOM}, AB12: {BATHROOM}}}}}", "<< is not supported"),
+        (f"{{AB12: {BEDROOM}, <<: {{CD34: {BATHROOM}}}}}", "<< is not supported"),
+        (f"{{AB12: {BEDROOM}, !!str {{=: AB12}}: {BATHROOM}}}", "line 2: only plain text"),
+        (f"{{AB12: {BEDROOM}, [AB12]: {BATHROOM}}}", "line 2: only plain text"),
+        (f"{{AB12: {sensor('bed\nroom')}}}", "line break"),
+        (f"{{AB12: {sensor('bed\x1broom')}}}", "control character"),
+        (f"{{AB12: {BEDROOM}, GVH5075_AB12: {BATHROOM}}}", "match the same sensor"),
+        (f"{{AB12: {sensor('x' * 101)}}}", "longer than 100 characters"),
+        # Since the protection against imitated sensors.
+        ("{AB12: bedroom}", "sensor 1 in the list has no Bluetooth address.*README"),
+        ("{AB12: }", "has no Bluetooth address"),
+        (f"{{AB12: {BEDROOM}, CD34: bathroom}}", "sensor 2 in the list has no Bluetooth address"),
+        ("{AB12: {room: bedroom}}", "needs an address"),
+        ("{AB12: {room: bedroom, address: }}", "needs an address"),
+        ("{AB12: {room: bedroom, address: 12:34:56}}", "its address in quotes"),
+        ("{AB12: {room: bedroom, adress: AB12}}", "only room and address are allowed"),
+        ("{AB12: {room: bedroom, address: AB12}}", "must look like 00:00:5E:00:53:01"),
+        (f"{{AB12: {sensor(at=ADDRESS + ':AB')}}}", "must look like"),
+        (f"{{AB12: {sensor(at=ADDRESS[:-1])}}}", "must look like"),
+        (f"{{AB12: {sensor(at=ADDRESS[:-1] + 'G')}}}", "must look like"),
+        (f"{{AB12: {sensor(at=ADDRESS + chr(10))}}}", "must look like"),
+        (f"{{AB12: {sensor(at=ADDRESS.replace(':', '-'))}}}", "must look like"),
+        (f"{{AB12: {sensor(at='00:00:5e:00:53:7f')}}}", "address of an example.*README"),
+        (
+            f"{{AB12: {BEDROOM}, CD34: {sensor('bathroom')}}}",
+            "bedroom' and 'bathroom' are the same",
+        ),
     ],
 )
 def test_invalid_sensors(tmp_path, sensors, message):
@@ -50,7 +88,30 @@ def test_invalid_sensors(tmp_path, sensors, message):
     with pytest.raises(ConfigError, match=message) as error:
         load_sensors(path)
     text = str(error.value).replace(str(path), "")  # pytest puts the parameters in the path
-    assert not re.search("B12|1234", text), "error messages must not name sensors"
+    text = text.replace("like 00:00:5E:00:53:01", "")  # not from the file
+    private = f"B12|1234|{ADDRESS[:8]}|00:5E|12:34"
+    assert not re.search(private, text, re.IGNORECASE), "it must not name sensors or addresses"
+    assert error.value.__suppress_context__ or error.value.__context__ is None
+
+
+def test_address_may_be_written_in_small_letters(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        f"govee: {{sensors: {{AB12: {sensor(at=address(0xAB).lower())}}}}}", encoding="utf-8"
+    )
+    assert load_sensors(path) == [SensorConfig("AB12", address(0xAB), "bedroom")]
+    path.write_text(
+        f"govee: {{sensors: {{AB12: {sensor('a', 0xAB)}, "
+        f"CD34: {sensor('b', at=address(0xAB).lower())}}}}}",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="are the same"):
+        load_sensors(path)
+
+
+def test_a_sensor_never_shows_its_name_or_address():
+    sensor = SensorConfig("GVH5075_AB12", ADDRESS, "bedroom")
+    assert f"{sensor} {sensor!r} {[sensor]}".count("SensorConfig(room='bedroom')") == 3
 
 
 @pytest.mark.parametrize(
@@ -102,8 +163,11 @@ def test_unreadable_files_are_explained(tmp_path):
 
 def test_room_names_may_contain_umlauts_and_spaces(tmp_path):
     path = tmp_path / "config.yaml"
-    path.write_text("govee: {sensors: {AB12: Große Küche}}", encoding="utf-8")
-    assert load_sensors(path) == {"AB12": "Große Küche"}
+    path.write_text(
+        f"govee: {{sensors: {{AB12: {{room: Große Küche, address: '{ADDRESS}'}}}}}}",
+        encoding="utf-8",
+    )
+    assert load_sensors(path) == [SensorConfig("AB12", ADDRESS, "Große Küche")]
 
 
 @pytest.mark.parametrize(

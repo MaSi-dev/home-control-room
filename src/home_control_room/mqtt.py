@@ -12,6 +12,10 @@ from paho.mqtt.client import Client
 from paho.mqtt.enums import CallbackAPIVersion
 
 GOVEE_TOPIC = "hcr/readings/govee"
+# Short notes about readings that were rejected because they may be false. A worker that does
+# not know them yet skips them as invalid readings, so nothing gets lost.
+REJECTED = "/rejected"
+GOVEE_REJECTED_TOPIC = GOVEE_TOPIC + REJECTED
 ALL_READINGS = "hcr/readings/#"
 
 # The server rejects longer names, so the collector must not accept them either.

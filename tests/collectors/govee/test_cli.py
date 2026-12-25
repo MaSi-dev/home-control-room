@@ -13,12 +13,15 @@ from pathlib import Path
 import pytest
 from support import bluez_replay
 from support.fake_broker import wait_until
+from support.sensors import BEDROOM, address, write_config
 
 from home_control_room.collectors.govee import bluetooth, cli
+from home_control_room.collectors.govee import collector as collector_module
 from home_control_room.collectors.govee.collector import Collector, run
 
 ROOM = "attic"  # not a simulated room
 SENSOR = "GVH5075_9F9F"
+ADDRESS = address(0x9F)
 
 
 @pytest.fixture(autouse=True)
@@ -34,10 +37,10 @@ def run_with_config(tmp_path, monkeypatch):
     """Run the real command for a moment, with a config file and a fake Bluetooth source."""
 
     @contextlib.asynccontextmanager
-    async def source(handler, *, name_endings):
-        assert name_endings == (SENSOR,)
-        handler(SENSOR, bytes.fromhex("0080D0EC4B00"), -71)
-        handler("GVH5075_AB12", bytes.fromhex("0003215D6400"), -60)  # not configured
+    async def source(receiver):
+        assert receiver.identify(BEDROOM.name_ending, ADDRESS) is None  # not configured
+        room = receiver.identify(SENSOR, ADDRESS)
+        receiver.handle(room, bytes.fromhex("0080D0EC4B00"), -71)
         yield lambda: None
 
     async def short_run(collector, source):
@@ -46,8 +49,7 @@ def run_with_config(tmp_path, monkeypatch):
                 await run(collector, source, tick_interval=0.01)
 
     def start(*arguments):
-        config = tmp_path / "config.yaml"
-        config.write_text(f"govee: {{sensors: {{{SENSOR}: {ROOM}}}}}", encoding="utf-8")
+        config = write_config(tmp_path / "config.yaml", SENSOR, ROOM, ADDRESS)
         monkeypatch.setattr(bluetooth, "bluetooth_source", source)
         monkeypatch.setattr(cli, "Collector", functools.partial(Collector, report_interval=0.05))
         monkeypatch.setattr(cli, "run", short_run)
@@ -80,9 +82,8 @@ def test_debug_is_off_by_default_and_never_affects_bleak(run_with_config, caplog
     assert not logging.getLogger("bleak").isEnabledFor(logging.INFO)
 
 
-def replay_in_own_process(tmp_path, *arguments, **environment):
-    config = tmp_path / "config.yaml"
-    config.write_text(f"govee: {{sensors: {{{bluez_replay.NAME}: {ROOM}}}}}", encoding="utf-8")
+def replay_in_own_process(tmp_path, *arguments, code=0, **environment):
+    config = write_config(tmp_path / "config.yaml", bluez_replay.NAME, ROOM, bluez_replay.ADDRESS)
     script = Path(bluez_replay.__file__).with_name("replay_cli.py")
     clean = {name: value for name, value in os.environ.items() if name != "BLEAK_LOGGING"}
     result = subprocess.run(  # noqa: S603
@@ -91,8 +92,9 @@ def replay_in_own_process(tmp_path, *arguments, **environment):
         capture_output=True,
         text=True,
         timeout=30,
-        check=True,
+        check=False,
     )
+    assert result.returncode == code, result.stderr
     lines = [json.loads(line) for line in result.stdout.splitlines()]
     for line in lines:
         del line["time"]
@@ -133,10 +135,61 @@ def test_library_problems_are_logged_without_details(tmp_path, environment):
 
 def test_config_error_exits_cleanly_without_sensor_names(tmp_path, caplog):
     config = tmp_path / "config.yaml"
-    config.write_text(f"govee: {{sensors: {{!!int {SENSOR}: {ROOM}}}}}", encoding="utf-8")
+    config.write_text(
+        f"govee: {{sensors: {{{SENSOR}: {{room: {ROOM}, address: !!int {ADDRESS}x}}}}}}",
+        encoding="utf-8",
+    )
     assert cli.main(["--config", str(config)]) == 2
     assert "ValueError" in caplog.text
     assert SENSOR not in caplog.text
+    assert ADDRESS not in caplog.text
+
+
+def test_check_config(tmp_path, monkeypatch, caplog, capsys):
+    def forbidden(*arguments):
+        raise AssertionError("the check must not start anything")
+
+    monkeypatch.setattr(cli, "run", forbidden)
+    monkeypatch.setenv("HCR_MQTT_SOCKET", "/invented.sock")  # incomplete settings do not matter
+    config = write_config(tmp_path / "config.yaml", SENSOR, ROOM, ADDRESS)
+    assert cli.main(["--check-config", "--config", str(config)]) == 0
+    assert "the config file is valid. Number of sensors: 1" in caplog.text
+
+    config.write_text(f"govee: {{sensors: {{{SENSOR}: {ROOM}}}}}", encoding="utf-8")
+    assert cli.main(["--check-config", "--config", str(config)]) == 2
+    assert "sensor 1 in the list has no Bluetooth address" in caplog.text
+    assert SENSOR not in caplog.text
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("simulation", ["--simulate", "--simulate-attack"])
+def test_check_config_does_not_fit_to_a_simulation(capsys, simulation):
+    with pytest.raises(SystemExit):
+        cli.main(["--check-config", simulation])
+    assert "needs no config file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("environment", [{}, {"BLEAK_LOGGING": "1"}])
+def test_attack_leaves_no_addresses_or_values_in_any_output(tmp_path, environment):
+    """The real process with the real code of bleak, and with an error in the middle."""
+    lines, messages = replay_in_own_process(
+        tmp_path, "--debug", REPLAY_ATTACK="1", REPLAY_LIBRARY_PROBLEMS="1", **environment
+    )
+    assert [line["temperature"] for line in lines] == [20.5]
+    log = "\n".join(messages)
+    assert f"{ROOM}: another device uses the name of this sensor" in log
+    assert f"{ROOM}: ignoring readings that jump too far" in log
+    for private in (*bluez_replay.PRIVATE, "35.0", "95.0"):
+        assert private not in log
+
+
+def test_unexpected_error_shows_no_address(tmp_path):
+    """Python prints a traceback then. It must not contain the config."""
+    _, messages = replay_in_own_process(tmp_path, "--debug", REPLAY_CRASH="1", code=1)
+    log = "\n".join(messages)
+    assert "RuntimeError: invented crash" in log
+    for private in bluez_replay.PRIVATE:
+        assert private not in log
 
 
 def test_missing_config_gives_a_helpful_error(tmp_path, caplog):
@@ -145,10 +198,9 @@ def test_missing_config_gives_a_helpful_error(tmp_path, caplog):
 
 
 def test_missing_bluetooth_gives_a_clear_error(tmp_path, monkeypatch, caplog):
-    config = tmp_path / "config.yaml"
-    config.write_text(f"govee: {{sensors: {{{SENSOR}: {ROOM}}}}}", encoding="utf-8")
+    config = write_config(tmp_path / "config.yaml", SENSOR, ROOM, ADDRESS)
 
-    def unavailable(handler, **options):
+    def unavailable(receiver):
         raise bluetooth.BluetoothError("no adapter")
 
     monkeypatch.setattr(bluetooth, "bluetooth_source", unavailable)
@@ -167,6 +219,50 @@ def test_simulation_needs_no_config(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "run", fake_run)
     assert cli.main(["--simulate"]) == 0
     assert calls == [cli.simulated_source]
+
+
+def test_simulated_attack_reaches_the_broker(broker, mqtt_environment, monkeypatch, caplog):
+    async def short_run(collector, source):
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(0.5):
+                await run(collector, source, tick_interval=0.01)
+
+    monkeypatch.setattr(cli, "run", short_run)
+    assert cli.main(["--simulate-attack"]) == 0
+    assert "bedroom: another device uses the name of this sensor" in caplog.text
+    [(topic, line)] = broker.published
+    assert topic == "hcr/readings/govee/rejected"
+    message = json.loads(line)
+    del message["time"]
+    assert message == {"room": "bedroom", "reason": "address"}
+
+
+def test_rejections_wait_in_the_collector_during_an_outage(
+    broker, mqtt_environment, monkeypatch, caplog
+):
+    """They must not take the place of readings that wait for the broker."""
+
+    @contextlib.asynccontextmanager
+    async def silent_source(receiver):
+        yield lambda: None
+
+    async def short_run(collector, source):
+        async with source(collector):
+            for _ in range(5):
+                collector.identify("GVH5075_AB12", "invented-address")
+                collector.tick()
+            broker.start()
+            async with asyncio.timeout(5):
+                while not broker.published:
+                    collector.tick()
+                    await asyncio.sleep(0.01)
+
+    broker.stop()
+    monkeypatch.setattr(collector_module, "REJECTION_INTERVAL", 0)
+    monkeypatch.setattr(cli, "run", short_run)
+    monkeypatch.setattr(cli, "simulated_source", silent_source)
+    assert cli.main(["--simulate"]) == 0
+    assert [topic for topic, _ in broker.published] == ["hcr/readings/govee/rejected"]
 
 
 def test_ctrl_c_ends_without_a_traceback(monkeypatch):

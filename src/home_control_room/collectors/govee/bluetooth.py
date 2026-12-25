@@ -8,7 +8,6 @@ import logging
 import re
 import sys
 import time
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
@@ -18,7 +17,7 @@ from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData
 from bleak.exc import BleakBluetoothNotAvailableError, BleakDBusError
 
-from home_control_room.collectors.govee.collector import AdvertisementHandler, SourceCheck
+from home_control_room.collectors.govee.collector import Receiver, SourceCheck
 from home_control_room.collectors.govee.decoder import GOVEE_COMPANY_ID
 
 if TYPE_CHECKING:
@@ -81,8 +80,6 @@ class NewDataFilter:
     its source code clears the old data first if DuplicateData is on.
     """
 
-    # Limits the memory if someone imitates a configured sensor with many addresses.
-    MAX_DEVICES = 1000
     # BlueZ forgets devices that it no longer receives, by default after 30 seconds
     # (TemporaryTimeout in /etc/bluetooth/main.conf). After this time, the first data of a
     # device cannot be a leftover from before the start.
@@ -91,23 +88,21 @@ class NewDataFilter:
     def __init__(self, monotonic: Callable[[], float] = time.monotonic) -> None:
         self._monotonic = monotonic
         self._start = monotonic()
-        self._used_data: OrderedDict[str, object] = OrderedDict()
+        # Only for configured sensors, so other devices cannot fill the memory.
+        self._used_data: dict[str, object] = {}
 
-    def is_new(self, address: str, data: AdvertisementData) -> bool:
+    def is_new(self, room: str, data: AdvertisementData) -> bool:
         """Return whether this data was not used yet."""
-        used = self._used_data.get(address)
+        used = self._used_data.get(room)
         if used is None and self._monotonic() - self._start < self.LEFTOVER_PERIOD:
             # Possibly a leftover. The sensor sends its next data about 2 seconds later.
-            self.mark_used(address, data)
+            self.mark_used(room, data)
             return False
         return data.platform_data[1]["ManufacturerData"] is not used
 
-    def mark_used(self, address: str, data: AdvertisementData) -> None:
+    def mark_used(self, room: str, data: AdvertisementData) -> None:
         """Remember this data, so that a repetition does not count as new."""
-        self._used_data[address] = data.platform_data[1]["ManufacturerData"]
-        self._used_data.move_to_end(address)
-        if len(self._used_data) > self.MAX_DEVICES:
-            self._used_data.popitem(last=False)
+        self._used_data[room] = data.platform_data[1]["ManufacturerData"]
 
 
 async def connect_monitor() -> "BlueZMonitor":
@@ -126,12 +121,9 @@ async def connect_monitor() -> "BlueZMonitor":
 
 @asynccontextmanager
 async def bluetooth_source(
-    handler: AdvertisementHandler,
-    *,
-    name_endings: tuple[str, ...],
-    monotonic: Callable[[], float] = time.monotonic,
+    receiver: Receiver, *, monotonic: Callable[[], float] = time.monotonic
 ) -> AsyncIterator[SourceCheck]:
-    """Scan for the configured sensors and pass each new advertisement to the handler.
+    """Scan for the configured sensors and pass each new advertisement to the receiver.
 
     The check raises a BluetoothError if BlueZ no longer scans for us. The collector then
     ends, and the system service starts it again with a clean state.
@@ -143,18 +135,18 @@ async def bluetooth_source(
 
     def on_change(device: BLEDevice, data: AdvertisementData) -> None:
         monitor.signal_received()
-        # Other devices are ignored first, so that they cannot push out a real sensor. Data
-        # without a name or signal strength stays unused: the next event may bring it.
+        # Data without a name or signal strength stays unused: the next event may bring it.
         name = data.local_name or device.name
-        if not name or not name.endswith(name_endings):
-            return
         payload = data.manufacturer_data.get(GOVEE_COMPANY_ID)
-        if payload is None or not new_data.is_new(device.address, data):
+        if not name or payload is None:
             return
-        if data.rssi == _NO_RSSI:
+        # Other devices are ignored before anything is remembered about them. So even a flood of
+        # imitated sensors needs no memory and does not disturb the real one.
+        room = receiver.identify(name, device.address)
+        if room is None or not new_data.is_new(room, data) or data.rssi == _NO_RSSI:
             return
-        new_data.mark_used(device.address, data)
-        handler(name, payload, data.rssi)
+        new_data.mark_used(room, data)
+        receiver.handle(room, payload, data.rssi)
 
     monitor = None
     try:
