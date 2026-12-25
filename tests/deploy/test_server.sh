@@ -106,6 +106,9 @@ test_data() {
         WHERE name LIKE 'test%' ORDER BY name, measured_at"
     query "SELECT tickets.*, ticket_history.*
         FROM ticket_history JOIN tickets ON tickets.id = ticket_id ORDER BY ticket_history.id"
+    # Older readings create no tickets, also in rooms that become known after a restore.
+    query "SELECT 'checked since ' || column_default FROM information_schema.columns
+        WHERE table_name = 'rooms' AND column_name = 'humidity_checked_until'"
 }
 # api ADDRESS METHOD PATH [COOKIE [BODY]]   prints the status, and the cookie of a login
 # HOST_NAME can be another name than the one of the address.
@@ -408,6 +411,9 @@ test_messages() {
     expect "invalid messages are logged" \
         test "$(grep -c "skipping an invalid message" <(in_docker logs "$(container worker)" 2>&1))" -ge 5
     # Too humid for 30 minutes. test_backup needs the ticket. The worker checks once a minute.
+    # Normally, readings from before the installation create no ticket, as in the other room.
+    query "INSERT INTO rooms (name, humidity_checked_until) VALUES ('test_humid', '2029-01-01')"
+    for minute in {131..91}; do reading test_humid_before "$minute" 20.5 71.5; done | publish
     for minute in {31..1}; do reading test_humid "$minute" 20.5 71.5; done | publish
 }
 
@@ -481,6 +487,11 @@ test_backup() {
     expect "the data was not empty" test "$(wc -l <<<"$before")" -ge 50
     expect "with the limits and the ticket" test \
         "$(grep -cE '"humidity_open_above": 66.5|INC-000001.*invented comment' <<<"$before")" = 32
+    expect "and the time from which readings count" grep -q "checked since '20" <<<"$before"
+    expect "readings from before the installation created no ticket" test "$(query "SELECT
+        (SELECT count(*) FROM readings WHERE room_id = rooms.id) || ' ' ||
+        (SELECT count(*) FROM tickets WHERE room_id = rooms.id)
+        FROM rooms WHERE name = 'test_humid_before'")" = "41 0"
 }
 
 test_backup_files() {
