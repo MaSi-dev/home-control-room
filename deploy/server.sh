@@ -301,7 +301,8 @@ restore() {
     start_services db
     is_backup "$file" || fail "$file is not a complete backup. Nothing was changed."
     if [[ -z $confirmed ]]; then
-        echo "This replaces ALL data by the backup: readings, users with their passwords, and the log."
+        echo "This replaces ALL data by the backup: readings, limits, tickets, users with their"
+        echo "passwords, and the log."
         read -r -p "Type yes to continue: " answer <&3 || true
         [[ ${answer:-} == yes ]] || fail "stopped. Nothing was changed."
     fi
