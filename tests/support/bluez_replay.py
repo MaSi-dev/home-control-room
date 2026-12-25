@@ -3,6 +3,7 @@
 Only the D-Bus connection is replaced, so no Bluetooth is used and this runs everywhere.
 """
 
+import asyncio
 import functools
 
 from bleak import BleakScanner
@@ -28,6 +29,7 @@ class ReplayManager(BlueZManager):
         return ADAPTER
 
     async def active_scan(self, adapter_path, filters, on_advertisement, on_removed):
+        self.scanner = on_advertisement.__self__
         self.filters = {name: variant.value for name, variant in filters.items()}
         # Register both callbacks in the same way as the real method.
         removed_callback = DeviceRemovedCallbackAndState(on_removed, adapter_path)
@@ -52,12 +54,12 @@ class ReplayManager(BlueZManager):
         )
         self._parse_msg(message)
 
-    def add_device(self, *, rssi=-60):
+    def add_device(self, *, rssi=-60, name=NAME):
         properties = {
             "Address": Variant("s", ADDRESS),
             "Adapter": Variant("o", ADAPTER),
-            "Alias": Variant("s", NAME),
-            "Name": Variant("s", NAME),
+            "Alias": Variant("s", name),
+            "Name": Variant("s", name),
             "RSSI": Variant("n", rssi),
             "ManufacturerData": manufacturer_data(),
         }
@@ -92,6 +94,33 @@ def manufacturer_data(payload=PAYLOAD):
     return Variant("a{qv}", {0xEC88: Variant("ay", payload)})
 
 
+class FakeMonitor:
+    """Stands in for BlueZMonitor, which needs a D-Bus connection."""
+
+    def __init__(self):
+        self.signals = 0
+        self.closed = False
+        self.service_gone = False
+        self.lost = asyncio.Event()
+
+    def signal_received(self):
+        self.signals += 1
+
+    async def wait_until_lost(self):
+        await self.lost.wait()
+        return "the test ended the scan"
+
+    def close(self):
+        self.closed = True
+
+
+def install_monitor(monitor, replace=setattr):
+    async def connect_monitor():
+        return monitor
+
+    replace(bluetooth, "connect_monitor", connect_monitor)
+
+
 def install(manager, replace=setattr):
     """Let the collector use this manager instead of a real Bluetooth adapter."""
 
@@ -102,3 +131,4 @@ def install(manager, replace=setattr):
     scanner = functools.partial(BleakScanner, backend=bluez_scanner.BleakScannerBlueZDBus)
     replace(bluetooth, "BleakScanner", scanner)
     replace(bluetooth, "SUPPORTED", True)
+    install_monitor(FakeMonitor(), replace)

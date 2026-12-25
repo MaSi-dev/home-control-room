@@ -1,0 +1,70 @@
+# Installed by deploy/govee-service.sh. Change it there, not on the Pi.
+
+[Unit]
+Description=Govee collector of the Home Control Room
+Documentation=https://github.com/MaSi-dev/home-control-room
+# Only the order. This service must not start a Bluetooth service that was stopped on purpose.
+After=bluetooth.service
+# Try again without a limit.
+StartLimitIntervalSec=0
+
+[Service]
+# Started means that the Bluetooth scan is running. The collector itself gives up after 30 s.
+Type=notify
+TimeoutStartSec=60
+User=govee-collector
+Group=govee-collector
+ExecStart=/opt/home-control-room/current/venv/bin/govee-collector --config /etc/home-control-room/config.local.yaml
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+# Bluetooth problems end the collector with exit code 1.
+Restart=on-failure
+RestartSec=10
+# Exit code 2: the config file is wrong. Trying again would not help.
+RestartPreventExitStatus=2
+# Like Ctrl+C, so that the collector ends its Bluetooth scan.
+KillSignal=SIGINT
+TimeoutStopSec=15
+
+# An own log with its own limits: /etc/systemd/journald@govee-collector.conf
+LogNamespace=govee-collector
+
+# As few permissions as possible. What the service may do with Bluetooth is limited by
+# /etc/dbus-1/system.d/govee-collector.conf.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# Files: read only, and nothing from /home.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+# No network. The local connection to D-Bus is a file (a Unix socket) and still works.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+# The rest of the system.
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+MemoryMax=256M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

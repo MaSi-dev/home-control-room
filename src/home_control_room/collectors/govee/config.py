@@ -28,7 +28,10 @@ class _StrictLoader(yaml.SafeLoader):
                     problem="the YAML shortcut << is not supported", problem_mark=key.start_mark
                 )
             if not isinstance(key, yaml.ScalarNode):
-                continue  # not valid here anyway, rejected below
+                raise _EntryError(
+                    problem="only plain text is allowed before the colon",
+                    problem_mark=key.start_mark,
+                )
             if key.value in seen:
                 raise _EntryError(problem="this entry is listed twice", problem_mark=key.start_mark)
             seen.add(key.value)
@@ -54,10 +57,10 @@ def load_sensors(path: Path) -> dict[str, str]:
     except UnicodeDecodeError:
         raise ConfigError(f"{path} is not a UTF-8 text file. Save it as UTF-8.") from None
     except _EntryError as error:
-        raise ConfigError(f"{path}, line {_line(error)}: {error.problem}") from None
+        raise ConfigError(f"{path}{_position(error)}: {error.problem}") from None
     except yaml.YAMLError as error:
         # PyYAML's own message quotes the file, which contains sensor names.
-        raise ConfigError(f"{path} is not valid YAML, see line {_line(error)}") from None
+        raise ConfigError(f"{path} is not valid YAML{_position(error)}") from None
     except Exception as error:
         # PyYAML lets errors of explicit types such as !!int through. They quote the value.
         raise ConfigError(
@@ -72,9 +75,9 @@ def load_sensors(path: Path) -> dict[str, str]:
     return _check_sensors(sensors)
 
 
-def _line(error: yaml.YAMLError) -> int | str:
+def _position(error: yaml.YAMLError) -> str:
     mark = getattr(error, "problem_mark", None)
-    return mark.line + 1 if mark else "unknown"
+    return f", line {mark.line + 1}" if mark else ""
 
 
 def _check_sensors(sensors: Mapping[object, object]) -> dict[str, str]:

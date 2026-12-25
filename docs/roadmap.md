@@ -21,20 +21,11 @@ and a simulation.
 
 Out of scope: database, MQTT, web app and AI.
 
-### Next small task: recover from a Bluetooth restart
+### Service on the Pi
 
-Today the collector may stop receiving data if the Bluetooth service on the Pi restarts.
-It then only warns about silent sensors until someone restarts it.
-
-Goal: the collector must recover by itself, or exit with an error so that a system
-service can restart it.
-
-In the same task: limit how often one sensor can log "invalid data" and "valid again".
-A faulty or imitated sensor that alternates between both could fill the log.
-
-### Later
-
-- Lock the version of the build tool (Hatchling). Today only a range is set.
+The collector runs as a system service. It starts with the Pi, recovers from Bluetooth
+errors and has only the permissions that it needs. See the
+[README](../README.md#run-as-a-service).
 
 ## Before step 4
 

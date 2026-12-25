@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from home_control_room.collectors.govee.collector import AdvertisementHandler
+from home_control_room.collectors.govee.collector import AdvertisementHandler, SourceCheck
 
 ADVERTISING_INTERVAL = 2.0  # seconds
 
@@ -76,7 +76,7 @@ SIMULATED_ROOMS = {sensor.name: sensor.room for sensor in simulated_sensors()}
 @asynccontextmanager
 async def simulated_source(
     handler: AdvertisementHandler, *, interval: float = ADVERTISING_INTERVAL
-) -> AsyncIterator[None]:
+) -> AsyncIterator[SourceCheck]:
     """Send advertisements from all simulated sensors in the background."""
     rng = random.Random()  # noqa: S311 - not used for security
     sensors = simulated_sensors()
@@ -88,8 +88,13 @@ async def simulated_source(
             await asyncio.sleep(interval)
 
     task = asyncio.create_task(advertise())
+
+    def check() -> None:
+        if task.done():
+            task.result()
+
     try:
-        yield
+        yield check
     finally:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

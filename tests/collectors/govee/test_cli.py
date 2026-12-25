@@ -31,10 +31,11 @@ def run_with_config(tmp_path, monkeypatch):
     """Run the real command for a moment, with a config file and a fake Bluetooth source."""
 
     @contextlib.asynccontextmanager
-    async def source(handler):
+    async def source(handler, *, name_endings):
+        assert name_endings == (SENSOR,)
         handler(SENSOR, bytes.fromhex("0080D0EC4B00"), -71)
         handler("GVH5075_AB12", bytes.fromhex("0003215D6400"), -60)  # not configured
-        yield
+        yield lambda: None
 
     async def short_run(collector, source):
         with contextlib.suppress(TimeoutError):
@@ -144,7 +145,7 @@ def test_missing_bluetooth_gives_a_clear_error(tmp_path, monkeypatch, caplog):
     config = tmp_path / "config.yaml"
     config.write_text(f"govee: {{sensors: {{{SENSOR}: {ROOM}}}}}", encoding="utf-8")
 
-    def unavailable(handler):
+    def unavailable(handler, **options):
         raise bluetooth.BluetoothError("no adapter")
 
     monkeypatch.setattr(bluetooth, "bluetooth_source", unavailable)

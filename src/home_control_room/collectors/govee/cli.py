@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import copy
+import functools
 import logging
 import sys
 from collections.abc import Sequence
@@ -95,8 +96,9 @@ def _collect(config: Path, simulate: bool) -> int:
     logging.getLogger("bleak").handlers.clear()
 
     logger.info("listening for %d sensors, first output in %g s", len(sensors), REPORT_INTERVAL)
+    source = functools.partial(bluetooth_source, name_endings=tuple(sensors))
     try:
-        asyncio.run(run(Collector(sensors), bluetooth_source))
+        asyncio.run(run(Collector(sensors), source))
     except BluetoothError as error:
         logger.error("Bluetooth is not available: %s", error)
         return 1
