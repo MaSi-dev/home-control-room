@@ -2,7 +2,7 @@
 
 The contract between the backend and the web app. The lead developer changes it first, then
 the code follows. The backend also creates an exact description in the OpenAPI format,
-`docs/openapi.json`. The web app takes its TypeScript types from that file.
+`docs/openapi.json`. The types in `web/src/api/types.ts` are written by hand and must match it.
 
 ## General
 
@@ -23,16 +23,21 @@ the code follows. The backend also creates an exact description in the OpenAPI f
 
 The web app translates `code`. `message` is English and only for developers.
 
+The codes in `fields` are `required`, `too_short`, `too_long` and `invalid`. An unknown field is
+`invalid`. This is also the format for wrong or unknown parameters in the address, for example
+`range`.
+
 | Status | `code` |
 |---|---|
-| 400 | `bad_request` |
+| 400 | `bad_request`: not a JSON object, more than 64 kB, or a wrong `Host` |
 | 401 | `not_logged_in`, `wrong_login` |
 | 403 | `forbidden`, `csrf`, `password_change_required` |
-| 404 | `not_found` |
+| 404 | `not_found`, also for a method that the path does not have |
 | 409 | `username_taken`, `last_admin`, `conflict` |
 | 422 | `invalid`, with `"fields": {"password": "too_short"}` |
-| 429 | `too_many_attempts`, with the header `Retry-After` |
-| 503 | `unavailable`: the database does not answer |
+| 429 | `too_many_attempts`, with the header `Retry-After` in whole seconds |
+| 503 | `unavailable`: the database does not answer, or too many logins are waiting |
+| 500 | `unavailable`: an error in the program. The log says where |
 
 ### Login and safety
 
@@ -41,7 +46,11 @@ The web app translates `code`. `message` is English and only for developers.
   7 days without use and after 30 days at the latest.
 - Every request that changes something needs the header `X-CSRF-Token` with the value from the
   session, and its `Origin` must be our own. `POST /api/session` has no token yet and needs
-  only the right `Origin`.
+  only the right `Origin`. Both problems are 403 `csrf`.
+- Every request must use one of our own names in `Host`. This stops other websites that point
+  their name to this server.
+- Every change checks the session and the role again when it is saved, in one transaction with the
+  change. So a session that ended in the meantime changes nothing.
 - A user with `must_change_password` can only use `/api/session` and `/api/me/password`.
 
 ## Roles
@@ -75,7 +84,7 @@ a temporary one. Both are in the audit log with `actor: null`.
 | `POST /api/session` | `{"username", "password"}` | 200 Session, sets the cookie |
 | `GET /api/session` | | 200 Session, or 401 |
 | `DELETE /api/session` | | 204, deletes the cookie |
-| `PUT /api/me/password` | `{"current_password", "new_password"}` | 200 Session. All other sessions of the user end |
+| `PUT /api/me/password` | `{"current_password", "new_password"}` | 200 Session with a new cookie and a new CSRF token. All other sessions of the user end |
 
 ```json
 {
@@ -85,11 +94,14 @@ a temporary one. Both are in the audit log with `actor: null`.
 ```
 
 `wrong_login` is the answer to an unknown user, a wrong password and an inactive user, and
-takes equally long. Passwords have 12 to 128 characters.
+takes equally long. A wrong `current_password` is also 401 `wrong_login`, and it counts as a
+failed login. Passwords have 12 to 128 characters. If `new_password` is the same as the current
+one, the answer is 422, and the code of the field `new_password` is `invalid`.
 
 Limits for failed logins, counted in the database: 5 in 15 minutes for the same user name and
 network address, 20 in 15 minutes for the same address, and 50 in 15 minutes for the same user
-name.
+name. Then even the right password is refused until `Retry-After`. The addresses are deleted
+when they no longer count.
 
 ## Rooms and readings
 
@@ -143,7 +155,10 @@ Until then, `limits` has the default values and `open_ticket` is `null`.
 
 A point is the average of one step: 5 minutes for `24h` (288 points), 30 minutes for `7d` (336)
 and 2 hours for `30d` (360). `time` is the start of the step. Steps without readings are left
-out, so the chart must show a gap.
+out, so the chart must show a gap. `from` and `to` are full steps in UTC. `to` is the end of the
+step that is running now, so the newest readings are included.
+
+The API does not judge the battery. The web app calls 15 % or less low.
 
 `PUT /api/rooms/{id}/limits` (admin, part 5) with
 `{"open_above": 65, "close_below": 60, "minutes": 30}` returns the room. Rules:
@@ -253,8 +268,15 @@ the same after an interruption.
 `actor` is `null` for the system or the command line. Actions: `login.succeeded`,
 `login.failed`, `logout`, `password.changed`, `password.reset`, `user.created`, `user.changed`,
 `room.limits_changed`, `ticket.opened`, `ticket.changed`, `ticket.commented`, `ticket.closed`.
-Details never contain passwords, tokens, network addresses or the text of comments. A failed
-login stores the user name only if this user exists.
+Details never contain passwords, tokens, network addresses or the text of comments.
+
+- `user.created` has `username` and `role`.
+- `user.changed` has `username` and `changes`, with the old and the new value of each field that
+  is different: `{"username": "sam", "changes": {"role": ["resident", "admin"]}}`.
+- `login.failed` has `actor: null`. If the user exists, `target` is the user and the details have
+  `username`. Otherwise `target` is `null` and the details are empty, because people sometimes
+  type their password into the wrong field.
+- All other details are empty until part 5.
 
 A change, its entry in the history and its entry in the audit log are saved together in one
 transaction, or not at all. This is also true for changes by the system.
@@ -263,3 +285,6 @@ transaction, or not at all. This is also true for changes by the system.
 
 `GET /api/health` needs no login and returns `{"status": "ok"}`, or 503 if the database does not
 answer. All other paths outside `/api` belong to the web app.
+
+`docs/openapi.json` is made by `uv run python -m home_control_room.server.api.openapi`. A test
+fails if it is outdated. The server itself does not deliver it.

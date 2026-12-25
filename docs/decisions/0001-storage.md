@@ -11,7 +11,7 @@ Date: 2026-12-25. Status: proposed by the lead developer, open for the Product O
 | Room and time are the primary key | A message that arrives twice is stored once | Look for duplicates in the program |
 | Numbered SQL files and a small runner of our own | About 100 lines, no ORM, no big dependency | SQLAlchemy, Alembic |
 | Two database roles, rights for each table by name | A bug in a program cannot change the tables. The audit log can become append-only | One role for everything |
-| Docker Compose with pinned images, no published port | The same on the Pi, in CI and on a laptop | Install everything in the system |
+| Docker Compose with pinned images, no published port (later one for the web app, see [0004](0004-backend.md)) | The same on the Pi, in CI and on a laptop | Install everything in the system |
 | Passwords are random files in `secrets/` | Not visible in settings, command lines or logs | Environment variables |
 
 Details that are easy to break:

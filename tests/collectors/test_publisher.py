@@ -291,7 +291,7 @@ def test_stop_by_cancelling_still_delivers(broker):
 
 
 def test_wrong_password_is_logged_once_without_the_password(broker, caplog):
-    settings = dataclasses.replace(broker.settings, password="wrong password")  # noqa: S106
+    settings = dataclasses.replace(broker.settings, password="wrong password")
 
     async def scenario():
         async with Publisher(settings, TOPIC, retry_delay=0.01, stop_timeout=0.1) as publisher:

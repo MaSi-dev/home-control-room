@@ -221,6 +221,7 @@ export const de: Dictionary = {
       "ticket.changed": "hat ein Ticket geändert",
       "ticket.commented": "hat ein Ticket kommentiert",
       "ticket.closed": "hat ein Ticket geschlossen",
+      "demo.created": "hat die Daten dieser Demo angelegt",
     },
     details: {
       username: "Benutzername",

@@ -8,16 +8,18 @@ SCHEMA = "hcr"  # our own schema, so that a restore can replace everything in on
 APP_ROLE = "hcr_app"  # the role of all programs except the migrations
 
 
-def connection_options(environment: Mapping[str, str]) -> dict[str, object]:
+def connection_options(
+    environment: Mapping[str, str], *, statement_timeout: int = 0
+) -> dict[str, object]:
     """Return the arguments for `psycopg.connect`.
 
     The host, user and database come from PGHOST, PGUSER and PGDATABASE, which PostgreSQL's
-    own library reads.
+    own library reads. `statement_timeout` is in seconds, and 0 means no limit.
     """
     return {
         "password": read_secret(environment, "HCR_DB_PASSWORD_FILE"),
         "autocommit": True,  # transactions are opened explicitly where they are needed
-        "options": f"-c search_path={SCHEMA}",
+        "options": f"-c search_path={SCHEMA} -c statement_timeout={statement_timeout}s",
         # Notice within seconds that the database is gone.
         "connect_timeout": 5,
         "keepalives_idle": 10,

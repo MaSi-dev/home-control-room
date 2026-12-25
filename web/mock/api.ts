@@ -201,6 +201,8 @@ export class MockApi {
     if (route === "PUT /me/password") {
       const body = await readBody(request, OWN_PASSWORD);
       if (body.current_password !== user.password) throw new Refusal(401, "wrong_login");
+      const field = "new_password";
+      if (body[field] === user.password) throw invalid({ [field]: "invalid" });
       user.password = body.new_password;
       user.must_change_password = false;
       this.#endSessions(user.id, token);
