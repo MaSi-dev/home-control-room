@@ -6,7 +6,7 @@ before the next one starts. The rules are in [AGENTS.md](../AGENTS.md).
 | Step | Goal | Status |
 |---|---|---|
 | 1 | Sensor collector: read Govee H5075 sensors, or simulate them | In progress |
-| 2 | Storage | Planned |
+| 2 | Storage: MQTT broker, database, backup | In progress |
 | 3 | Mobile web app with login | Planned |
 | 4 | Humidity incidents | Planned. Needs protection against imitated sensors first |
 | 5 | Bosch and IKEA devices | Planned |
@@ -26,6 +26,14 @@ Out of scope: database, MQTT, web app and AI.
 The collector runs as a system service. It starts with the Pi, recovers from Bluetooth
 errors and has only the permissions that it needs. See the
 [README](../README.md#run-as-a-service).
+
+## Step 2: storage
+
+In scope: a broker, a database and a worker in containers on the Pi, deletion of old readings,
+backup and restore, and a demo with invented sensors on any computer with Docker. See the
+[README](../README.md#server) and [decision 0001](decisions/0001-storage.md).
+
+Out of scope: web app, tickets and users.
 
 ## Before step 4
 

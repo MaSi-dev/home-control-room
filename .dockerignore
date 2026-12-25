@@ -1,6 +1,16 @@
-# Only for the service test. Private files must not get into the image.
-.venv
+# Private files must not get into an image.
+secrets
 config.local.*
 .env*
+!.env.example
 data
 captures
+*.jsonl
+*.log
+*.pem
+*.key
+# Not needed.
+.venv
+**/__pycache__
+.pytest_cache
+.ruff_cache

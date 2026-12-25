@@ -30,6 +30,7 @@ SERVICE=govee-collector
 DEVICE=/org/bluez/hci0/dev_fake
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 CHECKOUT=$(mktemp -d)/checkout
+SOCKET_FOLDER=/var/lib/home-control-room/mqtt
 
 passed() { echo "ok: $*"; }
 failed() {
@@ -115,6 +116,7 @@ test_basics() {
     refuse "has no links into /home" find_installed -lname '/home/*'
     refuse "shares no files with a cache" find_installed -type f -links +1
     refuse "belongs only to root" find_installed ! -user root
+    refuse "contains no packages of the server" find_installed -iname '*psycopg*'
     expect "uses the Python of the system" \
         test "$(sudo readlink "/proc/$pid/exe")" = "$(readlink -f /usr/bin/python3.13)"
     expect "is separated from the network" \
@@ -223,6 +225,16 @@ test_updates() {
         test "$(property ActiveState) $(property NRestarts)" = "failed 0"
 
     echo "== Uninstall"
+    # The files of the server that belong to the collector, see deploy/server.sh.
+    sudo install -d -m 2750 -o 1883 -g "$SERVICE" "$SOCKET_FOLDER"
+    echo "invented password" | sudo install -m 0640 -g "$SERVICE" /dev/stdin \
+        /etc/home-control-room/mqtt_password
+    sudo install -m 0640 -g "$SERVICE" /dev/stdin /etc/home-control-room/mqtt.env <<TEXT
+HCR_MQTT_SOCKET=$SOCKET_FOLDER/mqtt.sock
+HCR_MQTT_USERNAME=collector
+HCR_MQTT_PASSWORD_FILE=/etc/home-control-room/mqtt_password
+TEXT
+    old_group=$(getent group "$SERVICE" | cut -d: -f3)
     sudo touch /opt/home-control-room/not-ours
     script uninstall
     expect "files of others are still there" test -e /opt/home-control-room/not-ours
@@ -236,11 +248,24 @@ test_updates() {
     expect "only root can read the config file that is left" \
         test "$(sudo stat -c '%a %U %G' /etc/home-control-room{,/config.local.yaml} | paste -sd ,)" = \
         "700 root root,600 root root"
+    expect "nor the password for the server" \
+        test "$(sudo stat -c '%a %U %G' /etc/home-control-room/mqtt{.env,_password} | paste -sd ,)" = \
+        "600 root root,600 root root"
+    expect "nobody else can use the connection to the server" \
+        test "$(sudo stat -c '%a %u %G' "$SOCKET_FOLDER")" = "2750 1883 root"
 
     echo "== Install again"
+    # Now the account gets another number than before.
+    sudo groupadd --gid "$old_group" somebody-else
     sudo cp "$CHECKOUT/config.example.yaml" /etc/home-control-room/config.local.yaml
     script install
     expect "the kept config file is used" test "$(property SubState)" = running
+    expect "the collector can use the connection to the server again" test "$(
+        sudo stat -c '%a %G' /etc/home-control-room/mqtt{.env,_password} "$SOCKET_FOLDER" | sort -u | paste -sd ,
+    )" = "2750 $SERVICE,640 $SERVICE"
+    expect "it looks for the server, and runs without it" \
+        grep -q "no connection to the MQTT broker (No such file or directory)" <(service_log)
+    expect "it did not restart" test "$(property NRestarts)" = 0
     script uninstall
 }
 

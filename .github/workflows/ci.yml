@@ -17,6 +17,15 @@ jobs:
     name: Lint and test
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      # The same version as in compose.yaml, for the database tests.
+      postgres:
+        image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust # only for this job
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready --host=127.0.0.1" --health-interval 2s --health-retries 30
     steps:
       # Actions are pinned to a commit, because tags can be moved.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,8 +40,12 @@ jobs:
         run: uv run --locked ruff check --output-format=github .
       - name: Check formatting
         run: uv run --locked ruff format --check .
+      - name: Check the shell scripts
+        run: shellcheck deploy/*.sh deploy/mosquitto/*.sh tests/deploy/*.sh
       - name: Run tests
         run: uv run --locked pytest
+        env:
+          TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
 
   service:
     name: Test the service on Debian 13 (${{ matrix.part }})
@@ -45,18 +58,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the shell scripts
-        run: shellcheck deploy/*.sh tests/deploy/*.sh
-      - name: Start a throwaway system
-        run: |
-          docker build --quiet --tag throwaway --file tests/deploy/Dockerfile .
-          docker run --detach --name throwaway --privileged --tmpfs /run --tmpfs /run/lock throwaway
       - name: Install, update, roll back and uninstall the service
-        run: |
-          docker exec throwaway systemctl is-system-running --wait || true
-          docker exec --user tester --workdir /home/tester/repo throwaway bash -c '
-            uv sync --quiet --locked --python /usr/bin/python3.13 --no-python-downloads &&
-            THROWAWAY_SYSTEM=yes tests/deploy/test_service.sh ${{ matrix.part }}'
+        run: tests/deploy/in_throwaway_system.sh test_service.sh ${{ matrix.part }}
+
+  server:
+    name: Test the server on Debian 13
+    runs-on: ubuntu-24.04-arm # the same processor type as the Pi
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install, break, save, restore and uninstall the server
+        run: tests/deploy/in_throwaway_system.sh test_server.sh
 
   privacy:
     name: Search for private data

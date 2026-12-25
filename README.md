@@ -2,8 +2,9 @@
 
 Smart home control room on a Raspberry Pi 5, with ITSM processes and human-approved AI.
 
-**Status:** step 1 of the [roadmap](docs/roadmap.md). The first component reads Govee
-H5075 temperature and humidity sensors. The project rules are in [AGENTS.md](AGENTS.md).
+**Status:** steps 1 and 2 of the [roadmap](docs/roadmap.md). The collector reads Govee H5075
+temperature and humidity sensors, and the [server](#server) stores the readings. The project
+rules are in [AGENTS.md](AGENTS.md).
 
 ## Try it without a Pi
 
@@ -15,7 +16,15 @@ uv sync
 uv run govee-collector --simulate
 ```
 
-The first lines appear after 60 seconds. Press Ctrl+C to stop.
+The first lines appear after 60 seconds, or earlier with `--interval 5`. Press Ctrl+C to stop.
+
+With [Docker](https://docs.docker.com/get-started/get-docker/) you can also try the whole
+server with invented sensors, on Linux or a Mac:
+
+```sh
+deploy/server.sh demo
+deploy/server.sh demo-stop    # removes it again, with its data
+```
 
 ## Read real sensors
 
@@ -189,10 +198,14 @@ Debian allows every user to use all functions of BlueZ, also connecting and pair
 
 So even a faulty collector cannot connect or pair.
 
+If the [server](#server) is installed, the collector sends its readings there through another
+local connection, a file in `/var/lib/home-control-room/mqtt/` that only this user can use.
+
 | Place | Content |
 |---|---|
 | `/opt/home-control-room/` | the current and the previous version |
 | `/etc/home-control-room/config.local.yaml` | your config file |
+| `/etc/home-control-room/mqtt.env`, `mqtt_password` | the connection to the server, if it is installed |
 | `/etc/systemd/system/govee-collector.service` | the service |
 | `/etc/dbus-1/system.d/govee-collector.conf` | the D-Bus rules |
 | `/etc/systemd/journald@govee-collector.conf` | the log limits |
@@ -202,6 +215,86 @@ So even a faulty collector cannot connect or pair.
 The service has its own log, apart from the log of the system. A new log file starts each
 day, and files older than 7 days are deleted, so readings are kept for up to 8 days. The log
 is limited to about 50 MB: systemd deletes old files, but never the one it is writing to. These limits do not affect other services.
+
+## Server
+
+The server stores the readings. It runs in containers:
+
+| Container | Task |
+|---|---|
+| `mqtt` | the broker: takes the readings from the collector and keeps them until they are stored |
+| `worker` | writes them to the database and deletes old ones |
+| `db` | the database, PostgreSQL |
+| `migrate` | brings the tables up to date after an update, then ends |
+
+No port is open, so other computers cannot reach it. The collector works without the server and
+sends what it has kept in memory as soon as the server is back.
+
+### Install
+
+You need about 1 GB of space and Docker from Debian:
+
+```sh
+sudo apt install docker.io docker-compose
+deploy/server.sh install
+```
+
+Run the script as your normal user, without `sudo`. It asks for your password if a step needs
+it. It creates random passwords in the folder `secrets/`, which Git ignores, starts everything
+and connects the [collector service](#run-as-a-service). You can install the two in any order.
+If your collector is from a version before the server, update it first.
+
+Each container has a memory limit. Raspberry Pi OS may ignore these limits. This shows
+`memory` if they work:
+
+```sh
+grep -o memory /sys/fs/cgroup/cgroup.controllers
+```
+
+If not, add `cgroup_enable=memory` to the end of the only line in `/boot/firmware/cmdline.txt`
+and restart the Pi. The server also runs without the limits.
+
+### Everyday commands
+
+| Task | Command |
+|---|---|
+| Is it running, and how many readings are stored? | `deploy/server.sh status` |
+| Messages of the worker, live | `sudo docker logs -f home-control-room-worker-1` |
+| Save the database in `data/backups/` | `deploy/server.sh backup` |
+| Go back to a backup | `deploy/server.sh restore data/backups/FILE` |
+| Update, or use changed settings | `git pull`, then `deploy/server.sh install` |
+
+- A **backup** contains all readings and room names, so treat it as private. Copy it to another
+  place, because the SD card can fail. Old backups are not deleted.
+- A **restore** replaces all readings. It fills a second database first and swaps them only if
+  everything worked, so for a moment it needs the space of the database twice. If something
+  fails, the old data stays. New readings wait and are stored afterwards. On a new Pi, run
+  `install` first. If the Pi loses power during a restore, run `install` to clean up.
+- To go back to an older version of the server, restore a backup from that time. A newer
+  database does not work with an older version.
+
+### How long data is kept
+
+| Data | Kept |
+|---|---|
+| Readings in the database | 365 days. Change `READINGS_RETENTION_DAYS` in `.env`, at least 31 |
+| Readings that wait in the broker while the database is down | until they are stored, up to 50 000. That is 3 days for 10 sensors |
+| Readings that wait in the collector while the broker is down | up to 6000. That is 10 hours for 10 sensors |
+| Log of each container, without readings | the last 15 MB |
+| Backups | until you delete them |
+
+With 10 sensors, a year of readings needs about 500 MB. Old readings are deleted once a day, but
+only if the clock of the Pi was not set during the last hour. Otherwise a wrong clock could
+delete all of them.
+
+### Uninstall
+
+```sh
+deploy/server.sh uninstall                  # keeps the readings and passwords
+deploy/server.sh uninstall --delete-data    # deletes them too, but not your backups
+```
+
+The collector keeps running and only prints its readings again.
 
 ## Output
 
@@ -229,6 +322,7 @@ Messages go to stderr:
 - A sensor sends invalid data or reports an error, and again after 10 minutes without
   invalid data.
 - With `--debug`: the reception per room, see above.
+- With a [server](#server): when the connection to it is lost or works again.
 
 ## Development
 
@@ -251,6 +345,22 @@ contain the word `invented`, and invented readings use the years from 2029 to 20
 Some tests need `dbus-daemon` and are skipped without it. On a Mac, set `DBUS_DAEMON` to its
 path. They use a private D-Bus and a fake BlueZ service, never real Bluetooth.
 
-GitHub Actions runs the same checks for every pull request. It also installs, updates, rolls
-back and uninstalls the service on a throwaway Debian 13 system
-([test](tests/deploy/test_service.sh)). Never run that test on your Pi.
+The tests of the database need an empty PostgreSQL 18 and are skipped without it. They create
+databases and a role there, so never use the database of your server:
+
+```sh
+docker run --rm -d --name hcr-test-db -p 127.0.0.1:55432:5432 \
+  -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18-alpine
+TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres uv run pytest
+docker stop hcr-test-db
+```
+
+GitHub Actions runs the same checks for every pull request. It also installs, updates and
+uninstalls the [collector service](tests/deploy/test_service.sh) and the
+[server](tests/deploy/test_server.sh) on throwaway Debian 13 systems. Never run these two tests
+directly on your Pi. On another computer with Docker, this script creates such a system and
+removes it again. It needs a privileged container:
+
+```sh
+tests/deploy/in_throwaway_system.sh test_server.sh
+```

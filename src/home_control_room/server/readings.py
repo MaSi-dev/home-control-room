@@ -1,0 +1,85 @@
+"""Check the messages with readings before they are stored."""
+
+import json
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from home_control_room.mqtt import MAX_ROOM_LENGTH
+
+# The clocks of the sender and the server may differ a little.
+MAX_FUTURE = timedelta(minutes=5)
+
+
+class InvalidMessage(Exception):
+    """The message is not a valid reading. The text never quotes the message."""
+
+
+@dataclass(frozen=True, slots=True)
+class Reading:
+    room: str
+    measured_at: datetime
+    temperature: float  # °C
+    humidity: float  # %
+    battery: int  # %
+    rssi: int  # dBm
+
+
+def parse(payload: bytes, *, now: datetime, max_age: timedelta) -> Reading:
+    """Return the reading in a message that a collector sent."""
+    try:
+        document = json.loads(payload)
+    except (ValueError, RecursionError):
+        raise InvalidMessage("not valid JSON") from None
+    if not isinstance(document, dict):
+        raise InvalidMessage("not a JSON object")
+
+    return Reading(
+        room=_room(document),
+        measured_at=_time(document, now=now, max_age=max_age),
+        temperature=_number(document, "temperature", -100, 100),
+        humidity=_number(document, "humidity", 0, 100),
+        battery=_whole_number(document, "battery", 0, 100),
+        rssi=_whole_number(document, "rssi", -200, 100),
+    )
+
+
+def _room(document: dict) -> str:
+    room = document.get("room")
+    if not isinstance(room, str) or not room.strip() or not room.isprintable():
+        raise InvalidMessage("room is not a name")
+    if len(room) > MAX_ROOM_LENGTH:
+        raise InvalidMessage("room is too long")
+    return room
+
+
+def _time(document: dict, *, now: datetime, max_age: timedelta) -> datetime:
+    text = document.get("time")
+    try:
+        time = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        raise InvalidMessage("time is not a date and time") from None
+    if time.tzinfo is None:
+        raise InvalidMessage("time has no time zone")
+    if time > now + MAX_FUTURE:
+        raise InvalidMessage("time is in the future")
+    if time < now - max_age:
+        raise InvalidMessage("time is too long ago")
+    return time
+
+
+def _number(document: dict, name: str, lowest: float, highest: float) -> float:
+    value = document.get(name)
+    # Python counts True and False as numbers, and reads NaN from JSON. Only NaN differs from
+    # itself. math.isnan would fail for very large numbers.
+    if isinstance(value, bool) or not isinstance(value, int | float) or value != value:
+        raise InvalidMessage(f"{name} is not a number")
+    if not lowest <= value <= highest:
+        raise InvalidMessage(f"{name} is out of range")
+    return value
+
+
+def _whole_number(document: dict, name: str, lowest: int, highest: int) -> int:
+    value = _number(document, name, lowest, highest)
+    if not isinstance(value, int):
+        raise InvalidMessage(f"{name} is not a whole number")
+    return value
