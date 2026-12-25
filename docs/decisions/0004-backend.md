@@ -10,13 +10,15 @@ The main decisions are in [0002](0002-web-api.md). These came up while building.
 | A login attempt is counted before the password is checked, and removed if it was right | Many requests at the same time get no extra tries | Counting afterwards |
 | The attempt stores a hash of the user name | People type passwords into the wrong field | Plain text |
 | The CSRF token is calculated from the session token | Nothing more to store. It does not reveal the session token | A second random value in the database |
-| Changes of users wait for each other (a lock in the database) | Two admins cannot remove each other at the same time | Checking without a lock |
+| Changes by users wait for each other (a lock in the database) and check the session and role again (`sessions.change_by`) | Two admins cannot remove each other at the same time, and nobody saves a change after losing the right | Checking only at the start of a request |
 | `audit.record` works only inside of a transaction | A change and its entry are saved together or not at all | A rule only in the documentation |
 | Normal functions with a small connection pool, no `async` for the database | Simple code, and enough for a home | Asynchronous database access |
 | The files of the web app are read into memory at the start | A request can only choose one of them, so no path leads to another file | Reading files by the path of the request |
 | Docker builds the web app in a stage of its own | The Pi needs no Node.js, and nothing of it is in the finished image | Building it by hand, or committing the result |
 | The API listens on a second Docker network without address translation | The port works, but the API cannot reach the internet | A normal network |
 | Backups contain no sessions and login attempts, and a restore deletes them | An old session never works again | Keeping them |
+| A backup of the demo is refused | Its passwords were shown on a screen | Trusting the user |
+| The demo runs at `127.0.0.1`, the real server at `localhost` | Browsers do not separate cookies by port. Chrome, Edge and Firefox keep secure cookies on both | `demo.localhost`, which not every program can find |
 | The audit log also refuses changes by the owner of the table | A mistake in a later migration cannot change it | Only rights |
 
 ## Known limits

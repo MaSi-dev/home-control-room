@@ -28,7 +28,7 @@ deploy/server.sh demo-logins  # shows the address and the passwords again
 deploy/server.sh demo-stop    # removes it again, with its data
 ```
 
-It prints the address, http://localhost:8081, and the logins. Use Chrome, Edge or Firefox:
+It prints the address, http://127.0.0.1:8081, and the logins. Use Chrome, Edge or Firefox:
 Safari [does not keep the login](#web-app-on-the-server) there.
 
 ## Read real sensors
@@ -308,6 +308,10 @@ Then open <http://localhost:8080> on this computer. Use exactly this address, be
 refuses other names. If you use another port, set `HCR_HTTP_PORT` in `.env` and use the same
 number at all three places.
 
+The [demo](#try-it-without-a-pi) uses the name `127.0.0.1` instead of `localhost`. Browsers do not
+separate cookies by port, so with the same name the two would log each other out. To open a demo
+that runs on the Pi, use `ssh -L 8081:127.0.0.1:8081 USER@PI` and <http://127.0.0.1:8081>.
+
 Use **Chrome, Edge or Firefox**. They accept secure cookies on `http://localhost`. Safari
 does not accept ours there (checked with version 27.0.1), so you would see the login page again
 and again. This also means that phones cannot use the web app yet.
@@ -404,7 +408,7 @@ session. With the [demo](#try-it-without-a-pi):
 
 ```sh
 ../deploy/server.sh demo
-HCR_BASE_URL=http://localhost:8081 HCR_USERNAME=alex \
+HCR_BASE_URL=http://127.0.0.1:8081 HCR_USERNAME=alex \
     HCR_PASSWORD=$(<../secrets/demo/demo_admin_password) npm run test:e2e
 ```
 

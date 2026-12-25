@@ -99,11 +99,15 @@ jobs:
       - name: Test in the browser
         run: npm run test:e2e
       - name: Start the demo of the server
-        run: ../deploy/server.sh demo
+        run: ../deploy/server.sh demo --quiet-logins # this log is public
       - name: Test the web app with the real server
-        run: HCR_PASSWORD=$(<../secrets/demo/demo_admin_password) npm run test:e2e
+        run: |
+          HCR_PASSWORD=$(<../secrets/demo/demo_admin_password)
+          echo "::add-mask::$HCR_PASSWORD"
+          export HCR_PASSWORD
+          npm run test:e2e
         env:
-          HCR_BASE_URL: http://localhost:8081
+          HCR_BASE_URL: http://127.0.0.1:8081
           HCR_USERNAME: alex
 
   privacy:

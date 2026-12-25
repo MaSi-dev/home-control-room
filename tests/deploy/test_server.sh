@@ -140,7 +140,12 @@ all_stored() { [[ $(simulated) == "$(stored_simulation)" ]]; }
 
 test_demo() {
     PROJECT=hcr-demo
-    expect "the demo starts next to a real installation" quietly script demo
+    expect "the demo starts next to a real installation" quietly script demo --quiet-logins
+    refuse "it can hide the passwords, for a public log" grep -qF \
+        -e "$(secret demo/demo_admin_password)" -e "$(secret demo/demo_resident_password)" "$(output)"
+    in_docker exec "$(container db)" pg_dump --username=hcr_owner --dbname=hcr --schema=hcr \
+        --format=custom >"$WORK/demo.unfinished"
+    mv "$WORK/demo.unfinished" "$WORK/demo.dump" # test_bad_backups waits for it
     test_demo_logins
     in_docker stop "$(container db)" >/dev/null
     sleep 6
@@ -176,7 +181,11 @@ test_demo() {
 }
 
 test_demo_logins() {
-    local address=localhost:8081 admin resident cookie
+    local address=127.0.0.1:8081 admin resident cookie
+    expect "show the logins" quietly script demo-logins
+    expect "with the address" grep -q "http://$address\$" "$(output)"
+    HOST_NAME=localhost:8081 expect "the demo has another name, because of the cookies" \
+        answers 400 "$address" GET /
     admin=$(awk '/Admin:/ {print $3}' "$(output)")
     resident=$(awk '/Resident:/ {print $3}' "$(output)")
     cookie=$(log_in "$address" alex "$admin") || failed "the admin of the demo cannot log in"
@@ -185,8 +194,6 @@ test_demo_logins() {
     expect "the resident sees 30 days" answers 200 "$address" GET \
         "/api/rooms/1/history?range=30d" "$cookie"
     expect "but not the users" answers 403 "$address" GET /api/users "$cookie"
-    expect "the logins can be shown again" quietly script demo-logins
-    expect "they are the same" grep -q "$admin" "$(output)"
     expect "the history has 30 days" test "$(query "SELECT count(*) FROM (
         SELECT DISTINCT measured_at::date FROM readings) AS days")" -ge 30
 }
@@ -325,6 +332,9 @@ test_users() {
     expect "create the first admin" in_terminal alex Alex "$ADMIN_PASSWORD" "$ADMIN_PASSWORD" \
         -- "$CHECKOUT/deploy/server.sh" create-admin
     refuse "the password is not shown" grep -qF "$ADMIN_PASSWORD" "$(output)"
+    refuse "a name is never an option" in_terminal -- "$CHECKOUT/deploy/server.sh" \
+        reset-password --help
+    expect "it is only an unknown name" grep -q "no such user" "$(output)"
     refuse "there is only one first admin" in_terminal -- "$CHECKOUT/deploy/server.sh" create-admin
     expect "it says why" grep -q "already an active admin" "$(output)"
     refuse "nobody gets in with a wrong password" log_in "$ADDRESS" alex "invented but wrong"
@@ -481,13 +491,15 @@ test_bad_backups() {
     reading test_later 2 | publish
     expect "another reading arrives" wait_for 10 stored test_later 2
 
+    expect "there is a backup of the demo" wait_for 60 test -e "$WORK/demo.dump"
     local problem name text
-    for problem in "newer:Install a newer version of the program" \
+    for problem in "demo:this is a backup of the demo" "newer:Install a newer version of the program" \
         "changed:0001_readings.sql was changed" 'failing:relation "rooms" already exists'; do
         name=${problem%%:*} text=${problem#*:}
         refuse "a $name backup is refused" quietly script restore "$WORK/$name.dump" --yes
         expect "it says why" grep -q "$text" "$(output)"
         expect "the old data is still there" stored test_later 2
+        expect "with its users" test "$(query "SELECT string_agg(username, ' ') FROM users")" = alex
         refuse "nothing is left behind" leftovers
     done
     expect "the worker runs again" wait_for 20 healthy worker

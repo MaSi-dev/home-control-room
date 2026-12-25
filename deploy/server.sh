@@ -41,7 +41,7 @@ Usage: deploy/server.sh COMMAND
   create-admin               create the first user of the web app
   reset-password USERNAME    give a user a temporary password
 
-  demo                       start a second server with invented sensors
+  demo [--quiet-logins]      start a second server with invented sensors; can hide the passwords
   demo-logins                show the address and the logins of the demo again
   demo-stop                  remove the demo and its data
 TEXT
@@ -286,7 +286,7 @@ backup() {
 # The backup goes into a second database, which is checked and brought up to date there. The real
 # one is replaced only at the end, in one step. So the old data survives every error before.
 restore() {
-    local file='' confirmed='' argument answer
+    local file='' confirmed='' argument answer is_demo
     for argument in "$@"; do
         case $argument in
         --yes) confirmed=yes ;;
@@ -316,6 +316,12 @@ restore() {
         fail "the restore failed. The old data is unchanged."
     compose run --rm -T --no-deps --env PGDATABASE=hcr_restore migrate ||
         fail "the backup does not fit this version of the server. The old data is unchanged."
+    # Nobody should log in here with a password that was shown on a screen.
+    is_demo=$(compose exec -T db psql --username=hcr_owner --dbname=hcr_restore --no-psqlrc \
+        --tuples-only --no-align --command="
+        SELECT EXISTS (SELECT FROM hcr.audit_log WHERE action = 'demo.created')") ||
+        fail "the restore failed. The old data is unchanged."
+    [[ $is_demo == f ]] || fail "this is a backup of the demo. The old data is unchanged."
     # Our backups do not contain them. But no old session may ever work again, whatever is in
     # the file.
     compose exec -T db psql --username=hcr_owner --dbname=hcr_restore --no-psqlrc --quiet \
@@ -388,7 +394,7 @@ demo_logins() {
         fail "the demo does not run. Start it with: deploy/server.sh demo"
     cat <<TEXT
 
-  Address:   http://localhost:8081
+  Address:   $(sed -n 's/^HCR_PUBLIC_ORIGINS=//p' "$ROOT/deploy/demo.env")
   Admin:     alex  $(<"$SECRETS_DIR/demo_admin_password")
   Resident:  sam   $(<"$SECRETS_DIR/demo_resident_password")
 
@@ -397,7 +403,12 @@ TEXT
 }
 
 demo() {
-    local end
+    local end quiet=''
+    case ${1:-} in
+    '') ;;
+    --quiet-logins) quiet=yes ;;
+    *) fail "unknown option $1" ;;
+    esac
     use_demo
     find_docker
     create_secrets
@@ -417,8 +428,8 @@ demo() {
         SELECT DISTINCT ON (name) name AS room, temperature, humidity, measured_at
         FROM hcr.readings JOIN hcr.rooms ON rooms.id = room_id ORDER BY name, measured_at DESC"
     echo "The demo is running with invented data."
-    demo_logins
-    echo "Show this again with: deploy/server.sh demo-logins"
+    if [[ -z $quiet ]]; then demo_logins; fi
+    echo "Show the logins with: deploy/server.sh demo-logins"
     echo "Remove the demo with: deploy/server.sh demo-stop"
 }
 
@@ -443,9 +454,9 @@ uninstall) uninstall "$@" ;;
 create-admin) manage_users create-admin ;;
 reset-password)
     [[ $# == 1 ]] || fail "which user? Example: deploy/server.sh reset-password alex"
-    manage_users reset-password "$1"
+    manage_users reset-password -- "$1" # a name can start with a dash
     ;;
-demo) demo ;;
+demo) demo "$@" ;;
 demo-logins)
     use_demo
     demo_logins

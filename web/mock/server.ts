@@ -52,15 +52,17 @@ export class AppServer {
   /** The files of the app by their path. A test can change them to make a new version. */
   files = new Map<string, Buffer>();
   readonly #folder: string;
+  readonly #host: string;
   #server: Server | null = null;
   #port = 0;
 
-  constructor(folder: string) {
+  constructor(folder: string, host = "localhost") {
     this.#folder = folder;
+    this.#host = host;
   }
 
   get url() {
-    return `http://localhost:${this.#port}`;
+    return `http://${this.#host}:${this.#port}`;
   }
 
   async start(port = this.#port) {
@@ -71,7 +73,7 @@ export class AppServer {
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(port, "localhost", resolve);
+      server.listen(port, this.#host, resolve);
     });
     this.#server = server;
     this.#port = (server.address() as AddressInfo).port;
