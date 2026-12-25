@@ -152,14 +152,11 @@ def test_late_readings_complete_a_series_but_are_not_checked_themselves(app, own
 
 
 def test_readings_in_the_future_wait_for_their_time(app, owner, now, add):
-    add((60, 0, 62))
+    add((25, -4, 70))  # with the last ones, it would be 30 minutes
     check_rooms(app)
-    add((-3, -4, 62))
-    check_rooms(app)
-    (checked_until,) = owner.execute(
-        "SELECT humidity_checked_until FROM rooms WHERE id = 1"
-    ).fetchone()
-    assert checked_until == now
+    assert found(owner, now) == []
+    checked_until = owner.execute("SELECT humidity_checked_until FROM rooms WHERE id = 1")
+    assert checked_until.fetchone() == (now,)
 
 
 def test_nothing_waits_for_a_time_that_was_wrong(app, owner, now, add):
@@ -390,10 +387,15 @@ def test_the_system_changes_nothing_without_an_entry(app, owner, now, add, caplo
     assert found(owner, now) == [(30, None, 70)]
 
 
-def test_a_lost_connection_is_an_outage(app, owner, now):
-    owner.execute("SELECT pg_terminate_backend(%s)", [app.info.backend_pid])
+def test_a_lost_connection_is_an_outage(app, owner, now, monkeypatch, caplog):
+    def check_room(connection, room_id):
+        owner.execute("SELECT pg_terminate_backend(%s)", [connection.info.backend_pid])
+        connection.execute("SELECT 1")
+
+    monkeypatch.setattr(humidity_check, "check_room", check_room)
     with pytest.raises(psycopg.OperationalError):
         check_rooms(app)
+    assert caplog.messages == []
 
 
 # --- Cheap enough for a Raspberry Pi ---
