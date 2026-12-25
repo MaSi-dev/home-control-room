@@ -185,8 +185,13 @@ healthy_file() { in_docker exec "$(container worker)" test -e /tmp/healthy; }
 
 # --- 2. The collector service ---
 
+# The example config with addresses that the collector accepts. They are invented too, and put
+# together here, so that the search for private data does not find them.
+config_with_addresses() {
+    sed 's/00:00:5E:00:53:0/02:00:00:00:00:A/' "$CHECKOUT/config.example.yaml"
+}
 install_collector() {
-    cp "$CHECKOUT/config.example.yaml" "$CHECKOUT/config.local.yaml"
+    config_with_addresses >"$CHECKOUT/config.local.yaml"
     sudo systemd-run --quiet --collect --unit=fake-bluez \
         "$REPO/.venv/bin/python" "$REPO/tests/support/fake_bluez.py" GVH5075_AB12
     "$CHECKOUT/deploy/govee-service.sh" install
@@ -360,10 +365,10 @@ test_backup_files() {
 # Backups that are complete, but do not fit this version. The old data must survive each of them.
 test_bad_backups() {
     local good=$1 undo
-    undo=$(query "SELECT format('DELETE FROM schema_migrations;
-        INSERT INTO schema_migrations VALUES (%L, %L, %L, %L)', version, name, checksum, applied_at)
-        FROM schema_migrations")
-    query "INSERT INTO schema_migrations VALUES (2, 'newer', '')"
+    undo=$(query "SELECT 'DELETE FROM schema_migrations;' || string_agg(format(
+        'INSERT INTO schema_migrations VALUES (%L, %L, %L, %L)', version, name, checksum,
+        applied_at), ';') FROM schema_migrations")
+    query "INSERT INTO schema_migrations SELECT max(version) + 1, 'newer', '' FROM schema_migrations"
     quietly script backup "$WORK/newer.dump"
     query "$undo; UPDATE schema_migrations SET checksum = 'other'"
     quietly script backup "$WORK/changed.dump"
@@ -471,6 +476,9 @@ test_messages
 test_retention
 test_backup
 test_first_start_without_database
+# From now on, somebody imitates the sensor. Not earlier: the collector would then use its
+# connection to the broker more often, and disturb the test client that has the same login.
+sudo systemctl kill --signal=USR2 fake-bluez
 
 echo "== Demo with failures"
 demo_result=0
@@ -486,6 +494,15 @@ expect "its sandbox is unchanged" \
 collector_start=$(date -d "$(collector_property ActiveEnterTimestamp)" +%s)
 expect "its readings arrive in the database" \
     wait_for "$((collector_start + 90 - $(date +%s)))" from_collector "$collector_start"
+false_readings() {
+    [[ $(query "SELECT count(*) FROM readings JOIN rooms ON rooms.id = room_id
+        WHERE name = 'bedroom' AND temperature <> 20.5") != 0 ]]
+}
+refuse "false readings from another device are not stored" false_readings
+rejection_noted() {
+    [[ $(query "SELECT name FROM rooms WHERE last_rejected_at > now() - interval '3 minutes'") == bedroom ]]
+}
+expect "but the server knows about them" wait_for 10 rejection_noted
 expect "it was not restarted by an error" test "$(collector_property NRestarts)" = 0
 
 test_uninstall

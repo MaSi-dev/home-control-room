@@ -93,6 +93,20 @@ build() {
     (cd / && sudo -u nobody "$ROOT/$release/venv/bin/$SERVICE" --help >/dev/null) || return 1
 }
 
+# check_config RELEASE FILE [COMMAND...]   let this release check a config file. COMMAND can
+# change the user. The check never prints names or addresses of sensors.
+check_config() {
+    local release=$1 file=$2
+    shift 2
+    (cd / && "$@" "$ROOT/$release/venv/bin/$SERVICE" --check-config --config "$file")
+}
+
+# Return whether a release has the check. The versions before the protection against imitated
+# sensors do not have it. They need a config file without addresses.
+has_config_check() {
+    grep -q -- --check-config <("$ROOT/$1/venv/bin/$SERVICE" --help)
+}
+
 remove_empty_folders() {
     local folder
     for folder in "$ROOT/releases" "$ROOT"; do
@@ -136,12 +150,21 @@ install_release() {
     release=releases/$(date +%Y%m%d-%H%M%S)-$(git -C "$SOURCE" describe --always --dirty --exclude '*')
     echo "Building $release"
     if ! build "$release"; then
-        sudo rm -rf "${ROOT:?}/$release"
-        remove_empty_folders
+        remove_release "$release"
         fail "the build failed. The installed version was not changed."
     fi
 
+    # Before anything else changes, because a wrong config file would stop a running service.
+    if ! sudo test -e "$CONFIG" && ! check_config "$release" "$SOURCE/config.local.yaml" env; then
+        remove_release "$release"
+        fail "your config.local.yaml must be corrected first. Nothing was installed."
+    fi
     create_user_and_config
+    if ! check_config "$release" "$CONFIG" sudo -u "$SERVICE"; then
+        remove_release "$release"
+        fail "the config file does not fit to the new version. The installed version was not" \
+            "changed. Correct the file with: sudo nano $CONFIG"
+    fi
 
     # Only a version that worked is worth returning to.
     if [[ -n $current && -e $ROOT/$current/worked ]]; then set_link previous "$current"; fi
@@ -159,6 +182,11 @@ install_release() {
     echo "The service is running: $release"
 }
 
+remove_release() {
+    sudo rm -rf "${ROOT:?}/$1"
+    remove_empty_folders
+}
+
 remove_old_releases() {
     local path release
     for path in "$ROOT"/releases/*; do
@@ -174,6 +202,13 @@ rollback() {
     current=$(release_of current)
     previous=$(release_of previous)
     [[ -n $previous && -d $ROOT/$previous ]] || fail "there is no previous version."
+    if has_config_check "$previous"; then
+        check_config "$previous" "$CONFIG" sudo -u "$SERVICE" ||
+            fail "the config file does not fit to the previous version. Nothing was changed."
+    elif check_config "$current" "$CONFIG" sudo -u "$SERVICE" 2>/dev/null; then
+        fail "the previous version needs the old config file without addresses. Nothing was" \
+            "changed. The README explains how to return to it."
+    fi
     # "previous" changes only at the end. So after an interruption, another rollback goes to
     # the same version again.
     set_link current "$previous"

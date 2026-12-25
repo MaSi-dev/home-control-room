@@ -68,7 +68,15 @@ start_fake_bluez() {
     sudo systemd-run --quiet --collect --unit=fake-bluez \
         "$REPO/.venv/bin/python" "$REPO/tests/support/fake_bluez.py" GVH5075_AB12 "$@"
 }
+# The example config with addresses that the collector accepts. They are invented too, and put
+# together here, so that the search for private data does not find them.
+config_with_addresses() {
+    sed 's/00:00:5E:00:53:0/02:00:00:00:00:A/' "$CHECKOUT/config.example.yaml"
+}
 script() { "$CHECKOUT/deploy/govee-service.sh" "$@"; }
+OUTPUT=$(mktemp)
+logged() { "$@" >"$OUTPUT" 2>&1; } # keeps the output for the next checks
+no_private_data_in() { ! grep -qiE 'GVH5075|AB12|00:00:5E|02:00:00' "$1"; }
 commit() {
     git -C "$CHECKOUT" -c user.name=test -c user.email=test@example.invalid \
         commit --quiet --all --allow-empty -m "$1"
@@ -79,7 +87,7 @@ denied() {
 
 test_conflicts() {
     echo "== Conflicts"
-    cp "$CHECKOUT/config.example.yaml" "$CHECKOUT/config.local.yaml"
+    config_with_addresses >"$CHECKOUT/config.local.yaml"
     sudo useradd --system --user-group --groups sudo "$SERVICE"
     refuse "install does not use another account with the same name" script install
     script uninstall
@@ -99,6 +107,12 @@ test_basics() {
         test ! -e /opt/home-control-room -a ! -e /etc/home-control-room
     refuse "it leaves no account behind" getent passwd "$SERVICE"
     git -C "$CHECKOUT" checkout --quiet pyproject.toml
+    refuse "a first install with the addresses of the example fails" logged script install
+    expect "it says why" grep -q "still has the address of an example" "$OUTPUT"
+    expect "it leaves nothing behind either" \
+        test ! -e /opt/home-control-room -a ! -e /etc/home-control-room
+    refuse "nor an account" getent passwd "$SERVICE"
+    config_with_addresses >"$CHECKOUT/config.local.yaml"
     script install &
     sleep 2
     refuse "a second install at the same time stops" script install
@@ -147,6 +161,8 @@ test_basics() {
     echo "== Log"
     refuse "no readings in the log of the system" \
         grep -q '"temperature"' <(sudo journalctl --no-pager --output=cat)
+    service_log >"$OUTPUT"
+    expect "no names or addresses in the own log" no_private_data_in "$OUTPUT"
     expect "the log has its own limits" \
         grep -q '^MaxRetentionSec=7day' "/etc/systemd/journald@$SERVICE.conf"
 
@@ -173,8 +189,37 @@ test_basics() {
     expect "the service recovers by itself" wait_for 45 systemctl is-active --quiet "$SERVICE"
 }
 
+# not_touched PID RELEASE   whether the same service still runs
+not_touched() {
+    [[ $(property MainPID) == "$1" && $(property SubState) == running && $(installed current) == "$2" ]]
+}
+
+# A config file from before the protection against imitated sensors must not stop the service.
+test_old_config() {
+    local config=/etc/home-control-room/config.local.yaml pid current first_cli releases
+    pid=$(property MainPID) current=$(installed current)
+    releases=$(ls /opt/home-control-room/releases)
+    printf 'govee:\n  sensors:\n    "GVH5075_AB12": bedroom\n' | sudo tee "$config" >/dev/null
+    refuse "an update with an old config file fails" logged script install
+    expect "it says why" grep -q "sensor 1 in the list has no Bluetooth address" "$OUTPUT"
+    expect "it says what to do" grep -q "sudo nano $config" "$OUTPUT"
+    expect "it shows no names or addresses" no_private_data_in "$OUTPUT"
+    refuse "a rollback with an old config file fails too" logged script rollback
+    expect "the old service still runs" not_touched "$pid" "$current"
+    expect "no new version is left" test "$(ls /opt/home-control-room/releases)" = "$releases"
+    config_with_addresses | sudo tee "$config" >/dev/null
+
+    # Versions from before the protection do not know the check, and need the old config file.
+    first_cli=/opt/home-control-room/$1/venv/lib/python3.13/site-packages/home_control_room/collectors/govee/cli.py
+    sudo sed -i 's/--check-config/--not-yet/' "$first_cli"
+    refuse "a rollback to a version that needs the old config file fails" logged script rollback
+    expect "it says why" grep -q "needs the old config file without addresses" "$OUTPUT"
+    expect "the service still runs" not_touched "$pid" "$current"
+    sudo sed -i 's/--not-yet/--check-config/' "$first_cli"
+}
+
 test_updates() {
-    cp "$CHECKOUT/config.example.yaml" "$CHECKOUT/config.local.yaml"
+    config_with_addresses >"$CHECKOUT/config.local.yaml"
     script install
     first=$(installed current)
 
@@ -188,6 +233,10 @@ test_updates() {
         /opt/home-control-room/current/venv/lib/python3.13/site-packages/home_control_room/__init__.py
     expect "the previous version is kept" test "$(installed previous)" = "$first"
 
+    echo "== Old config file"
+    test_old_config "$first"
+
+    echo "== Broken updates"
     sed -i 's/^requires = .*/requires = ["hatchling==0"]/' "$CHECKOUT/pyproject.toml"
     commit "cannot be built"
     pid=$(property MainPID)
@@ -257,7 +306,7 @@ TEXT
     echo "== Install again"
     # Now the account gets another number than before.
     sudo groupadd --gid "$old_group" somebody-else
-    sudo cp "$CHECKOUT/config.example.yaml" /etc/home-control-room/config.local.yaml
+    config_with_addresses | sudo tee /etc/home-control-room/config.local.yaml >/dev/null
     script install
     expect "the kept config file is used" test "$(property SubState)" = running
     expect "the collector can use the connection to the server again" test "$(
