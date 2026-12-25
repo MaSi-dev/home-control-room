@@ -21,6 +21,7 @@ from home_control_room.server.migrate import load_migrations, migrate, set_up_ap
 from home_control_room.server.passwords import Passwords
 
 APP_PASSWORD = f"invented {secrets.token_hex(8)}"
+OPTIONS = f"-c search_path={SCHEMA} -c timezone=UTC"  # as in the programs
 
 
 @contextmanager
@@ -40,7 +41,7 @@ def new_database(template=None):
 
 
 def connect(url, **options):
-    return psycopg.connect(url, autocommit=True, options=f"-c search_path={SCHEMA}", **options)
+    return psycopg.connect(url, autocommit=True, options=OPTIONS, **options)
 
 
 @pytest.fixture(scope="session")
@@ -89,8 +90,7 @@ def passwords():
 @pytest.fixture
 def pool(owner, database_url):
     """Closed. The API opens it."""
-    options = f"-c search_path={SCHEMA}"
-    kwargs = {"autocommit": True, "options": options, "user": "hcr_app", "password": APP_PASSWORD}
+    kwargs = {"autocommit": True, "options": OPTIONS, "user": "hcr_app", "password": APP_PASSWORD}
     pool = ConnectionPool(
         database_url, kwargs=kwargs, min_size=1, max_size=5, open=False, timeout=5
     )

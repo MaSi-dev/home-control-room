@@ -50,6 +50,13 @@ def test_rooms_follow_the_contract(resident, owner):
     assert body["items"][2]["latest"] is None
 
 
+def test_values_from_a_wrong_clock_do_not_hide_the_new_ones(resident, owner):
+    add_readings(owner, "bathroom", (-60 * 24, 30, 99), (12, 21, 50))
+    owner.execute("UPDATE rooms SET last_rejected_at = now() + interval '1 day'")
+    (room,) = resident.get("/api/rooms").json()["items"]
+    assert (room["status"], room["latest"]["temperature"]) == ("silent", 21)
+
+
 @pytest.mark.parametrize(
     ("latest", "rejected", "status"),
     [

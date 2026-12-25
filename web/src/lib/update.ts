@@ -7,9 +7,13 @@ const CHECK_INTERVAL = 60 * 60_000;
 
 /** Loading the page again loses typed text, and nothing else. */
 function hasTypedText(): boolean {
-  const fields = document.querySelectorAll<HTMLInputElement>("input:not([type=radio])");
+  // Choices that are not saved yet. The browser does not know how they were before.
+  if (document.querySelector("[data-unsaved]")) return true;
+  const fields = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    "input:not([type=radio]), textarea",
+  );
   return [...fields].some((field) =>
-    field.type === "checkbox"
+    field instanceof HTMLInputElement && field.type === "checkbox"
       ? field.checked !== field.defaultChecked
       : field.value !== field.defaultValue,
   );

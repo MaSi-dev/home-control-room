@@ -101,6 +101,7 @@ export function Form({ action, check, send, onDone, explain, children }: FormPro
     setTried(true);
     if (Object.keys(check()).length === 0) {
       if (await action.run(send)) {
+        setTried(false); // the form can stay open for the next text
         onDone?.();
         return;
       }
@@ -132,6 +133,7 @@ interface FieldProps {
   error?: string | undefined;
   autoComplete: "username" | "current-password" | "new-password" | "off";
   autoCapitalize?: "none" | "words";
+  inputMode?: "decimal" | "numeric";
   enterkeyhint?: "next" | "go";
 }
 
@@ -173,6 +175,77 @@ export function Field({ label, hint, error, onValue, type = "text", ...input }: 
             {shown ? t.password.hide : t.password.show}
           </button>
         )}
+      </div>
+      {error && (
+        <p class="field-error" id={`${id}-error`}>
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+interface SelectProps {
+  label: string;
+  value: string;
+  onValue: (value: string) => void;
+  options: readonly { value: string; label: string }[];
+  error?: string | undefined;
+}
+
+/** The list of the device itself, which everybody knows and which works with every keyboard. */
+export function Select({ label, value, onValue, options, error }: SelectProps) {
+  const id = useId();
+  return (
+    <div class="field">
+      <label for={id}>{label}</label>
+      <div class="input select">
+        <select
+          id={id}
+          value={value}
+          onChange={(event) => onValue(event.currentTarget.value)}
+          aria-invalid={error ? "true" : undefined}
+          aria-describedby={error ? `${id}-error` : undefined}
+        >
+          {options.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      {error && (
+        <p class="field-error" id={`${id}-error`}>
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+interface TextAreaProps {
+  label: string;
+  name: string;
+  value: string;
+  onValue: (value: string) => void;
+  error?: string | undefined;
+}
+
+export function TextArea({ label, name, value, onValue, error }: TextAreaProps) {
+  const id = useId();
+  return (
+    <div class="field">
+      <label for={id}>{label}</label>
+      <div class="input">
+        <textarea
+          id={id}
+          name={name}
+          rows={3}
+          value={value}
+          onInput={(event) => onValue(event.currentTarget.value)}
+          aria-invalid={error ? "true" : undefined}
+          aria-describedby={error ? `${id}-error` : undefined}
+        />
       </div>
       {error && (
         <p class="field-error" id={`${id}-error`}>

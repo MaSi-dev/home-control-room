@@ -31,18 +31,23 @@ def test_it_describes_what_we_really_answer():
 
 
 # Names that are different in web/src/api/types.ts.
-OTHER_NAMES = {"Actor": "Person", "Page": "AuditPage"}
+OTHER_NAMES = {"Page": "AuditPage"}
 
 
 def test_the_types_of_the_web_app_fit():
     """They are written by hand. This compares the names of all fields, and all fixed values."""
-    schemas = json.loads(description())["components"]["schemas"]
+    api = json.loads(description())
+    schemas = api["components"]["schemas"]
     source = (ROOT / "web" / "src" / "api" / "types.ts").read_text(encoding="utf-8")
     source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
 
-    interfaces = re.findall(r"^export interface (\w+)(?:<\w+>)? \{\n(.*?)^\}", source, re.M | re.S)
+    interfaces = re.findall(
+        r"^export interface (\w+)(?:<\w+>)?(?: extends (\w+))? \{\n(.*?)^\}", source, re.M | re.S
+    )
     assert len(interfaces) == source.count("export interface") > 15
-    for name, body in interfaces:
+    bodies = {name: body for name, _, body in interfaces}
+    for name, base, own in interfaces:
+        body = bodies.get(base, "") + own
         # Fields of the interface itself have two spaces. A `?` means that it can be missing.
         fields = re.findall(r"^  (\w+)(\??):", body, re.MULTILINE)
         schema = schemas[OTHER_NAMES.get(name, name)]
@@ -50,11 +55,19 @@ def test_the_types_of_the_web_app_fit():
         required = {field for field, optional in fields if not optional}
         assert required == set(schema.get("required", [])), name
 
+    (state,) = (
+        one["schema"]
+        for one in api["paths"]["/api/tickets"]["get"]["parameters"]
+        if one["name"] == "state"
+    )
     values = {
         "ErrorCode": schemas["Error"]["properties"]["code"],
         "Role": schemas["User"]["properties"]["role"],
         "RoomStatus": schemas["Room"]["properties"]["status"],
         "HistoryRange": schemas["History"]["properties"]["range"],
+        "TicketState": state,
+        "TicketStatus": schemas["Ticket"]["properties"]["status"],
+        "Priority": schemas["Ticket"]["properties"]["priority"],
     }
     unions = dict(re.findall(r'^export type (\w+) =(\s*\|?\s*".*?);', source, re.M | re.S))
     assert set(unions) == set(values)

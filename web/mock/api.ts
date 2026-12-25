@@ -1,19 +1,32 @@
 import { randomUUID } from "node:crypto";
-import type { AuditEntry, ErrorCode, Role, Session, User } from "../src/api/types.ts";
+import type {
+  AuditEntry,
+  ErrorCode,
+  HumidityLimits,
+  Role,
+  Session,
+  TicketChangeRequest,
+  TicketEntry,
+  TicketWithHistory,
+  User,
+} from "../src/api/types.ts";
 import type { FieldCode } from "../src/lib/fields.ts";
+import { PRIORITIES, STATUSES } from "../src/lib/tickets.ts";
 import {
   iso,
   isRange,
+  LIMITS,
   ROOMS,
   type SimulatedRoom,
   START,
   simulatedHistory,
   simulatedRooms,
 } from "./simulation.ts";
+import { inventedTickets, TARGET_HOURS } from "./tickets.ts";
 
 /**
  * The API of docs/api.md in memory, for development and tests. It never becomes part of the app:
- * it runs in Node.js, and nothing in src/ imports it. Tickets and limits come with part 5.
+ * it runs in Node.js, and nothing in src/ imports it.
  */
 
 export const COOKIE = "__Host-hcr_session";
@@ -77,6 +90,17 @@ const displayName: Rule = (value) => text(1, 60)(typeof value === "string" ? val
 const role: Rule = (value) => (value === "admin" || value === "resident" ? null : "invalid");
 const flag: Rule = (value) => (typeof value === "boolean" ? null : "invalid");
 const anyText = text(0, 1000);
+const comment: Rule = (value) => text(1, 2000)(typeof value === "string" ? value.trim() : value);
+const oneOf =
+  (values: readonly string[]): Rule =>
+  (value) =>
+    values.includes(value as string) ? null : "invalid";
+const number =
+  (min: number, max: number, step: number): Rule =>
+  (value) => {
+    const fits = typeof value === "number" && value >= min && value <= max;
+    return fits && Number.isInteger(Math.round((value / step) * 1e6) / 1e6) ? null : "invalid";
+  };
 const username: Rule = (value) =>
   text(3, 32)(value) ?? (/^[a-z0-9._-]+$/i.test(value as string) ? null : "invalid");
 
@@ -87,6 +111,8 @@ export class MockApi {
   readonly requests: string[] = [];
   /** A test can change these rooms, for example make a sensor silent. */
   rooms: SimulatedRoom[] = [];
+  /** Sorted by ID, the newest first. */
+  tickets: TicketWithHistory[] = [];
 
   #shift = START - Date.now();
   #users: Account[] = [];
@@ -124,6 +150,16 @@ export class MockApi {
       user(4, "inactive", "Robin", { active: false, last_login_at: iso(START - 21 * DAY) }),
     ];
     this.#audit = inventedAudit();
+    this.tickets = inventedTickets();
+  }
+
+  ticket(id: number): TicketWithHistory {
+    return this.tickets.find((one) => one.id === id) as TicketWithHistory;
+  }
+
+  /** As if the worker had closed the ticket, because the room is dry again. */
+  closeBySystem(id: number) {
+    this.#change(this.ticket(id), null, { version: 0, status: "closed" });
   }
 
   room(name: string): SimulatedRoom {
@@ -214,8 +250,9 @@ export class MockApi {
 
     if (route === "GET /rooms") {
       const now = this.now();
-      return { body: { items: simulatedRooms(this.rooms, now), server_time: iso(now) } };
+      return { body: { items: this.#roomList(), server_time: iso(now) } };
     }
+    if (/^\/tickets(\/|$)/.test(path)) return this.#answerTicket(request, url, user);
     if (route === "GET /people") {
       const active = this.#users.filter((one) => one.active);
       return { body: { items: active.map(({ id, display_name }) => ({ id, display_name })) } };
@@ -229,8 +266,13 @@ export class MockApi {
       return { body: simulatedHistory(room, range, this.now()) };
     }
 
-    if (!/^\/(users|audit-log)(\/|$)/.test(path)) throw new Refusal(404, "not_found");
+    const limitsOf = /^PUT \/rooms\/(\d+)\/limits$/.exec(route)?.[1];
+    if (!limitsOf && !/^\/(users|audit-log)(\/|$)/.test(path)) throw new Refusal(404, "not_found");
     if (user.role !== "admin") throw new Refusal(403, "forbidden");
+    if (limitsOf) {
+      const body = await readBody(request, NEW_LIMITS);
+      return this.#setLimits(user, Number(limitsOf), body);
+    }
     if (route === "GET /audit-log") return { body: this.#auditPage(url.searchParams) };
     if (route === "GET /users") return { body: { items: this.#users.map(publicUser) } };
     if (route === "POST /users") {
@@ -330,13 +372,125 @@ export class MockApi {
     return { body: publicUser(user) };
   }
 
+  #roomList() {
+    return simulatedRooms(this.rooms, this.now()).map((room) => {
+      const open = this.tickets.find((one) => one.room.id === room.id && one.status !== "closed");
+      return { ...room, open_ticket: open ? { id: open.id, number: open.number } : null };
+    });
+  }
+
+  #setLimits(admin: Account, id: number, limits: HumidityLimits): Answer {
+    const room = this.rooms.find((one) => one.id === id);
+    if (!room) throw new Refusal(404, "not_found");
+    if (limits.close_below >= limits.open_above) {
+      throw invalid({ close_below: "invalid", open_above: "invalid" });
+    }
+    const before = room.limits ?? LIMITS;
+    const changes: Record<string, unknown> = {};
+    for (const key of ["open_above", "close_below", "minutes"] as const) {
+      if (before[key] !== limits[key]) changes[key] = [before[key], limits[key]];
+    }
+    room.limits = limits;
+    if (Object.keys(changes).length) {
+      this.#log(admin, "room.limits_changed", `room:${id}`, { changes });
+    }
+    return { body: this.#roomList().find((one) => one.id === id) };
+  }
+
+  async #answerTicket(request: Request, url: URL, user: Account): Promise<Answer> {
+    const [, id, rest] = /^\/api\/tickets\/(\d+)(\/comments)?$/.exec(url.pathname) ?? [];
+    if (url.pathname === "/api/tickets" && request.method === "GET") {
+      const state = url.searchParams.get("state") ?? "open";
+      const rule = oneOf(["open", "closed", "all"])(state);
+      if (rule) throw invalid({ state: rule });
+      const wanted = this.tickets.filter(
+        (one) => state === "all" || (one.status === "closed") === (state === "closed"),
+      );
+      const { items, next } = page(wanted, url.searchParams);
+      return { body: { items: items.map(({ history: _, ...one }) => this.#timed(one)), next } };
+    }
+    const ticket = this.tickets.find((one) => one.id === Number(id));
+    if (!ticket) throw new Refusal(404, "not_found");
+    if (request.method === "GET" && !rest) return { body: this.#timed(ticket) };
+    if (request.method === "PATCH" && !rest) {
+      const body = await readBody(request, TICKET_CHANGE, true);
+      if (body.version === undefined) throw invalid({ version: "required" });
+      this.#change(ticket, user, { ...body, version: body.version });
+      return { body: this.#timed(ticket) };
+    }
+    if (request.method === "POST" && rest) {
+      const body = await readBody(request, NEW_COMMENT);
+      this.#addEntry(ticket, user, "comment", {}, body.text.trim());
+      return { status: 201, body: this.#timed(ticket) };
+    }
+    throw new Refusal(404, "not_found");
+  }
+
+  /** The times that depend on the priority and on now. */
+  #timed<One extends Omit<TicketWithHistory, "history">>(ticket: One): One {
+    const due = Date.parse(ticket.opened_at) + TARGET_HOURS[ticket.priority] * 60 * MINUTE;
+    return {
+      ...ticket,
+      due_at: iso(due),
+      overdue: ticket.status !== "closed" && this.now() > due,
+    };
+  }
+
+  #change(ticket: TicketWithHistory, actor: Account | null, change: TicketChangeRequest) {
+    if (actor && change.version !== ticket.version) throw new Refusal(409, "conflict");
+    const changes: TicketEntry["changes"] = {};
+    for (const key of ["status", "priority"] as const) {
+      const next = change[key];
+      if (next !== undefined && next !== ticket[key]) changes[key] = [ticket[key], next];
+    }
+    const before = ticket.assignee?.id ?? null;
+    const { assignee_id = before } = change;
+    let { assignee } = ticket;
+    if (assignee_id !== before) {
+      const next = this.#users.find((one) => one.id === assignee_id && one.active);
+      if (assignee_id !== null && !next) throw invalid({ assignee_id: "invalid" });
+      changes.assignee = [assignee?.display_name ?? null, next?.display_name ?? null];
+      assignee = next ? { id: next.id, display_name: next.display_name } : null;
+    }
+    if (Object.keys(changes).length === 0) return;
+    if (ticket.status === "closed") throw new Refusal(409, "conflict");
+    ticket.status = change.status ?? ticket.status;
+    ticket.priority = change.priority ?? ticket.priority;
+    ticket.assignee = assignee;
+    const closed = change.status === "closed";
+    if (closed) ticket.closed_at = iso(this.now());
+    const ids = assignee_id !== before && { assignee_id: [before, assignee_id] };
+    this.#addEntry(ticket, actor, closed ? "closed" : "changed", changes, null, ids);
+  }
+
+  #addEntry(
+    ticket: TicketWithHistory,
+    actor: Account | null,
+    kind: TicketEntry["kind"],
+    changes: TicketEntry["changes"],
+    text: string | null = null,
+    /** Only for the audit log. */
+    ids: object | false = false,
+  ) {
+    ticket.version += 1;
+    ticket.history.push({
+      id: Math.max(...this.tickets.flatMap((one) => one.history.map((entry) => entry.id))) + 1,
+      time: iso(this.now()),
+      actor: actor && { id: actor.id, display_name: actor.display_name },
+      kind,
+      changes,
+      text,
+    });
+    const action = { opened: "opened", changed: "changed", comment: "commented", closed: "closed" };
+    this.#log(actor, `ticket.${action[kind]}`, `ticket:${ticket.id}`, {
+      number: ticket.number,
+      room: ticket.room.name,
+      ...(Object.keys(changes).length > 0 && { changes: { ...changes, ...ids } }),
+    });
+  }
+
   #auditPage(query: URLSearchParams) {
-    const limit = Number(query.get("limit") ?? 50);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw invalid({ limit: "invalid" });
-    const before = query.get("before");
-    const older = this.#audit.filter((entry) => before === null || entry.id < Number(before));
-    const items = older.slice(0, limit);
-    return { items, next: older.length > limit ? String(items.at(-1)?.id) : null };
+    return page(this.#audit, query);
   }
 
   #endSessions(user: number, except?: string) {
@@ -355,6 +509,16 @@ export class MockApi {
       details,
     });
   }
+}
+
+/** A page of a list that is sorted by ID, the newest first. */
+function page<Item extends { id: number }>(all: Item[], query: URLSearchParams) {
+  const limit = Number(query.get("limit") ?? 50);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw invalid({ limit: "invalid" });
+  const before = query.get("before");
+  const older = all.filter((one) => before === null || one.id < Number(before));
+  const items = older.slice(0, limit);
+  return { items, next: older.length > limit ? String(items.at(-1)?.id) : null };
 }
 
 interface Answer {
@@ -389,6 +553,19 @@ const OWN_PASSWORD: Shape<{ current_password: string; new_password: string }> = 
 const NEW_USER: Shape<NewUser> = { username, display_name: displayName, role, password };
 const USER_CHANGE: Shape<UserChange> = { display_name: displayName, role, active: flag };
 const NEW_PASSWORD: Shape<{ password: string }> = { password };
+
+const NEW_LIMITS: Shape<HumidityLimits> = {
+  open_above: number(30, 95, 0.1),
+  close_below: number(30, 95, 0.1),
+  minutes: number(5, 240, 1),
+};
+const TICKET_CHANGE: Shape<Required<TicketChangeRequest>> = {
+  version: number(1, 1e9, 1),
+  status: oneOf(STATUSES),
+  priority: oneOf(PRIORITIES),
+  assignee_id: (value) => (value === null ? null : number(1, 1e9, 1)(value)),
+};
+const NEW_COMMENT: Shape<{ text: string }> = { text: comment };
 
 const COMMON_HEADERS = { "Content-Type": "application/json", "Cache-Control": "no-store" };
 
@@ -456,6 +633,32 @@ function inventedAudit(): AuditEntry[] {
     { actor: sam, action: "logout", target: "user:2", details: {} },
     { actor: null, action: "password.reset", target: "user:1", details: {} },
     { actor: sam, action: "password.changed", target: "user:2", details: {} },
+    {
+      actor: null,
+      action: "ticket.opened",
+      target: "ticket:57",
+      details: { number: "INC-000057", room: "bathroom" },
+    },
+    {
+      actor: sam,
+      action: "ticket.changed",
+      target: "ticket:57",
+      details: {
+        number: "INC-000057",
+        room: "bathroom",
+        changes: {
+          status: ["new", "in_progress"],
+          assignee: [null, "Sam"],
+          assignee_id: [null, 2],
+        },
+      },
+    },
+    {
+      actor: alex,
+      action: "room.limits_changed",
+      target: "room:7",
+      details: { changes: { open_above: [65, 67.5], minutes: [30, 45] } },
+    },
   ];
   const length = 64;
   return Array.from({ length }, (_, index) => {

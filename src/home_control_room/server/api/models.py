@@ -1,7 +1,8 @@
 """The data in requests and answers, as in docs/api.md."""
 
+import unicodedata
 from datetime import UTC, datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Required, Self
 
 from pydantic import (
     AfterValidator,
@@ -15,7 +16,7 @@ from pydantic import (
 )
 from typing_extensions import TypedDict
 
-from home_control_room.server import accounts, passwords
+from home_control_room.server import accounts, passwords, tickets
 from home_control_room.server.accounts import is_readable
 
 
@@ -27,6 +28,20 @@ def _readable(text: str) -> str:
     if not is_readable(text):
         raise ValueError
     return text
+
+
+def _comment(text: str) -> str:
+    """Allow lines and tabs, but no other control characters. A database cannot store all."""
+    text = text.replace("\r\n", "\n")
+    if any(unicodedata.category(char) in ("Cc", "Cs") and char not in "\n\t" for char in text):
+        raise ValueError
+    return text
+
+
+def _one_digit(number: float) -> float:
+    if round(number, 1) != number:
+        raise ValueError
+    return number
 
 
 Time = Annotated[
@@ -70,6 +85,13 @@ DisplayName = Annotated[
     StringConstraints(strip_whitespace=True, min_length=1, max_length=accounts.MAX_DISPLAY_NAME),
     AfterValidator(_readable),
 ]
+
+Comment = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=tickets.MAX_COMMENT),
+    AfterValidator(_comment),
+]
+Limit = Annotated[float, Field(ge=30, le=95, allow_inf_nan=False), AfterValidator(_one_digit)]
 
 # No conversion, for example from "true" to true, and no unknown fields.
 REQUEST = ConfigDict(strict=True, extra="forbid")
@@ -128,6 +150,13 @@ class HumidityLimits(BaseModel):
     open_above: float
     close_below: float
     minutes: int
+
+
+class HumidityLimitsRequest(BaseModel):
+    model_config = REQUEST
+    open_above: Limit
+    close_below: Limit
+    minutes: Annotated[int, Field(ge=5, le=240)]
 
 
 class OpenTicket(BaseModel):
@@ -219,6 +248,69 @@ class Person(BaseModel):
 
 class PersonList(BaseModel):
     items: list[Person]
+
+
+# Tickets
+
+TicketState = Literal["open", "closed", "all"]
+TicketStatus = Literal["new", "in_progress", "on_hold", "closed"]
+Priority = Literal["critical", "high", "medium", "low"]
+
+
+class TicketRoom(BaseModel):
+    id: int
+    name: str
+
+
+class TicketDetails(HumidityLimits):
+    highest_humidity: float
+
+
+class Ticket(BaseModel):
+    id: int
+    number: str
+    kind: Literal["humidity"]
+    room: TicketRoom
+    status: TicketStatus
+    priority: Priority
+    assignee: Person | None
+    opened_at: Time
+    due_at: Time
+    overdue: bool
+    closed_at: Time | None
+    version: int
+    details: TicketDetails
+
+
+class TicketEntry(BaseModel):
+    id: int
+    time: Time
+    actor: Person | None
+    kind: Literal["opened", "changed", "comment", "closed"]
+    changes: dict[str, list[str | None]]
+    text: str | None
+
+
+class TicketWithHistory(Ticket):
+    history: list[TicketEntry]
+
+
+class TicketPage(BaseModel):
+    items: list[Ticket]
+    next: str | None
+
+
+@with_config(REQUEST)
+class TicketChangeRequest(TypedDict, total=False):
+    version: Required[int]
+    status: TicketStatus
+    priority: Priority
+    assignee_id: int | None
+
+
+class CommentRequest(BaseModel):
+    model_config = REQUEST
+    text: Comment
 
 
 # Audit log

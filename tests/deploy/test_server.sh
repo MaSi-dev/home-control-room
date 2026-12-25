@@ -88,20 +88,27 @@ publish() {
     }
     wait_for 20 all_confirmed || failed "the broker did not confirm the messages of this test"
 }
-# reading ROOM MINUTES_AGO [TEMPERATURE]
+# reading ROOM MINUTES_AGO [TEMPERATURE [HUMIDITY]]
 # "Ago" counts from the start of the test. So the same number always means the same reading.
 START=$(date +%s)
 reading() {
-    printf '{"time": "%s", "room": "%s", "temperature": %s, "humidity": 50.0, "battery": 90, "rssi": -60}\n' \
-        "$(date -u -d "@$((START - 60 * $2))" +%Y-%m-%dT%H:%M:00Z)" "$1" "${3:-20.5}"
+    printf '{"time": "%s", "room": "%s", "temperature": %s, "humidity": %s, "battery": 90, "rssi": -60}\n' \
+        "$(date -u -d "@$((START - 60 * $2))" +%Y-%m-%dT%H:%M:00Z)" "$1" "${3:-20.5}" "${4:-50.0}"
 }
 stored() { # stored ROOM COUNT
     [[ $(query "SELECT count(*) FROM readings JOIN rooms ON rooms.id = room_id WHERE name = '$1'") == "$2" ]]
 }
 # The tests use rooms whose names start with test. The collector may add others at any time.
 test_data() {
-    query "SELECT rooms.*, readings.* FROM readings JOIN rooms ON rooms.id = room_id
+    # The worker goes on checking, so this time changes.
+    query "SELECT to_jsonb(rooms) - 'humidity_checked_until', readings.*
+        FROM readings JOIN rooms ON rooms.id = room_id
         WHERE name LIKE 'test%' ORDER BY name, measured_at"
+    query "SELECT tickets.*, ticket_history.*
+        FROM ticket_history JOIN tickets ON tickets.id = ticket_id ORDER BY ticket_history.id"
+    # Older readings create no tickets, also in rooms that become known after a restore.
+    query "SELECT 'checked since ' || column_default FROM information_schema.columns
+        WHERE table_name = 'rooms' AND column_name = 'humidity_checked_until'"
 }
 # api ADDRESS METHOD PATH [COOKIE [BODY]]   prints the status, and the cookie of a login
 # HOST_NAME can be another name than the one of the address.
@@ -148,6 +155,12 @@ stored_simulation() {
 demo_attack_noticed() {
     [[ $(query "SELECT string_agg(name, ' ') FROM rooms WHERE last_rejected_at IS NOT NULL") == bedroom ]]
 }
+# The rooms with an open ticket.
+open_tickets() {
+    query "SELECT string_agg(name, ' ') FROM tickets JOIN rooms ON rooms.id = room_id
+        WHERE status <> 'closed'"
+}
+has_open_ticket() { [[ $(open_tickets) == "$1" ]]; }
 all_stored() { [[ $(simulated) == "$(stored_simulation)" ]]; }
 
 test_demo() {
@@ -159,6 +172,7 @@ test_demo() {
         --format=custom >"$WORK/demo.unfinished"
     mv "$WORK/demo.unfinished" "$WORK/demo.dump" # test_bad_backups waits for it
     test_demo_logins
+    expect "one room of the demo has a ticket" has_open_ticket bathroom
     expect "one room of the demo is suspicious" wait_for 10 demo_attack_noticed
     in_docker stop "$(container db)" >/dev/null
     sleep 6
@@ -206,6 +220,7 @@ test_demo_logins() {
     cookie=$(log_in "$address" sam "$resident") || failed "the resident cannot log in"
     expect "the resident sees 30 days" answers 200 "$address" GET \
         "/api/rooms/1/history?range=30d" "$cookie"
+    expect "and the ticket" answers 200 "$address" GET /api/tickets/1 "$cookie"
     expect "but not the users" answers 403 "$address" GET /api/users "$cookie"
     expect "the history has 30 days" test "$(query "SELECT count(*) FROM (
         SELECT DISTINCT measured_at::date FROM readings) AS days")" -ge 30
@@ -395,6 +410,11 @@ test_messages() {
     expect "a repeated message is ignored" wait_for 10 stored test_messages 3
     expect "invalid messages are logged" \
         test "$(grep -c "skipping an invalid message" <(in_docker logs "$(container worker)" 2>&1))" -ge 5
+    # Too humid for 30 minutes. test_backup needs the ticket. The worker checks once a minute.
+    # Normally, readings from before the installation create no ticket, as in the other room.
+    query "INSERT INTO rooms (name, humidity_checked_until) VALUES ('test_humid', '2000-01-01')"
+    for minute in {131..91}; do reading test_humid_before "$minute" 20.5 71.5; done | publish
+    for minute in {31..1}; do reading test_humid "$minute" 20.5 71.5; done | publish
 }
 
 test_retention() {
@@ -420,6 +440,9 @@ with psycopg.connect(**connection_options(os.environ)) as connection:
 test_backup() {
     echo "== Backup and restore"
     local file=$CHECKOUT/data/backups/test.dump before
+    expect "the worker has opened a ticket" wait_for 75 has_open_ticket test_humid
+    query "INSERT INTO ticket_history (ticket_id, kind, text) VALUES (1, 'comment', 'invented comment');
+        UPDATE rooms SET humidity_open_above = 66.5 WHERE name = 'test_humid'"
     before=$(test_data)
     quietly script backup
     quietly script backup "$file"
@@ -461,7 +484,14 @@ test_backup() {
     expect "a reading that arrived meanwhile is stored" wait_for 20 stored test_meanwhile 1
     query "DELETE FROM readings USING rooms WHERE rooms.id = room_id AND name = 'test_meanwhile'"
     expect "the restored data is the same" test "$(test_data)" = "$before"
-    expect "the data was not empty" test "$(wc -l <<<"$before")" -ge 19
+    expect "the data was not empty" test "$(wc -l <<<"$before")" -ge 50
+    expect "with the limits and the ticket" test \
+        "$(grep -cE '"humidity_open_above": 66.5|INC-000001.*invented comment' <<<"$before")" = 32
+    expect "and the time from which readings count" grep -q "checked since '20" <<<"$before"
+    expect "readings from before the installation created no ticket" test "$(query "SELECT
+        (SELECT count(*) FROM readings WHERE room_id = rooms.id) || ' ' ||
+        (SELECT count(*) FROM tickets WHERE room_id = rooms.id)
+        FROM rooms WHERE name = 'test_humid_before'")" = "41 0"
 }
 
 test_backup_files() {

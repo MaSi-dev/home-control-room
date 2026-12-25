@@ -15,11 +15,15 @@ def connection_options(
 
     The host, user and database come from PGHOST, PGUSER and PGDATABASE, which PostgreSQL's
     own library reads. `statement_timeout` is in seconds, and 0 means no limit.
+
+    The time zone is always UTC, whatever the server or the role has. In another one, Python and
+    PostgreSQL count a day with a change to or from summer time as 24 hours.
     """
     return {
         "password": read_secret(environment, "HCR_DB_PASSWORD_FILE"),
         "autocommit": True,  # transactions are opened explicitly where they are needed
-        "options": f"-c search_path={SCHEMA} -c statement_timeout={statement_timeout}s",
+        "options": f"-c search_path={SCHEMA} -c timezone=UTC "
+        f"-c statement_timeout={statement_timeout}s",
         # Notice within seconds that the database is gone.
         "connect_timeout": 5,
         "keepalives_idle": 10,

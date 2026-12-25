@@ -5,6 +5,7 @@
 
   /* The browser scrolls to the focused element, and it must not stop behind the menu. */
   scroll-padding-bottom: calc(var(--menu) + 0.5rem);
+  scroll-padding-top: 0.5rem;
 }
 
 .shell {

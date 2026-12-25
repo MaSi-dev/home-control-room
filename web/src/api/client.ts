@@ -1,15 +1,23 @@
 import type {
   AuditEntry,
+  CommentRequest,
   ErrorBody,
   ErrorCode,
   History,
   HistoryRange,
+  HumidityLimits,
   LoginRequest,
   Page,
   PasswordChangeRequest,
   PasswordResetRequest,
+  PersonList,
+  Room,
   RoomList,
   Session,
+  Ticket,
+  TicketChangeRequest,
+  TicketState,
+  TicketWithHistory,
   User,
   UserChangeRequest,
   UserCreateRequest,
@@ -172,6 +180,16 @@ export function createClient({ fetch, onSession }: Options) {
     rooms: () => request<RoomList>("GET", "/rooms"),
     history: (room: number, range: HistoryRange) =>
       request<History>("GET", `/rooms/${room}/history?range=${range}`),
+    setLimits: (room: number, body: HumidityLimits) =>
+      request<Room>("PUT", `/rooms/${room}/limits`, body),
+    tickets: (state: TicketState, before: string | null) =>
+      request<Page<Ticket>>("GET", `/tickets?state=${state}${beforeText("&", before)}`),
+    ticket: (id: number) => request<TicketWithHistory>("GET", `/tickets/${id}`),
+    changeTicket: (id: number, body: TicketChangeRequest) =>
+      request<TicketWithHistory>("PATCH", `/tickets/${id}`, body),
+    comment: (id: number, body: CommentRequest) =>
+      request<TicketWithHistory>("POST", `/tickets/${id}/comments`, body),
+    people: () => request<PersonList>("GET", "/people"),
     users: () => request<UserList>("GET", "/users"),
     createUser: (body: UserCreateRequest) => request<User>("POST", "/users", body),
     changeUser: (id: number, body: UserChangeRequest) =>
@@ -179,11 +197,13 @@ export function createClient({ fetch, onSession }: Options) {
     resetPassword: (id: number, body: PasswordResetRequest) =>
       request<void>("PUT", `/users/${id}/password`, body),
     auditLog: (before: string | null) =>
-      request<Page<AuditEntry>>(
-        "GET",
-        `/audit-log${before === null ? "" : `?before=${encodeURIComponent(before)}`}`,
-      ),
+      request<Page<AuditEntry>>("GET", `/audit-log${beforeText("?", before)}`),
   };
+}
+
+/** Where the next page of a list begins. */
+function beforeText(sign: "?" | "&", before: string | null): string {
+  return before === null ? "" : `${sign}before=${encodeURIComponent(before)}`;
 }
 
 export type Client = ReturnType<typeof createClient>;

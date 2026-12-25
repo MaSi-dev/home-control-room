@@ -66,7 +66,7 @@ describe("dictionaries", () => {
       .join("\n");
     // These groups are read with a key from the data.
     const byKey =
-      /^(roomNames|errors|status|statusHelp|issues|fields|forbidden|notFound|room\.signals|users\.role|audit\.(actions|details)|chart\.ranges|account\.(languages|appearances))/;
+      /^(roomNames|errors|status|statusHelp|issues|fields|forbidden|notFound|room\.signals|users\.role|audit\.(actions|details)|tickets\.(states|empty|status|priority|entries)\.|chart\.ranges|account\.(languages|appearances))/;
     const unused = [...english.keys()]
       .map((path) => path.replace(/\(.*/, ""))
       .filter((path) => !byKey.test(path) && !new RegExp(`\\bt\\.${path}\\b`).test(code));

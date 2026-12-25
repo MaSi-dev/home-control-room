@@ -132,12 +132,13 @@ The first of these that is true is the `status`:
 | `silent` | the latest reading is 10 minutes old or older |
 | `ok` | everything else |
 
-`latest` is always the latest accepted reading, however old. A room appears with its first
+`latest` is always the latest accepted reading, however old. Readings and rejections more than 5
+minutes in the future come from a clock that was wrong, and do not count here. A room appears with its first
 message. If this message is about rejected readings, the room is `suspicious` and `latest` is
 `null`.
 
-`open_ticket` is `null` without an open ticket. `limits` and `open_ticket` arrive with part 5.
-Until then, `limits` has the default values and `open_ticket` is `null`.
+`limits` are the current [humidity limits](#when-tickets-open-and-close) of the room. A new room has
+those of the example. `open_ticket` is `null` without an open ticket.
 
 `GET /api/rooms/{id}/history?range=24h|7d|30d`:
 
@@ -161,9 +162,11 @@ step that is running now, so the newest readings are included.
 
 The API does not judge the battery. The web app calls 15 % or less low.
 
-`PUT /api/rooms/{id}/limits` (admin, part 5) with
+`PUT /api/rooms/{id}/limits` (admin) with
 `{"open_above": 65, "close_below": 60, "minutes": 30}` returns the room. Rules:
-`30 <= close_below < open_above <= 95`, `5 <= minutes <= 240`.
+`30 <= close_below < open_above <= 95`, both with at most one decimal place, and
+`5 <= minutes <= 240`, a whole number. If `close_below` is not lower than `open_above`, both fields
+are `invalid`. If two admins change the limits, the last one wins.
 
 ## Users (admin)
 
@@ -188,7 +191,7 @@ The API does not judge the battery. The web app calls 15 % or less low.
 `GET /api/people` (both roles) returns `{"items": [{"id", "display_name"}]}` with the active users,
 to choose an assignee.
 
-## Tickets (part 5, both roles)
+## Tickets (both roles)
 
 | Request | Body | Answer |
 |---|---|---|
@@ -228,9 +231,21 @@ to choose an assignee.
   assignee. A new assignee must be an active user (`invalid`). A user who becomes inactive stays
   the assignee until someone changes it.
 - `priority` and target time after the opening: `critical` 4 hours, `high` 8 hours, `medium` 24
-  hours, `low` 72 hours. A new ticket has `medium`. A new priority changes `due_at`.
-- `actor` is `null` for the system. `history` is sorted from old to new. Its `kind` is `opened`,
-  `changed`, `comment` or `closed`.
+  hours, `low` 72 hours. A new ticket has `medium`. A new priority changes `due_at`. `overdue` is
+  true if the ticket is not closed and `due_at` is in the past.
+- `actor` is `null` for the system. The `kind` of an entry in `history` is `opened`, `changed`,
+  `comment` or `closed`. A person who closes a ticket and changes other fields in the same request
+  makes one entry, `closed`, with all `changes`. If the system closes a ticket, `changes` has the
+  `status`.
+- `closed_at` is never before `opened_at`, even if the clock was wrong in between.
+- `opened_at`, `closed_at` and the `time` of entries by the system are the times of the readings.
+  Entries by people have the time of the request. `history` has the order in which the entries were
+  made. After an interruption, the `time` of an entry by the system can therefore be earlier than
+  the one before.
+- `highest_humidity` is the highest value since the beginning of the series that opened the ticket.
+  It goes up while the ticket is open, without a new `version`. Readings that arrive late are
+  included when the ticket is closed.
+- Numbers go up, but some can be missing.
 - `version` starts at 1 and goes up by 1 with each request that changes the ticket, also with a
   comment. A change of several fields is one entry in `history`. A request that changes nothing
   adds no entry. `PATCH` must send the current version, comments do not need it. If it
@@ -242,20 +257,32 @@ to choose an assignee.
 ### When tickets open and close
 
 The worker checks every room once a minute. It uses the times of the readings, so the result is
-the same after an interruption.
+the same after an interruption. It checks each reading only once, and only a **new** reading, later
+than all that were checked before, can open or close a ticket.
 
 - **Open:** all readings of the last `minutes` are above `open_above`, and the room has no open
   ticket.
 - **Close:** all readings of the last `minutes` are below `close_below`. This works in every
-  status, and also if a person changed the ticket. The system is the actor.
+  status, and also if a person changed the ticket. The system is the actor. Only a ticket that a
+  person closed has an effect on the next one, see below.
 - "All readings of the last `minutes`" means a series that lasts at least that long, without a
   gap of 10 minutes or more. A silent sensor therefore never opens or closes a ticket. Rejected
   readings do not count as readings.
 - Between the two limits nothing changes, but the series ends: both need `minutes` in a row.
 - **Closed by a person:** only readings after the closing count for the next ticket. If the
   humidity stays high, a new ticket opens after another `minutes`.
-- **Changed limits** apply from the next check, also to older readings. `details` of a ticket keep
-  the limits from its opening, and closing uses the current ones.
+- **Changed limits** apply from the next new reading. Older readings count as part of the series, but
+  do not open or close a ticket themselves. `details` of a ticket keep the limits from its opening,
+  and closing uses the current ones.
+- **After an interruption**, all new readings are checked in the order of their times, with the
+  current limits. So a room that was too humid only in between gets a ticket that is already closed.
+- **Late readings**, from a time that was already checked, do not open or close a ticket. They only
+  count as the beginning of a series. Readings in the future wait until it is their time.
+- **A wrong clock:** if somebody sets the clock back, the check waits until the time of the last
+  checked reading comes again. If that takes longer, it goes on when the clock was not set for an
+  hour. Readings from later than the time at that moment then never count.
+- Readings from before this function was installed do not create tickets. This is also true for rooms
+  that become known later.
 
 ## Audit log (admin)
 
@@ -277,7 +304,16 @@ Details never contain passwords, tokens, network addresses or the text of commen
 - `login.failed` has `actor: null`. If the user exists, `target` is the user and the details have
   `username`. Otherwise `target` is `null` and the details are empty, because people sometimes
   type their password into the wrong field.
-- All other details are empty until part 5.
+- `ticket.opened`, `ticket.changed`, `ticket.commented` and `ticket.closed` have the `target`
+  `ticket:7`, and `number` and `room`, the name of the room. If fields were changed, they also have
+  `changes`, as in the history of the ticket:
+  `{"number": "INC-000007", "room": "bathroom", "changes": {"status": ["new", "closed"]}}`.
+  With a new assignee, `changes` also has the IDs, because two people can have the same name:
+  `{"assignee": [null, "Sam"], "assignee_id": [null, 2]}`.
+- `room.limits_changed` has the `target` `room:3` and `changes`, with the limits that are different:
+  `{"changes": {"open_above": [65.0, 70.0]}}`. The same limits again make no entry.
+- All other details are empty.
+- `time` is when the entry was saved, also for changes by the system.
 
 A change, its entry in the history and its entry in the audit log are saved together in one
 transaction, or not at all. This is also true for changes by the system.

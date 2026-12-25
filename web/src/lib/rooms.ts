@@ -20,7 +20,7 @@ export function roomName(name: string, known: Dictionary["roomNames"]): string {
   return words.charAt(0).toLocaleUpperCase() + words.slice(1);
 }
 
-export type Issue = "suspicious" | "no_data" | "silent" | "too_humid" | "low_battery";
+export type Issue = "suspicious" | "no_data" | "silent" | "too_humid" | "ticket" | "low_battery";
 
 /** Like in the contract: from this age on, a reading says nothing about now. */
 const SILENT_AFTER = 10 * 60_000;
@@ -41,6 +41,7 @@ export function issuesOf(room: Room, now: number): Issue[] {
   const status = statusOf(room, now);
   if (status !== "ok") issues.push(status);
   if (isTooHumid(room, now)) issues.push("too_humid");
+  if (room.open_ticket) issues.push("ticket");
   if (room.latest && room.latest.battery <= LOW_BATTERY) issues.push("low_battery");
   return issues;
 }

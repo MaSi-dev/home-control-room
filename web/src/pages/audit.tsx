@@ -1,8 +1,8 @@
 import { useEffect, useState } from "preact/hooks";
 import { ApiError } from "../api/client.ts";
-import type { AuditEntry } from "../api/types.ts";
-import type { Dictionary } from "../i18n/en.ts";
+import type { AuditEntry, User } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
+import { fieldName, personName, valueText } from "../lib/changes.ts";
 import { roomName } from "../lib/rooms.ts";
 import { useStore } from "../lib/store.ts";
 import { startOfDay } from "../lib/time.ts";
@@ -17,7 +17,7 @@ export function AuditPage() {
   const [next, setNext] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [added, setAdded] = useState(0);
-  const [names, setNames] = useState(new Map<string, string>());
+  const [users, setUsers] = useState<User[]>([]);
   const action = useAction();
   const { rooms } = useStore(roomsState);
 
@@ -31,10 +31,9 @@ export function AuditPage() {
     });
   }
 
-  async function loadNames() {
+  async function loadUsers() {
     try {
-      const { items } = await api.users();
-      setNames(new Map(items.map((user) => [`user:${user.id}`, user.display_name])));
+      setUsers((await api.users()).items);
     } catch (error) {
       // Then the log shows numbers instead of names.
       if (!(error instanceof ApiError)) throw error;
@@ -44,14 +43,17 @@ export function AuditPage() {
   // Only once, when the page opens.
   useEffect(() => {
     void load();
-    void loadNames();
+    void loadUsers();
   }, []);
 
-  function targetName(target: string | null): string {
+  function targetName({ target, details }: AuditEntry): string {
     if (!target) return "";
     const [kind = "", id = ""] = target.split(":");
-    if (kind === "user") return names.get(target) ?? t.audit.user(id);
-    if (kind === "ticket") return t.audit.ticket(id);
+    if (kind === "user") {
+      const user = users.find((one) => String(one.id) === id);
+      return user ? personName(users, user.id, user.display_name) : t.audit.user(id);
+    }
+    if (kind === "ticket") return String(details.number ?? t.audit.ticket(id));
     if (kind !== "room") return target;
     const room = rooms?.find((one) => String(one.id) === id);
     return room ? roomName(room.name, t.roomNames) : t.audit.room(id);
@@ -76,7 +78,7 @@ export function AuditPage() {
           <h2>{format.longDay(day)}</h2>
           <ol>
             {group.map((entry) => (
-              <Entry key={entry.id} entry={entry} target={targetName(entry.target)} />
+              <Entry key={entry.id} entry={entry} target={targetName(entry)} users={users} />
             ))}
           </ol>
         </section>
@@ -100,14 +102,15 @@ export function AuditPage() {
   );
 }
 
-function Entry({ entry, target }: { entry: AuditEntry; target: string }) {
+function Entry(props: { entry: AuditEntry; target: string; users: User[] }) {
+  const { entry, target, users } = props;
   const { t, format } = useLanguage();
   const { actor, action } = entry;
   const known = Object.hasOwn(t.audit.actions, action);
   const text = known ? t.audit.actions[action as keyof typeof t.audit.actions] : action;
   const own = actor !== null && entry.target === `user:${actor.id}`;
-  const details = flatDetails(entry.details).map(
-    ([key, value]) => `${detailName(t, key)}: ${detailText(t, key, value)}`,
+  const details = flatDetails(entry.details, users).map(
+    ([key, value]) => `${fieldName(t, key)}: ${valueText(t, format, key, value)}`,
   );
   return (
     <li>
@@ -116,7 +119,9 @@ function Entry({ entry, target }: { entry: AuditEntry; target: string }) {
         <p>
           {/* Nobody is logged in at a failed login, so there is no name to show. */}
           {(actor || action !== "login.failed") && (
-            <strong>{actor?.display_name ?? t.audit.system} </strong>
+            <strong>
+              {actor ? personName(users, actor.id, actor.display_name) : t.audit.system}{" "}
+            </strong>
           )}
           {text}
           {target && !own && `: ${target}`}
@@ -127,27 +132,16 @@ function Entry({ entry, target }: { entry: AuditEntry; target: string }) {
   );
 }
 
-/** A change has its fields one level deeper: `{"username": "sam", "changes": {"role": [..]}}`. */
-function flatDetails(details: AuditEntry["details"]): [string, unknown][] {
-  return Object.entries(details).flatMap(([key, value]) =>
-    key === "changes" && typeof value === "object" && value !== null && !Array.isArray(value)
-      ? Object.entries(value)
-      : [[key, value] as [string, unknown]],
-  );
-}
-
-function detailName(t: Dictionary, key: string): string {
-  return Object.hasOwn(t.audit.details, key)
-    ? t.audit.details[key as keyof typeof t.audit.details]
-    : key;
-}
-
-/** A change is written as `[before, after]`, like in the history of a ticket. */
-function detailText(t: Dictionary, key: string, value: unknown): string {
-  if (Array.isArray(value)) {
-    return value.map((one) => detailText(t, key, one)).join(" → ");
+/**
+ * A change has its fields one level deeper: `{"username": "sam", "changes": {"role": [..]}}`.
+ * The number of a ticket already stands behind the action.
+ */
+function flatDetails(details: AuditEntry["details"], users: User[]): [string, unknown][] {
+  const { number: _, changes, ...rest } = details;
+  if (typeof changes !== "object" || changes === null) return Object.entries(rest);
+  const { assignee_id: ids, ...fields } = changes as Record<string, unknown>;
+  if (Array.isArray(ids) && Array.isArray(fields.assignee)) {
+    fields.assignee = fields.assignee.map((name, n) => name && personName(users, ids[n], name));
   }
-  if (typeof value === "boolean") return value ? t.audit.yes : t.audit.no;
-  if (key === "role" && (value === "admin" || value === "resident")) return t.users.roles[value];
-  return typeof value === "object" && value !== null ? JSON.stringify(value) : String(value ?? "–");
+  return [...Object.entries(rest), ...Object.entries(fields)];
 }

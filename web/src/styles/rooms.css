@@ -35,28 +35,28 @@
   font-size: 1.125rem;
 }
 
-.plate a {
+.plate h2 a {
   color: inherit;
   text-decoration: none;
 }
 
-.plate a::after {
+.plate h2 a::after {
   position: absolute;
   inset: 0;
   content: "";
 }
 
-.plate a:focus-visible {
+.plate h2 a:focus-visible {
   outline: none;
 }
 
-.plate a:focus-visible::after {
+.plate h2 a:focus-visible::after {
   outline: 3px solid var(--action);
   outline-offset: -4px;
   border-radius: var(--radius);
 }
 
-.plate:has(a:active) {
+.plate:has(h2 a:active) {
   background: var(--well);
 }
 
@@ -179,6 +179,20 @@
   font-size: 0.875rem;
 }
 
+/* Above the link that covers the whole plate. */
+.plate-ticket {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 0.375rem;
+  min-height: 2.75rem;
+  margin: -0.5rem 0 -0.5rem;
+  color: var(--action);
+  font-weight: 560;
+}
+
 .plate-empty {
   max-width: 18rem;
   color: var(--ink-soft);
@@ -242,7 +256,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .plate:has(a:hover) h2 {
+  .plate:has(h2 a:hover) h2 {
     text-decoration: underline;
     text-underline-offset: 0.2em;
   }

@@ -13,10 +13,20 @@ import { LoginPage } from "./pages/login.tsx";
 import { Overview } from "./pages/overview.tsx";
 import { FirstPasswordPage } from "./pages/password.tsx";
 import { RoomPage } from "./pages/room.tsx";
+import { TicketPage } from "./pages/ticket.tsx";
+import { TicketsPage } from "./pages/tickets.tsx";
 import { UsersPage } from "./pages/users.tsx";
 import { isOld, loadRooms, REFRESH, roomsState } from "./state/rooms.ts";
 import { checkSession, personOf, sessionState } from "./state/session.ts";
-import { AccountIcon, LogIcon, Mark, OfflineIcon, RoomsIcon, UsersIcon } from "./ui/icons.tsx";
+import {
+  AccountIcon,
+  LogIcon,
+  Mark,
+  OfflineIcon,
+  RoomsIcon,
+  TicketIcon,
+  UsersIcon,
+} from "./ui/icons.tsx";
 import { Loading, PageTitle } from "./ui/page.tsx";
 
 export function App() {
@@ -111,7 +121,11 @@ function Page({ current, session, admin }: { current: Route; session: Session; a
     case "overview":
       return <Overview />;
     case "room":
-      return <RoomPage key={current.id} id={current.id} range={current.range} />;
+      return <RoomPage key={current.id} id={current.id} range={current.range} admin={admin} />;
+    case "tickets":
+      return <TicketsPage state={current.state} />;
+    case "ticket":
+      return <TicketPage key={current.id} id={current.id} me={session.user} />;
     case "account":
       return <AccountPage session={session} />;
     case "users":
@@ -138,9 +152,15 @@ function Dead({ title, text }: { title: string; text: string }) {
 
 function Navigation({ page, admin }: { page: Route["page"]; admin: boolean }) {
   const { t } = useLanguage();
-  // Tickets (part 5) get the second place. Five entries still fit on a small phone.
+  // Five entries still fit on a small phone.
   const entries: { page: Route["page"]; to: Route; text: string; icon: ComponentChildren }[] = [
     { page: "overview", to: { page: "overview" }, text: t.nav.overview, icon: <RoomsIcon /> },
+    {
+      page: "tickets",
+      to: { page: "tickets", state: "open" },
+      text: t.nav.tickets,
+      icon: <TicketIcon />,
+    },
   ];
   if (admin) {
     entries.push(
@@ -154,7 +174,7 @@ function Navigation({ page, admin }: { page: Route["page"]; admin: boolean }) {
     text: t.nav.account,
     icon: <AccountIcon />,
   });
-  const active = page === "room" ? "overview" : page;
+  const active = page === "room" ? "overview" : page === "ticket" ? "tickets" : page;
   return (
     <nav aria-label={t.nav.label}>
       <p class="brand">

@@ -20,13 +20,24 @@ RANGES = {
     "30d": Range(timedelta(days=30), timedelta(hours=2)),
 }
 
-# One search per room, because the primary key of the readings starts with the room.
+# One search per room, because the primary key of the readings starts with the room. The worker
+# accepts times up to 5 minutes in the future. Later ones are from a time in which the clock was
+# wrong, and would hide everything that is new.
 _ROOMS = """
     SELECT id, name, measured_at, temperature::float8, humidity::float8, battery, rssi,
-        last_rejected_at, now() AS server_time
+        CASE WHEN last_rejected_at <= now() + interval '5 minutes' THEN last_rejected_at END
+            AS last_rejected_at, now() AS server_time,
+        humidity_open_above::float8 AS open_above, humidity_close_below::float8 AS close_below,
+        humidity_minutes AS minutes, ticket_id, ticket_number
     FROM rooms LEFT JOIN LATERAL (
-        SELECT * FROM readings WHERE room_id = rooms.id ORDER BY measured_at DESC LIMIT 1
+        SELECT * FROM readings
+        WHERE room_id = rooms.id AND measured_at <= now() + interval '5 minutes'
+        ORDER BY measured_at DESC LIMIT 1
     ) AS latest ON true
+    LEFT JOIN (
+        SELECT room_id AS ticket_room, id AS ticket_id, number AS ticket_number
+        FROM tickets WHERE status <> 'closed'
+    ) AS open_ticket ON ticket_room = rooms.id
     ORDER BY name
 """
 
@@ -48,6 +59,10 @@ def latest(connection: psycopg.Connection) -> Iterator[dict]:
     """Return all rooms. Without any reading, the values of a room are None."""
     with connection.cursor(row_factory=dict_row) as cursor:
         yield from cursor.execute(_ROOMS)
+
+
+def get(connection: psycopg.Connection, room_id: int) -> dict:
+    return next(row for row in latest(connection) if row["id"] == room_id)
 
 
 def exists(connection: psycopg.Connection, room_id: int) -> bool:

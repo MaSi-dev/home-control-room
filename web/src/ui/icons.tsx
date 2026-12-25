@@ -55,6 +55,11 @@ export const AccountIcon = () => (
     <circle cx="8" cy="17" r="2.5" />
   </Icon>
 );
+export const TicketIcon = () => (
+  <Icon>
+    <path d="M4 7a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v3a2 2 0 0 0 0 4v3a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-3a2 2 0 0 0 0-4ZM14.5 6v2M14.5 11v2M14.5 16v2" />
+  </Icon>
+);
 export const BackIcon = () => (
   <Icon>
     <path d="m14.5 5-7 7 7 7" />

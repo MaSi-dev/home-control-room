@@ -2,9 +2,9 @@
 
 Smart home control room on a Raspberry Pi 5, with ITSM processes and human-approved AI.
 
-**Status:** steps 1 to 3 of the [roadmap](docs/roadmap.md). The collector reads Govee H5075
-temperature and humidity sensors, and the [server](#server) stores the readings. The project
-rules are in [AGENTS.md](AGENTS.md).
+**Status:** steps 1 to 4 of the [roadmap](docs/roadmap.md). The collector reads Govee H5075
+temperature and humidity sensors. The [server](#server) stores the readings and opens a
+[ticket](#humidity-tickets) if a room is too humid. The project rules are in [AGENTS.md](AGENTS.md).
 
 ## Try it without a Pi
 
@@ -30,7 +30,8 @@ deploy/server.sh demo-stop    # removes it again, with its data
 
 It prints the address, http://127.0.0.1:8081, and the logins. Use Chrome, Edge or Firefox:
 Safari [does not keep the login](#web-app-on-the-server) there. The bedroom is suspicious, because
-the demo also [imitates its sensor](#imitated-sensors).
+the demo also [imitates its sensor](#imitated-sensors). The bathroom has an open
+[ticket](#humidity-tickets), because it is too humid after a shower.
 
 ## Read real sensors
 
@@ -299,7 +300,7 @@ The server stores the readings. It runs in containers:
 | Container | Task |
 |---|---|
 | `mqtt` | the broker: takes the readings from the collector and keeps them until they are stored |
-| `worker` | writes them to the database and deletes old ones |
+| `worker` | writes them to the database, opens and closes [tickets](#humidity-tickets), and deletes old readings |
 | `api` | logins, the web API and the [web app](#web-app-on-the-server) |
 | `db` | the database, PostgreSQL |
 | `migrate` | brings the tables up to date after an update, then ends |
@@ -343,11 +344,11 @@ and restart the Pi. The server also runs without the limits.
 | Update, or use changed settings | `git pull`, then `deploy/server.sh install` |
 | Give a user a temporary password | `deploy/server.sh reset-password USERNAME` |
 
-- A **backup** contains all readings, room names, users and the audit log, so treat it as
-  private. Passwords are only in it as hashes, and sessions are not in it. Copy it to another
+- A **backup** contains all readings, room names, limits, tickets with their comments, users and
+  the audit log, so treat it as private. Passwords are only in it as hashes, and sessions are not in it. Copy it to another
   place, because the SD card can fail. Old backups are not deleted.
-- A **restore** replaces all data, also the users with their passwords and the audit log.
-  Everyone must log in again. It fills a second database first and swaps them only if
+- A **restore** replaces all data, also the tickets, the users with their passwords and the audit
+  log. Everyone must log in again. It fills a second database first and swaps them only if
   everything worked, so for a moment it needs the space of the database twice. If something
   fails, the old data stays. New readings wait and are stored afterwards. On a new Pi, run
   `install` first. If the Pi loses power during a restore, run `install` to clean up.
@@ -390,6 +391,23 @@ and again. This also means that phones cannot use the web app yet.
 After 5 wrong passwords for the same user, or 20 for all users together, logins are refused
 for up to 15 minutes. People who are logged in are not affected.
 
+### Humidity tickets
+
+If the humidity of a room is above 65 % for 30 minutes, the server opens a ticket. If it is below
+60 % for 30 minutes, the server closes it. A room has at most one open ticket. A sensor that is
+silent never opens or closes one.
+
+- **Handle a ticket:** everyone can change its status, priority and assignee, and write comments. The
+  priority sets the target time: 4 hours for critical, 8 for high, 24 for medium and 72 for low.
+- **Close it yourself:** if the room stays too humid, a new ticket opens after another 30 minutes.
+- **Change the limits:** admins open the room and choose "Change limits". Each room has its own.
+- Every change is in the history of the ticket and in the audit log. The audit log only says that
+  there is a new comment, without its text.
+
+There are no messages to your phone, so you have to look into the web app. The exact rules are in
+[api.md](docs/api.md#when-tickets-open-and-close), and the reasons in
+[decision 0006](docs/decisions/0006-humidity-tickets.md).
+
 ### How long data is kept
 
 | Data | Kept |
@@ -399,13 +417,14 @@ for up to 15 minutes. People who are logged in are not affected.
 | Readings that wait in the collector while the broker is down | up to 6000. That is 10 hours for 10 sensors |
 | Sessions of the web app | 7 days without use, 30 days at most |
 | Network addresses of failed logins | about 15 minutes |
-| Users and the audit log | for ever. Users can be set to inactive |
+| Tickets, their comments, users and the audit log | for ever. Users can be set to inactive |
 | Log of each container, without readings | the last 15 MB |
 | Backups | until you delete them |
 
 With 10 sensors, a year of readings needs about 500 MB. Old readings are deleted once a day, but
 only if the clock of the Pi was not set during the last hour. Otherwise a wrong clock could
-delete all of them.
+delete all of them. A room also keeps them as long as its humidity could not be checked. The log of
+the worker then says so once a day.
 
 ### Uninstall
 
@@ -448,7 +467,7 @@ Messages go to stderr:
 
 ## Web app
 
-The web app in [web/](web) shows the rooms, and admins manage users in it. It is in English and
+The web app in [web/](web) shows the rooms and the tickets, and admins manage users in it. It is in English and
 German, works on phones and computers, and can be installed. Why it is built this way is in
 [decision 0003](docs/decisions/0003-web-app.md).
 
@@ -460,7 +479,7 @@ npm ci --ignore-scripts
 npm run dev
 ```
 
-This starts the app with invented rooms and users. The backend is not needed: a mock in
+This starts the app with invented rooms, tickets and users. The backend is not needed: a mock in
 [web/mock/](web/mock) follows [docs/api.md](docs/api.md). Log in as `alex` (admin), `sam`
 (resident) or `kim` (with a temporary password). The passwords are in
 [web/mock/api.ts](web/mock/api.ts) and work only there.

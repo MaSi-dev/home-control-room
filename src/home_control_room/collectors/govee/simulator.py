@@ -82,7 +82,7 @@ def simulated_sensors() -> list[SimulatedSensor]:
             f"{EXAMPLE_ADDRESSES}03",
             "bathroom",
             22.5,
-            58.0,
+            62.0,
             64,
             -74,
             has_shower=True,

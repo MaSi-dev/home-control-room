@@ -24,9 +24,16 @@ CHANGES = {
     ),
     ("PATCH", "/users/{user_id}"): ("/users/2", {"role": "admin"}),
     ("PUT", "/users/{user_id}/password"): ("/users/2/password", {"password": NEW}),
+    ("PUT", "/rooms/{room_id}/limits"): (
+        "/rooms/1/limits",
+        {"open_above": 70, "close_below": 50, "minutes": 45},
+    ),
+    ("PATCH", "/tickets/{ticket_id}"): ("/tickets/1", {"version": 1, "status": "closed"}),
+    ("POST", "/tickets/{ticket_id}/comments"): ("/tickets/1/comments", {"text": "Hello"}),
 }
 FOR_EVERYONE = [("DELETE", "/session"), ("PUT", "/me/password")]
-FOR_ADMINS = [one for one in CHANGES if one not in FOR_EVERYONE]
+FOR_USERS = [one for one in CHANGES if "tickets" in one[1]]
+FOR_ADMINS = [one for one in CHANGES if one not in FOR_EVERYONE + FOR_USERS]
 
 NO_SESSION = (401, "not_logged_in")
 LOST_SESSION = {
@@ -36,9 +43,9 @@ LOST_SESSION = {
 }
 LOST_RIGHT = {
     "UPDATE users SET active = false": NO_SESSION,
-    "UPDATE users SET role = 'resident'": (403, "forbidden"),
     "UPDATE users SET must_change_password = true": (403, "password_change_required"),
 }
+LOST_ROLE = {"UPDATE users SET role = 'resident'": (403, "forbidden")}
 
 
 def test_every_change_is_tested_here():
@@ -46,6 +53,15 @@ def test_every_change_is_tested_here():
     endpoints = {(method, route.path) for route in routes for method in route.methods}
     changing = {one for one in endpoints if one[0] != "GET"}
     assert set(CHANGES) == changing - {("POST", "/session")}
+
+
+@pytest.fixture
+def ticket(owner):
+    owner.execute("INSERT INTO rooms (name) VALUES ('bathroom')")
+    owner.execute(
+        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
+        "highest_humidity) VALUES (1, now(), 65, 60, 30, 70)"
+    )
 
 
 def in_background(request):
@@ -72,16 +88,19 @@ def everything(owner):
     return owner.execute(
         "SELECT (SELECT json_agg(u ORDER BY id) FROM users u)::text, "
         "(SELECT json_agg(s ORDER BY token_hash) FROM sessions s)::text, "
-        "(SELECT count(*) FROM audit_log), (SELECT count(*) FROM login_attempts)"
+        "(SELECT json_agg(r) FROM rooms r)::text, (SELECT json_agg(t) FROM tickets t)::text, "
+        "(SELECT count(*) FROM ticket_history), (SELECT count(*) FROM audit_log), "
+        "(SELECT count(*) FROM login_attempts)"
     ).fetchone()
 
 
 @pytest.mark.parametrize(
     ("change", "event", "expected"),
     [(change, *item) for change in CHANGES for item in LOST_SESSION.items()]
-    + [(change, *item) for change in FOR_ADMINS for item in LOST_RIGHT.items()],
+    + [(change, *item) for change in FOR_USERS + FOR_ADMINS for item in LOST_RIGHT.items()]
+    + [(change, *item) for change in FOR_ADMINS for item in LOST_ROLE.items()],
 )
-def test_a_change_checks_the_session_again(admin, resident, owner, change, event, expected):
+def test_a_change_checks_the_session_again(admin, resident, ticket, owner, change, event, expected):
     path, body = CHANGES[change]
     with owner.transaction():
         sessions.lock(owner)
@@ -92,8 +111,8 @@ def test_a_change_checks_the_session_again(admin, resident, owner, change, event
     thread.join()
     assert problem(answers[0]) == expected
     after = everything(owner)
-    assert after[:3] == before[:3]
-    assert after[3] == 0  # the old password was right, so this was no failed login
+    assert after[:-1] == before[:-1]
+    assert after[-1] == 0  # the old password was right, so this was no failed login
 
 
 @contextmanager

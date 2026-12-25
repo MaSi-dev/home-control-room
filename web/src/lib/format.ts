@@ -33,6 +33,12 @@ export function createFormat(locale: string) {
     unit: "percent",
     maximumFractionDigits: 0,
   });
+  /** Limits can have one digit behind the point. */
+  const exactPercent = new Intl.NumberFormat(locale, {
+    style: "unit",
+    unit: "percent",
+    maximumFractionDigits: 1,
+  });
   const degrees = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const time = new Intl.DateTimeFormat(locale, { timeStyle: "short" });
   const timeWithZone = new Intl.DateTimeFormat(locale, {
@@ -64,6 +70,7 @@ export function createFormat(locale: string) {
     temperature: (value: number) => measure(temperature, value),
     humidity: (value: number) => measure(percent, value),
     percent: (value: number) => percent.format(value),
+    limit: (value: number) => exactPercent.format(value),
     axisNumber: (value: number) => degrees.format(value),
     time: timeText,
     /** Short, for the axis. */

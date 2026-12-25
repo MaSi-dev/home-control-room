@@ -1,4 +1,4 @@
-"""Fill the database of the demo with an invented history and two invented users.
+"""Fill the database of the demo with an invented history, its tickets and two invented users.
 
 This must never touch a real installation. So it needs a setting that only compose.demo.yaml
 has, and a database that is empty or that it filled itself.
@@ -16,7 +16,7 @@ import psycopg
 
 from home_control_room.collectors.govee.simulator import SimulatedSensor, simulated_sensors
 from home_control_room.mqtt import SettingsError, read_secret
-from home_control_room.server import accounts, audit
+from home_control_room.server import accounts, audit, humidity_check
 from home_control_room.server.database import connection_options
 from home_control_room.server.passwords import Passwords
 
@@ -32,6 +32,11 @@ CALM = 3 * HOUR
 TEMPERATURE_RETURN = 1 - math.exp(-0.06)
 HUMIDITY_RETURN = 1 - math.exp(-0.24)
 SHOWER_HUMIDITY = 85.0
+# The last shower, in minutes before now. It is long enough for a ticket. Afterwards the humidity
+# stays between the two limits, so the ticket is still open when someone looks at the demo.
+LAST_SHOWER = (70, 30)
+# How much drier the room with the shower was before. So the older tickets were closed.
+DRIER = 5.0
 
 # Times without readings, in minutes before now.
 GAPS = {
@@ -63,10 +68,14 @@ def history(sensor: SimulatedSensor, now: datetime) -> Iterator[Row]:
             next_shower = ago - rng.randrange(3 * HOUR)
         if ago == next_shower and ago > CALM:
             shower_left = rng.randint(8, 40)
+        if sensor.has_shower and ago == LAST_SHOWER[0]:
+            shower_left = LAST_SHOWER[0] - LAST_SHOWER[1]
         weather += rng.gauss(0, 0.02) - weather / (2 * DAY)
         strength = min(ago / CALM, 1.0)
         warmth = strength * (0.9 * math.sin((minute / DAY - 0.375) * math.tau) + weather)
         humidity_goal = sensor.typical_humidity - 3 * warmth
+        if sensor.has_shower:
+            humidity_goal -= DRIER * strength
         if shower_left:
             shower_left -= 1
             humidity_goal = SHOWER_HUMIDITY
@@ -113,7 +122,9 @@ def fill(connection: psycopg.Connection, logins: dict[str, str], *, now: datetim
             )
         for sensor in simulated_sensors():
             (room,) = connection.execute(
-                "INSERT INTO rooms (name) VALUES (%s) RETURNING id", [sensor.room]
+                # Unlike in a real installation, the readings from before create tickets too.
+                "INSERT INTO rooms (name, humidity_checked_until) VALUES (%s, %s) RETURNING id",
+                [sensor.room, now - timedelta(days=DAYS + 1)],
             ).fetchone()
             with (
                 connection.cursor() as cursor,
@@ -140,6 +151,9 @@ def main() -> int:
             }
         with psycopg.connect(**connection_options(os.environ)) as connection:
             created = fill(connection, logins, now=datetime.now(UTC))
+            # The same check as in the worker opens and closes the tickets. The worker would do
+            # this too, but maybe only after someone has already looked at the demo.
+            humidity_check.check_all(connection)
     except (NotADemo, SettingsError, psycopg.Error) as error:
         logger.error("%s", error)
         return 1

@@ -8,7 +8,7 @@ before the next one starts. The rules are in [AGENTS.md](../AGENTS.md).
 | 1 | Sensor collector: read Govee H5075 sensors, or simulate them | In progress |
 | 2 | Storage: MQTT broker, database, backup | In progress |
 | 3 | Mobile web app with login | In progress |
-| 4 | Humidity incidents | Planned. First, the [points below](#before-step-4) must be done |
+| 4 | Humidity incidents | In progress. The [points below](#before-step-4) are still open |
 | 5 | Bosch and IKEA devices | Planned |
 | 6 | Camera and trip mode | Planned |
 | 7 | AI adviser with human approval | Planned |
@@ -44,6 +44,14 @@ web app that shows rooms and charts. See the [README](../README.md#web-app-on-th
 Out of scope: tickets and humidity limits, which belong to step 4. Access
 from a phone needs HTTPS, which is an
 [open decision](decisions/0002-web-api.md#open-https-in-the-home-network).
+
+## Step 4: humidity incidents
+
+In scope: the server opens and closes one ticket per room, with limits for each room, and people
+handle the tickets in the web app. See the [README](../README.md#humidity-tickets) and
+[decision 0006](decisions/0006-humidity-tickets.md).
+
+Out of scope: messages to a phone, tickets that people create, AI, and any action on devices.
 
 ## Before step 4
 

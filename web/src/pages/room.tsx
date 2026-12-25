@@ -1,13 +1,13 @@
 import { useEffect, useState } from "preact/hooks";
 import { ApiError } from "../api/client.ts";
-import type { History, HistoryRange, Reading } from "../api/types.ts";
+import type { History, HistoryRange, Reading, Room } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
 import { type Summary, tableRows } from "../lib/chart.ts";
 import { useNow } from "../lib/clock.ts";
 import type { Measure } from "../lib/format.ts";
 import { usePolling } from "../lib/poll.ts";
 import { isFresh, roomName, signalOf, statusOf } from "../lib/rooms.ts";
-import { RANGES, replaceRoute } from "../lib/router.ts";
+import { href, RANGES, replaceRoute } from "../lib/router.ts";
 import { useStore } from "../lib/store.ts";
 import {
   isOld,
@@ -20,14 +20,16 @@ import {
 } from "../state/rooms.ts";
 import { Chart } from "../ui/chart.tsx";
 import { Choices } from "../ui/form.tsx";
-import { BackIcon } from "../ui/icons.tsx";
+import { BackIcon, TicketIcon } from "../ui/icons.tsx";
 import { LoadError, Loading, PageTitle } from "../ui/page.tsx";
 import { Age, Battery, SensorStatus } from "../ui/status.tsx";
+import { LimitsDialog } from "./limits.tsx";
 
 /** The smallest step of a chart. Asking more often would show nothing new. */
 const CHART_REFRESH = 5 * 60_000;
 
-export function RoomPage({ id, range }: { id: number; range: HistoryRange }) {
+export function RoomPage(props: { id: number; range: HistoryRange; admin: boolean }) {
+  const { id, range, admin } = props;
   const { t, format } = useLanguage();
   const state = useStore(roomsState);
   const clock = useNow();
@@ -67,6 +69,12 @@ export function RoomPage({ id, range }: { id: number; range: HistoryRange }) {
         <SensorStatus status={status} old={old} />
       </header>
       {help && !old && <p class={`explain ${status}`}>{help}</p>}
+      {room.open_ticket && (
+        <a class="open-ticket" href={href({ page: "ticket", id: room.open_ticket.id })}>
+          <TicketIcon />
+          {t.tickets.link(room.open_ticket.number)}
+        </a>
+      )}
       {latest && (
         <>
           <Charts id={id} range={range} current={!old && isFresh(latest, now) ? latest : null} />
@@ -93,7 +101,47 @@ export function RoomPage({ id, range }: { id: number; range: HistoryRange }) {
           </dl>
         </>
       )}
+      <Limits room={room} name={name} admin={admin} />
     </>
+  );
+}
+
+/** Everybody can read the limits, and admins can change them. */
+function Limits({ room, name, admin }: { room: Room; name: string; admin: boolean }) {
+  const { t, format } = useLanguage();
+  const [open, setOpen] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const { open_above, close_below, minutes } = room.limits;
+  return (
+    <section class="panel limits">
+      <h2>{t.limits.title}</h2>
+      <p>
+        {t.limits.text(
+          format.limit(open_above),
+          format.limit(close_below),
+          t.limits.minutes(minutes),
+        )}
+      </p>
+      {admin && (
+        <button type="button" class="button" onClick={() => setOpen(true)}>
+          {t.limits.change}
+        </button>
+      )}
+      <p class="toast" role="status">
+        {saved && <span>{t.limits.saved}</span>}
+      </p>
+      {open && (
+        <LimitsDialog
+          room={room}
+          name={name}
+          onClose={() => setOpen(false)}
+          onDone={() => {
+            setOpen(false);
+            setSaved(true);
+          }}
+        />
+      )}
+    </section>
   );
 }
 

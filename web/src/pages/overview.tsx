@@ -6,7 +6,7 @@ import { href } from "../lib/router.ts";
 import { useStore } from "../lib/store.ts";
 import { isOld, roomsState, serverNow } from "../state/rooms.ts";
 import { Value } from "../ui/chart.tsx";
-import { DropIcon } from "../ui/icons.tsx";
+import { DropIcon, TicketIcon } from "../ui/icons.tsx";
 import { Notice, PageTitle } from "../ui/page.tsx";
 import { Age, Battery, HumidityScale, SensorStatus } from "../ui/status.tsx";
 
@@ -128,6 +128,12 @@ function RoomPlate({
         </>
       ) : (
         <p class="plate-empty">{t.statusHelp.no_data}</p>
+      )}
+      {room.open_ticket && (
+        <a class="plate-ticket" href={href({ page: "ticket", id: room.open_ticket.id })}>
+          <TicketIcon />
+          {t.tickets.link(room.open_ticket.number)}
+        </a>
       )}
     </li>
   );

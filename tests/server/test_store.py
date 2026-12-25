@@ -52,15 +52,23 @@ def last_rejections(connection):
 
 
 def test_rejection_is_noted_for_its_room(store, app):
-    later = START + timedelta(minutes=5)
+    earlier = datetime.now(UTC) - timedelta(days=1)
+    later = earlier + timedelta(minutes=5)
     store.save([reading(0), reading(0, room="attic")])
     assert last_rejections(app) == {"bedroom": None, "attic": None}
     # Together with readings, in the wrong order, and twice.
-    messages = [Rejection("bedroom", later), Rejection("bedroom", START), reading(1)]
+    messages = [Rejection("bedroom", later), Rejection("bedroom", earlier), reading(1)]
     store.save(messages)
     store.save(messages)
     assert last_rejections(app) == {"bedroom": later, "attic": None}
     assert count(app) == 3
+
+
+def test_a_rejection_from_a_wrong_clock_does_not_stay(store, app):
+    now = datetime.now(UTC)
+    store.save([Rejection("bedroom", now + timedelta(days=365))])
+    store.save([Rejection("bedroom", now)])
+    assert last_rejections(app) == {"bedroom": now}
 
 
 def test_rejection_creates_a_room_without_readings(store, app):
@@ -95,6 +103,7 @@ def test_bad_values_give_errors_that_the_worker_does_not_repeat(store, bad):
 
 def test_old_readings_are_deleted_in_batches(store, app):
     store.save([reading(minute, room) for minute in range(10) for room in ("bedroom", "attic")])
+    app.execute("UPDATE rooms SET humidity_checked_until = %s", [START + timedelta(minutes=9)])
     limit = START + timedelta(minutes=5)
     numbers = []
     while deleted := store.delete_older_than(limit, batch=2):
@@ -104,6 +113,26 @@ def test_old_readings_are_deleted_in_batches(store, app):
     assert app.execute("SELECT min(measured_at) FROM readings").fetchone() == (limit,)
 
 
+def test_readings_that_were_not_checked_are_not_deleted(store, app):
+    limit = START + timedelta(days=1)
+    minutes = [0, 1, 24 * 60 + 200]
+    for room, checked in (("done", 24 * 60 + 200), ("behind", 1), ("silent", 2000)):
+        store.save([reading(minute, room) for minute in minutes])
+        app.execute(
+            "UPDATE rooms SET humidity_checked_until = %s WHERE name = %s",
+            [START + timedelta(minutes=checked), room],
+        )
+    assert store.delete_older_than(limit) == 4
+    assert store.delete_older_than(limit) == 0
+    rooms = "SELECT name, count(*) FROM readings JOIN rooms ON rooms.id = room_id GROUP BY name"
+    # The last reading of `behind` can belong to a series that began before the limit.
+    assert dict(app.execute(rooms).fetchall()) == {"done": 1, "behind": 3, "silent": 1}
+    assert store.rooms_behind(limit) == 1
+    app.execute("UPDATE rooms SET humidity_checked_until = %s", [limit + timedelta(days=1)])
+    assert store.rooms_behind(limit) == 0
+    assert store.delete_older_than(limit) == 2
+
+
 def test_deleting_uses_the_primary_key(store, owner):
     """Without it, each batch would read the whole table."""
     from home_control_room.server import store as store_module
@@ -111,7 +140,8 @@ def test_deleting_uses_the_primary_key(store, owner):
     store.save([reading(minute) for minute in range(3000)])
     owner.execute("ANALYZE")
     plan = owner.execute(
-        "EXPLAIN " + store_module._DELETE_OLD, {"limit": START, "batch": 1000}
+        "EXPLAIN " + store_module._DELETE_OLD,
+        {"limit": START, "series": timedelta(hours=4), "batch": 1000},
     ).fetchall()
     text = "\n".join(line for (line,) in plan)
     assert "readings_pkey" in text

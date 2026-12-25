@@ -1,5 +1,12 @@
 import type { FailureCode } from "../api/client.ts";
-import type { Role, RoomStatus } from "../api/types.ts";
+import type {
+  Priority,
+  Role,
+  RoomStatus,
+  TicketEntry,
+  TicketState,
+  TicketStatus,
+} from "../api/types.ts";
 import type { Signal } from "../lib/rooms.ts";
 
 /**
@@ -18,6 +25,7 @@ export const en = {
   nav: {
     label: "Main menu",
     overview: "Rooms",
+    tickets: "Tickets",
     users: "Users",
     audit: "Log",
     account: "Account",
@@ -105,6 +113,7 @@ export const en = {
     no_data: "no data",
     silent: "sensor silent",
     too_humid: "too humid",
+    ticket: "open ticket",
     low_battery: "battery low",
   },
 
@@ -146,6 +155,93 @@ export const en = {
     day: "Day",
   },
 
+  tickets: {
+    title: "Tickets",
+    states: { open: "Open", closed: "Closed", all: "All" } satisfies Record<TicketState, string>,
+    which: "Which tickets",
+    empty: {
+      open: "No open tickets",
+      closed: "No closed tickets",
+      all: "No tickets yet",
+    } satisfies Record<TicketState, string>,
+    emptyText: "A ticket opens by itself when a room stays too humid.",
+    more: "Load more",
+    loaded: (count: number) => (count === 1 ? "1 more ticket" : `${count} more tickets`),
+    subject: (room: string) => `${room}: too humid`,
+    link: (number: string) => `Ticket ${number}`,
+    status: {
+      new: "New",
+      in_progress: "In progress",
+      on_hold: "On hold",
+      closed: "Closed",
+    } satisfies Record<TicketStatus, string>,
+    priority: {
+      critical: "Critical",
+      high: "High",
+      medium: "Medium",
+      low: "Low",
+    } satisfies Record<Priority, string>,
+    statusLabel: "Status",
+    priorityLabel: "Priority",
+    priorityOf: (priority: string) => `Priority: ${priority}`,
+    assigneeLabel: "Assignee",
+    nobody: "Nobody",
+    you: (name: string) => `${name} (you)`,
+    openedAt: (when: string) => `Opened ${when}`,
+    closedAt: (when: string) => `Closed ${when}`,
+    dueAt: (when: string) => `Target time ${when}`,
+    opened: "Opened",
+    closed: "Closed",
+    due: "Target time",
+    overdue: "Overdue",
+    highest: "Highest humidity",
+    limits: "Limits at the opening",
+    limitsText: (open: string, close: string, minutes: string) =>
+      `Open above ${open}, close below ${close}, each for ${minutes}`,
+    back: "All tickets",
+    toRoom: "Show the room",
+    handle: "Handle the ticket",
+    closeHint:
+      "A closed ticket can only get comments. If the room stays too humid, a new one opens.",
+    closedNote: "This ticket is closed. It can only get comments.",
+    saved: "The ticket is saved.",
+    nothing: "You have not changed anything yet.",
+    conflict:
+      "Someone else changed this ticket in the meantime. Nothing of yours is saved yet. Look at the new state, and save again if your change still fits.",
+    conflictClosed:
+      "This ticket was closed in the meantime. Your change is not saved. You can still add a comment.",
+    unavailableAssignee: "This person cannot be chosen any more.",
+    history: "History",
+    entries: {
+      opened: "opened the ticket",
+      changed: "changed the ticket",
+      comment: "wrote a comment",
+      closed: "closed the ticket",
+    } satisfies Record<TicketEntry["kind"], string>,
+    commentLabel: "New comment",
+    send: "Add comment",
+    sent: "The comment is added.",
+    unknown: "This ticket does not exist",
+  },
+
+  limits: {
+    title: "Humidity limits",
+    text: (open: string, close: string, minutes: string) =>
+      `A ticket opens when the humidity is above ${open} for ${minutes}. It closes when the humidity is below ${close} for the same time.`,
+    minutes: (count: number) => (count === 1 ? "1 minute" : `${count} minutes`),
+    change: "Change limits",
+    changeTitle: (room: string) => `Humidity limits: ${room}`,
+    openAbove: "Open a ticket above (%)",
+    closeBelow: "Close it below (%)",
+    duration: "For this long (minutes)",
+    percentRule: (min: number, max: number) =>
+      `Use a number from ${min} to ${max}, with one decimal place at most.`,
+    minutesRule: (min: number, max: number) => `Use a whole number from ${min} to ${max}.`,
+    orderRule: "This must be lower than the limit for opening.",
+    note: "The new limits also apply to a ticket that is already open.",
+    saved: "The limits are saved.",
+  },
+
   users: {
     title: "Users",
     intro: "Everyone who can log in here.",
@@ -162,8 +258,8 @@ export const en = {
     role: "Role",
     roles: { resident: "Resident", admin: "Admin" } satisfies Record<Role, string>,
     roleHelp: {
-      resident: "Sees all rooms and charts.",
-      admin: "Can also manage users and read the log.",
+      resident: "Sees all rooms and handles tickets.",
+      admin: "Can also change limits, manage users and read the log.",
     } satisfies Record<Role, string>,
     active: "Can log in",
     activeHelp: "Without this, the user is inactive and is logged out at once.",
@@ -236,6 +332,10 @@ export const en = {
       open_above: "Too humid above",
       close_below: "Fine again below",
       minutes: "Minutes",
+      room: "Room",
+      status: "Status",
+      priority: "Priority",
+      assignee: "Assignee",
     },
     yes: "yes",
     no: "no",
