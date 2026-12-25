@@ -35,7 +35,7 @@ def run_with_config(tmp_path, monkeypatch):
         assert name_endings == (SENSOR,)
         handler(SENSOR, bytes.fromhex("0080D0EC4B00"), -71)
         handler("GVH5075_AB12", bytes.fromhex("0003215D6400"), -60)  # not configured
-        yield
+        yield lambda: None
 
     async def short_run(collector, source):
         with contextlib.suppress(TimeoutError):

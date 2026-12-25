@@ -3,6 +3,7 @@
 Active scanning only: this module never connects to or pairs with a sensor.
 """
 
+import asyncio
 import logging
 import re
 import sys
@@ -10,16 +11,21 @@ import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
 from bleak import BleakScanner
 from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData
 from bleak.exc import BleakBluetoothNotAvailableError, BleakDBusError
 
-from home_control_room.collectors.govee.collector import AdvertisementHandler
+from home_control_room.collectors.govee.collector import AdvertisementHandler, SourceCheck
 from home_control_room.collectors.govee.decoder import GOVEE_COMPANY_ID
 
+if TYPE_CHECKING:
+    from home_control_room.collectors.govee.bluez_monitor import BlueZMonitor
+
 SUPPORTED = sys.platform == "linux"
+STOP_TIMEOUT = 5.0  # seconds
 
 # bleak uses this value if BlueZ has no signal strength.
 _NO_RSSI = -127
@@ -101,20 +107,38 @@ class NewDataFilter:
             self._used_data.popitem(last=False)
 
 
+async def connect_monitor() -> "BlueZMonitor":
+    # Imported here, because its D-Bus library is only installed on Linux.
+    from home_control_room.collectors.govee.bluez_monitor import BlueZMonitor
+
+    monitor = BlueZMonitor()
+    try:
+        await monitor.connect()
+    except BaseException:
+        monitor.close()
+        raise
+    return monitor
+
+
 @asynccontextmanager
 async def bluetooth_source(
     handler: AdvertisementHandler,
     *,
     name_endings: tuple[str, ...],
     monotonic: Callable[[], float] = time.monotonic,
-) -> AsyncIterator[None]:
-    """Scan for the configured sensors and pass each new advertisement to the handler."""
+) -> AsyncIterator[SourceCheck]:
+    """Scan for the configured sensors and pass each new advertisement to the handler.
+
+    The check raises a BluetoothError if BlueZ no longer scans for us. The collector then
+    ends, and the system service starts it again with a clean state.
+    """
     if not SUPPORTED:
         raise BluetoothError("real sensors need Linux with BlueZ, use --simulate instead")
 
     new_data = NewDataFilter(monotonic)
 
     def on_change(device: BLEDevice, data: AdvertisementData) -> None:
+        monitor.signal_received()
         # Other devices are ignored first, so that they cannot push out a real sensor. Data
         # without a name or signal strength stays unused: the next event may bring it.
         name = data.local_name or device.name
@@ -128,7 +152,9 @@ async def bluetooth_source(
         new_data.mark_used(device.address, data)
         handler(name, payload, data.rssi)
 
+    monitor = None
     try:
+        monitor = await connect_monitor()
         scanner = BleakScanner(
             on_change,
             # The sensor sends its full data only in reply to a scan request.
@@ -139,16 +165,36 @@ async def bluetooth_source(
         )
         await scanner.start()
     except Exception as error:
+        if monitor:
+            monitor.close()
         kind = _error_type(error)
         raise BluetoothError(f"{kind}. {_next_step(kind)}") from None
+
+    lost = asyncio.create_task(monitor.wait_until_lost())
+
+    def check() -> None:
+        if not lost.done():
+            return
+        error = lost.exception()
+        reason = _error_type(error) if error else lost.result()
+        raise BluetoothError(f"{reason}. Start the collector again. The system service does this.")
+
     try:
-        yield
+        yield check
     finally:
+        was_lost = lost.done()
+        lost.cancel()
+        monitor.close()
         try:
-            await scanner.stop()
+            # A clean stop also resets a stuck scan in BlueZ 5.82. But if the service is gone,
+            # its scan is gone too, and a call from bleak would start the service again.
+            if not monitor.service_gone:
+                async with asyncio.timeout(STOP_TIMEOUT):
+                    await scanner.stop()
         except Exception as error:
-            logger.warning(
-                "the Bluetooth scan did not stop cleanly: %s. If the next start fails, "
-                "restart the Bluetooth service.",
-                _error_type(error),
-            )
+            if not was_lost:  # otherwise expected, and the reason is reported already
+                logger.warning(
+                    "the Bluetooth scan did not stop cleanly: %s. If the next start fails, "
+                    "restart the Bluetooth service.",
+                    _error_type(error),
+                )

@@ -23,7 +23,9 @@ FAULT_LIMIT = 600.0  # seconds
 
 # Called with the Bluetooth name, the 0xEC88 manufacturer data and the RSSI in dBm.
 AdvertisementHandler = Callable[[str, bytes, int], None]
-Source = Callable[[AdvertisementHandler], AbstractAsyncContextManager[None]]
+# A source yields a function that raises an error if the source no longer works.
+SourceCheck = Callable[[], None]
+Source = Callable[[AdvertisementHandler], AbstractAsyncContextManager[SourceCheck]]
 
 logger = logging.getLogger(__name__)
 
@@ -164,8 +166,9 @@ class Collector:
 
 
 async def run(collector: Collector, source: Source, *, tick_interval: float = 1.0) -> None:
-    """Feed the collector from the source until the task is cancelled."""
-    async with source(collector.handle):
+    """Feed the collector from the source until the task is cancelled or the source fails."""
+    async with source(collector.handle) as check_source:
         while True:
             await asyncio.sleep(tick_interval)
+            check_source()
             collector.tick()
