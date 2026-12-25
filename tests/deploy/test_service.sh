@@ -5,6 +5,9 @@
 #
 # Usage: test_service.sh basics|updates. The parts need separate systems, so that they can
 # run at the same time.
+#
+# New versions of ShellCheck wrongly say that functions are used before they are defined.
+# shellcheck disable=SC2218
 
 set -euo pipefail
 
