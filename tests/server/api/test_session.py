@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 
@@ -38,7 +39,7 @@ def test_login_follows_the_contract(browser, add_user, owner):
 def test_the_database_knows_no_token(admin, owner):
     token = token_of(admin)
     ((stored,),) = owner.execute("SELECT token_hash FROM sessions").fetchall()
-    assert len(stored) == 32
+    assert stored == hashlib.sha256(token.encode()).digest()
     everything = owner.execute(
         "SELECT (SELECT json_agg(u) FROM users u)::text || (SELECT json_agg(s) FROM sessions s) "
         "|| (SELECT json_agg(a) FROM audit_log a)"
@@ -61,13 +62,26 @@ def test_the_database_knows_no_token(admin, owner):
         ("", ""),
     ],
 )
-def test_all_wrong_logins_look_the_same(browser, add_user, username, password):
+def test_all_wrong_logins_look_the_same(browser, add_user, owner, username, password):
     add_user("alex", "admin")
     add_user("robin", active=False)
     answer = browser.post("/api/session", {"username": username, "password": password})
     assert problem(answer) == (401, "wrong_login")
     assert "set-cookie" not in answer.headers
     assert answer.json()["error"]["message"] == "The user name or the password is wrong."
+    # They also all count and leave an entry, even the right password of an inactive user.
+    assert owner.execute("SELECT count(*) FROM login_attempts").fetchone() == (1,)
+    logins = "SELECT action FROM audit_log WHERE action LIKE 'login%'"
+    assert owner.execute(logins).fetchall() == [("login.failed",)]
+
+
+def test_headers_cannot_change_the_address_of_the_client(browser):
+    for number in range(20):
+        forged = {name: f"198.51.100.{number}" for name in ("X-Forwarded-For", "X-Real-IP")}
+        forged["Forwarded"] = f"for=198.51.100.{number}"
+        body = {"username": f"nobody{number}", "password": "invented but wrong"}
+        assert browser.post("/api/session", body, headers=forged).status_code == 401
+    assert problem(browser.try_login("somebody")) == (429, "too_many_attempts")
 
 
 def test_a_new_login_replaces_the_session_of_this_browser(api, admin, owner):
@@ -113,6 +127,12 @@ def test_sessions_end_after_30_days_or_7_days_without_use(admin, owner, created,
         assert owner.execute(
             "SELECT now() - last_used_at < '5 s', now() - created_at > '7 days' FROM sessions"
         ).fetchone() == (True, True)
+
+
+def test_the_session_of_an_inactive_user_is_not_valid(admin, owner):
+    """Normally it is deleted. This is the second line of defence."""
+    owner.execute("UPDATE users SET active = false")
+    assert problem(admin.get("/api/session")) == (401, "not_logged_in")
 
 
 def test_the_last_use_is_not_written_with_every_request(admin, owner):
