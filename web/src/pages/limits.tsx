@@ -2,6 +2,7 @@ import { useState } from "preact/hooks";
 import type { HumidityLimits, Room } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
 import { LIMITS, readLimits } from "../lib/fields.ts";
+import { replaceRoom } from "../state/rooms.ts";
 import { api } from "../state/session.ts";
 import { Dialog, DialogButtons } from "../ui/dialog.tsx";
 import { Field, type FieldErrors, Form, useAction } from "../ui/form.tsx";
@@ -59,7 +60,9 @@ export function LimitsDialog(props: {
         action={action}
         check={check}
         // The form is only sent when all three are numbers.
-        send={() => api.setLimits(props.room.id, values as HumidityLimits)}
+        send={async () => {
+          replaceRoom(await api.setLimits(props.room.id, values as HumidityLimits));
+        }}
         onDone={props.onDone}
       >
         {(errors) => (

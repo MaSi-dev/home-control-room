@@ -107,3 +107,41 @@ export async function setVisible(page: Page, visible: boolean) {
     document.dispatchEvent(new Event("visibilitychange"));
   }, !visible);
 }
+
+/** A promise that somebody else keeps. */
+function signal() {
+  let give = () => {};
+  const given = new Promise<void>((resolve) => {
+    give = resolve;
+  });
+  return { give, given };
+}
+
+/**
+ * Keeps back the answer to the next such request, after the server has given it. `arrived` waits
+ * for the request.
+ */
+export async function holdAnswer(page: Page, path: string, method = "GET") {
+  const [arrived, held, delivered] = [signal(), signal(), signal()];
+  let used = false;
+  await page.route(path, async (route) => {
+    if (used || route.request().method() !== method) return route.fallback();
+    used = true;
+    const response = await route.fetch();
+    arrived.give();
+    await held.given;
+    await route.fulfill({ response });
+    delivered.give();
+  });
+  return {
+    arrived: arrived.given,
+    async release() {
+      held.give();
+      await delivered.given;
+      // Two drawings later, the page shows what it makes of the answer.
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+    },
+  };
+}

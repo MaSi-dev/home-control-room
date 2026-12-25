@@ -1,4 +1,4 @@
-import { expect, logIn, test } from "./fixtures.ts";
+import { expect, holdAnswer, logIn, test } from "./fixtures.ts";
 
 test("a new user gets a strong temporary password", async ({ page, openAs }) => {
   await openAs("admin", "/#/users");
@@ -74,6 +74,24 @@ test("name, role and access can be changed", async ({ page, mock, openAs }) => {
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(mock.requests.filter((one) => one.startsWith("PATCH"))).toHaveLength(before);
+});
+
+test("a slow list of users does not bring back an old name", async ({ page, openAs }) => {
+  await openAs("admin", "/#/users");
+  async function rename(from: string, to: string) {
+    await page.getByRole("button", { name: `Edit ${from}`, exact: true }).click();
+    await page.getByLabel("Name", { exact: true }).fill(to);
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("status").getByText(`${to} is saved.`)).toBeVisible();
+  }
+  await expect(page.getByRole("button", { name: "Edit Sam" })).toBeVisible();
+  const list = await holdAnswer(page, "**/api/users");
+  await rename("Sam", "Samira");
+  await list.arrived;
+  await rename("Kim", "Kimberly");
+  await expect(page.getByRole("heading", { name: "Kimberly" })).toBeVisible();
+  await list.release();
+  await expect(page.getByRole("heading", { name: "Kimberly" })).toBeVisible();
 });
 
 test("the last admin cannot be removed", async ({ page, openAs, expectProblem }) => {

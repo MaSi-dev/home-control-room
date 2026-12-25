@@ -209,7 +209,8 @@ function Handling({ ticket, people, me, onTicket }: HandlingProps) {
     await action.run(async () => {
       try {
         const next = await api.changeTicket(ticket.id, { version: draft.version, ...changes() });
-        setDraft(null);
+        // What the person chose while this was on its way is not saved yet.
+        setDraft((now) => (now && now !== draft ? { ...now, version: next.version } : null));
         setMessage("saved");
         onTicket(next);
         // The form is gone now, and the focus with it.
@@ -219,7 +220,7 @@ function Handling({ ticket, people, me, onTicket }: HandlingProps) {
         // The person sees the new state first. What they chose stays, until they save again.
         const fresh = await api.ticket(ticket.id);
         onTicket(fresh);
-        setDraft({ ...draft, version: fresh.version });
+        setDraft((now) => ({ ...now, version: fresh.version }));
         setConflict(true);
       }
     });
@@ -292,11 +293,12 @@ function CommentForm(props: { id: number; onTicket: (ticket: TicketWithHistory) 
       <Form
         action={action}
         check={() => checkText(t, "text", text.trim())}
-        send={async () => props.onTicket(await api.comment(props.id, { text: text.trim() }))}
-        onDone={() => {
-          setText("");
-          setSent(true);
+        send={async () => {
+          props.onTicket(await api.comment(props.id, { text: text.trim() }));
+          // What the person typed while this was on its way must not disappear.
+          setText((now) => (now === text ? "" : now));
         }}
+        onDone={() => setSent(true)}
       >
         {(errors) => (
           <>

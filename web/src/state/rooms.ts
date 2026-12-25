@@ -1,5 +1,6 @@
 import { ApiError, type FailureCode } from "../api/client.ts";
 import type { History, HistoryRange, Room } from "../api/types.ts";
+import { createNewest } from "../lib/newest.ts";
 import { createStore } from "../lib/store.ts";
 import { api } from "./session.ts";
 
@@ -31,18 +32,28 @@ export interface LoadedHistory {
 const histories = new Map<string, LoadedHistory>();
 
 let generation = 0;
+const startRequest = createNewest();
 
 export function clearRooms() {
   generation += 1;
+  startRequest();
   roomsState.set(NOTHING);
   histories.clear();
 }
 
+/** After a change. Lists that were asked for before it do not count any more. */
+export function replaceRoom(room: Room) {
+  startRequest();
+  const state = roomsState.get();
+  const rooms = state.rooms?.map((one) => (one.id === room.id ? room : one)) ?? null;
+  roomsState.set({ ...state, rooms });
+}
+
 export async function loadRooms() {
-  const started = generation;
+  const isNewest = startRequest();
   try {
     const list = await api.rooms();
-    if (started !== generation) return;
+    if (!isNewest()) return;
     roomsState.set({
       rooms: list.items,
       serverTime: Date.parse(list.server_time),
@@ -50,7 +61,7 @@ export async function loadRooms() {
       problem: null,
     });
   } catch (error) {
-    if (started !== generation) return;
+    if (!isNewest()) return;
     const problem = error instanceof ApiError ? error.code : "unexpected";
     roomsState.set({ ...roomsState.get(), problem });
   }

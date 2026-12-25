@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { ApiError } from "../api/client.ts";
 import type { Role, SessionUser, User, UserChangeRequest } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
+import { createNewest } from "../lib/newest.ts";
 import { generatePassword } from "../lib/password.ts";
 import { api } from "../state/session.ts";
 import { Dialog, DialogButtons } from "../ui/dialog.tsx";
@@ -22,13 +23,17 @@ export function UsersPage({ me }: { me: SessionUser }) {
   const [error, setError] = useState<ApiError | null>(null);
   const [open, setOpen] = useState<Open>(null);
   const [message, setMessage] = useState("");
+  const [startRequest] = useState(createNewest);
 
   async function load() {
+    const isNewest = startRequest();
     try {
       const { items } = await api.users();
+      if (!isNewest()) return;
       setUsers(items);
       setError(null);
     } catch (reason) {
+      if (!isNewest()) return;
       setError(reason instanceof ApiError ? reason : new ApiError("unexpected"));
     }
   }

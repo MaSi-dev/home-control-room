@@ -1,17 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Page, Room, Ticket } from "../../src/api/types.ts";
+import type { Page, Room, Ticket, User } from "../../src/api/types.ts";
 import { de } from "../../src/i18n/de.ts";
 import { en } from "../../src/i18n/en.ts";
-import { fieldName, valueText } from "../../src/lib/changes.ts";
+import { fieldName, personName, valueText } from "../../src/lib/changes.ts";
 import { checkField, readLimits } from "../../src/lib/fields.ts";
 import { createFormat } from "../../src/lib/format.ts";
+import { createNewest } from "../../src/lib/newest.ts";
 import { generatePassword } from "../../src/lib/password.ts";
 import { startPolling } from "../../src/lib/poll.ts";
 import { isFresh, issuesOf, isTooHumid, roomName, statusOf } from "../../src/lib/rooms.ts";
 import { href, parseRoute } from "../../src/lib/router.ts";
 import { chooseAppearance, chooseLanguage } from "../../src/lib/settings.ts";
 import { createStore } from "../../src/lib/store.ts";
-import { withFreshPage } from "../../src/lib/tickets.ts";
+import { loadAgain } from "../../src/lib/tickets.ts";
 import { fieldText } from "../../src/ui/form.tsx";
 
 describe("router", () => {
@@ -244,17 +245,52 @@ describe("list of tickets", () => {
   const page = (ids: number[], next: string | null = null) =>
     ({ items: ids.map((id) => ({ id })), next }) as unknown as Page<Ticket>;
 
-  it("takes the fresh first page and keeps the older ones", () => {
-    expect(withFreshPage(null, page([3, 2], "2"))).toEqual(page([3, 2], "2"));
-    expect(withFreshPage(page([5, 4, 3, 2], "2"), page([6, 4], "4"))).toEqual(
-      page([6, 4, 3, 2], "2"),
-    );
-    expect(withFreshPage(page([4, 3, 2, 1]), page([6, 5], "5"))).toEqual(page([6, 5, 4, 3, 2, 1]));
+  /** A server with these tickets and two on each page. */
+  const server = (...ids: number[]) =>
+    vi.fn(async (before: string | null) => {
+      const left = ids.filter((id) => before === null || id < Number(before));
+      return page(left.slice(0, 2), left.length > 2 ? String(left[1]) : null);
+    });
+
+  it("is loaded again as far as it was shown", async () => {
+    const load = server(9, 7, 6, 5, 4, 2, 1);
+    expect(await loadAgain(load, null)).toEqual(page([9, 7], "7"));
+    expect(await loadAgain(load, page([7, 6], "6"))).toEqual(page([9, 7, 6, 5], "5"));
+    expect(await loadAgain(load, page([7, 6, 5, 4], "4"))).toEqual(page([9, 7, 6, 5, 4, 2], "2"));
+    load.mockClear();
+    expect(await loadAgain(load, page([9, 7], "7"))).toEqual(page([9, 7], "7"));
+    expect(load).toHaveBeenCalledTimes(1);
   });
 
-  it("forgets the older ones if the fresh page has everything", () => {
-    expect(withFreshPage(page([5, 4, 3]), page([4]))).toEqual(page([4]));
-    expect(withFreshPage(page([5]), page([]))).toEqual(page([]));
+  it("can become shorter", async () => {
+    expect(await loadAgain(server(4), page([5, 4, 3]))).toEqual(page([4]));
+    expect(await loadAgain(server(), page([5]))).toEqual(page([]));
+    expect(await loadAgain(server(6, 5, 4), page([]))).toEqual(page([6, 5], "5"));
+  });
+});
+
+describe("newest request", () => {
+  it("is only the last one", () => {
+    const start = createNewest();
+    const first = start();
+    expect(first()).toBe(true);
+    const second = start();
+    expect([first(), second()]).toEqual([false, true]);
+  });
+});
+
+describe("names of people", () => {
+  const user = (id: number, username: string, display_name: string) =>
+    ({ id, username, display_name }) as User;
+
+  it("get the user name if they do not say who it is", () => {
+    const users = [user(1, "alex", "Alex"), user(2, "sam", "Sam"), user(3, "sam2", "Sam")];
+    expect(personName(users, 1, "Alex")).toBe("Alex");
+    expect(personName(users, 2, "Sam")).toBe("Sam (sam)");
+    expect(personName(users, 3, "Sam")).toBe("Sam (sam2)");
+    // At that time, this person had another name.
+    expect(personName(users, 1, "Kim")).toBe("Kim (alex)");
+    expect(personName([], 1, "Alex")).toBe("Alex");
   });
 });
 

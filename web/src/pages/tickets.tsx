@@ -2,10 +2,11 @@ import { useState } from "preact/hooks";
 import { ApiError } from "../api/client.ts";
 import type { Page, Ticket, TicketState } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
+import { createNewest } from "../lib/newest.ts";
 import { usePolling } from "../lib/poll.ts";
 import { roomName } from "../lib/rooms.ts";
 import { href, replaceRoute, TICKET_STATES } from "../lib/router.ts";
-import { withFreshPage } from "../lib/tickets.ts";
+import { loadAgain } from "../lib/tickets.ts";
 import { REFRESH } from "../state/rooms.ts";
 import { api } from "../state/session.ts";
 import { Choices, useAction } from "../ui/form.tsx";
@@ -38,13 +39,18 @@ function TicketList({ state }: { state: TicketState }) {
   const [error, setError] = useState<ApiError | null>(null);
   const [added, setAdded] = useState(0);
   const action = useAction();
+  const [startRequest] = useState(createNewest);
 
   async function load() {
+    if (action.busy) return; // it adds a page to the list as it is
+    const isNewest = startRequest();
     try {
-      const fresh = await api.tickets(state, null);
-      setPage((shown) => withFreshPage(shown, fresh));
+      const fresh = await loadAgain((before) => api.tickets(state, before), page);
+      if (!isNewest()) return;
+      setPage(fresh);
       setError(null);
     } catch (reason) {
+      if (!isNewest()) return;
       setError(reason instanceof ApiError ? reason : new ApiError("unexpected"));
     }
   }
@@ -52,6 +58,7 @@ function TicketList({ state }: { state: TicketState }) {
 
   async function loadMore() {
     await action.run(async () => {
+      startRequest();
       const older = await api.tickets(state, page?.next ?? null);
       setPage((shown) => ({ ...older, items: [...(shown?.items ?? []), ...older.items] }));
       setAdded(older.items.length);

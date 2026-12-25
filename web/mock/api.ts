@@ -443,9 +443,10 @@ export class MockApi {
       const next = change[key];
       if (next !== undefined && next !== ticket[key]) changes[key] = [ticket[key], next];
     }
-    const { assignee_id = ticket.assignee?.id ?? null } = change;
+    const before = ticket.assignee?.id ?? null;
+    const { assignee_id = before } = change;
     let { assignee } = ticket;
-    if (assignee_id !== (assignee?.id ?? null)) {
+    if (assignee_id !== before) {
       const next = this.#users.find((one) => one.id === assignee_id && one.active);
       if (assignee_id !== null && !next) throw invalid({ assignee_id: "invalid" });
       changes.assignee = [assignee?.display_name ?? null, next?.display_name ?? null];
@@ -458,7 +459,8 @@ export class MockApi {
     ticket.assignee = assignee;
     const closed = change.status === "closed";
     if (closed) ticket.closed_at = iso(this.now());
-    this.#addEntry(ticket, actor, closed ? "closed" : "changed", changes);
+    const ids = assignee_id !== before && { assignee_id: [before, assignee_id] };
+    this.#addEntry(ticket, actor, closed ? "closed" : "changed", changes, null, ids);
   }
 
   #addEntry(
@@ -467,6 +469,8 @@ export class MockApi {
     kind: TicketEntry["kind"],
     changes: TicketEntry["changes"],
     text: string | null = null,
+    /** Only for the audit log. */
+    ids: object | false = false,
   ) {
     ticket.version += 1;
     ticket.history.push({
@@ -481,7 +485,7 @@ export class MockApi {
     this.#log(actor, `ticket.${action[kind]}`, `ticket:${ticket.id}`, {
       number: ticket.number,
       room: ticket.room.name,
-      ...(Object.keys(changes).length > 0 && { changes }),
+      ...(Object.keys(changes).length > 0 && { changes: { ...changes, ...ids } }),
     });
   }
 
@@ -642,7 +646,11 @@ function inventedAudit(): AuditEntry[] {
       details: {
         number: "INC-000057",
         room: "bathroom",
-        changes: { status: ["new", "in_progress"], assignee: [null, "Sam"] },
+        changes: {
+          status: ["new", "in_progress"],
+          assignee: [null, "Sam"],
+          assignee_id: [null, 2],
+        },
       },
     },
     {

@@ -14,7 +14,6 @@ import {
   knownHistory,
   type LoadedHistory,
   loadHistory,
-  loadRooms,
   REFRESH,
   roomsState,
   serverNow,
@@ -139,7 +138,6 @@ function Limits({ room, name, admin }: { room: Room; name: string; admin: boolea
           onDone={() => {
             setOpen(false);
             setSaved(true);
-            void loadRooms();
           }}
         />
       )}

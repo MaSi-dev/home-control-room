@@ -4,13 +4,19 @@ export const STATUSES: readonly TicketStatus[] = ["new", "in_progress", "on_hold
 export const PRIORITIES: readonly Priority[] = ["critical", "high", "medium", "low"];
 
 /**
- * A fresh first page, together with the older tickets that were already loaded. The list is
- * sorted by ID, the newest first.
+ * Loads the list again, at least as far as it was `shown`. An old ticket can have changed too.
+ * `load` gets where a page begins, as in the API.
  */
-export function withFreshPage(shown: Page<Ticket> | null, fresh: Page<Ticket>): Page<Ticket> {
-  const last = fresh.items.at(-1);
-  // Without a next page, the fresh one has everything.
-  if (!shown || fresh.next === null || !last) return fresh;
-  const older = shown.items.filter((ticket) => ticket.id < last.id);
-  return older.length ? { items: [...fresh.items, ...older], next: shown.next } : fresh;
+export async function loadAgain(
+  load: (before: string | null) => Promise<Page<Ticket>>,
+  shown: Page<Ticket> | null,
+): Promise<Page<Ticket>> {
+  const last = shown?.items.at(-1)?.id ?? Number.POSITIVE_INFINITY;
+  let { items, next } = await load(null);
+  while (next !== null && Number(next) > last) {
+    const older = await load(next);
+    items = [...items, ...older.items];
+    next = older.next;
+  }
+  return { items, next };
 }

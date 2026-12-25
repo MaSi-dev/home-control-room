@@ -1,4 +1,4 @@
-import type { Priority, Role, TicketStatus } from "../api/types.ts";
+import type { Priority, Role, TicketStatus, User } from "../api/types.ts";
 import type { Dictionary } from "../i18n/en.ts";
 import type { Format } from "./format.ts";
 import { roomName } from "./rooms.ts";
@@ -8,6 +8,16 @@ export function fieldName(t: Dictionary, key: string): string {
   return Object.hasOwn(t.audit.details, key)
     ? t.audit.details[key as keyof typeof t.audit.details]
     : key;
+}
+
+/**
+ * Two people can have the same name, and a name can change. Then the user name, which is unique
+ * and stays, says who it is.
+ */
+export function personName(users: readonly User[], id: number, name: string): string {
+  const user = users.find((one) => one.id === id);
+  const clear = users.every((one) => (one.display_name === name) === (one.id === id));
+  return !user || clear ? name : `${name} (${user.username})`;
 }
 
 /** A change is written as `[before, after]`. A newer server could know more than we do. */

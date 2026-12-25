@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures.ts";
+import { expect, holdAnswer, test } from "./fixtures.ts";
 
 const card = (page: Page, name: string) =>
   page.getByRole("main").getByRole("listitem").filter({ hasText: name });
@@ -60,6 +60,37 @@ test("the list refreshes and keeps the pages that were loaded", async ({ page, o
   mock.closeBySystem(57);
   await page.clock.runFor(31_000);
   await expect(rows.nth(0)).toContainText("Closed");
+  await expect(rows).toHaveCount(57);
+});
+
+test("the list also refreshes older pages", async ({ page, openAs, mock }) => {
+  await page.clock.install();
+  await openAs("resident", "/#/tickets?state=all");
+  const rows = page.locator(".tickets").getByRole("listitem");
+  await page.getByRole("button", { name: "Load more" }).click();
+  await expect(rows).toHaveCount(57);
+  await expect(rows.last()).toContainText("Priority: Medium");
+  mock.ticket(1).priority = "high";
+  await page.clock.runFor(31_000);
+  await expect(rows.last()).toContainText("Priority: High");
+  await expect(rows).toHaveCount(57);
+});
+
+test("a slow refresh does not remove a page that was loaded meanwhile", async ({
+  page,
+  openAs,
+}) => {
+  await page.clock.install();
+  await openAs("resident", "/#/tickets?state=all");
+  const rows = page.locator(".tickets").getByRole("listitem");
+  await expect(rows).toHaveCount(50);
+  const refresh = await holdAnswer(page, "**/api/tickets?state=all");
+  await page.clock.runFor(31_000);
+  await refresh.arrived;
+  await page.getByRole("button", { name: "Load more" }).click();
+  await expect(rows).toHaveCount(57);
+  await refresh.release();
+  await page.clock.runFor(100);
   await expect(rows).toHaveCount(57);
 });
 
@@ -173,32 +204,46 @@ test("a slow answer does not bring back the old state", async ({ page, openAs })
   await page.clock.install();
   await openAs("resident", "/#/tickets/57");
   await expect(entries(page)).toHaveCount(3);
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let answered = () => {};
-  const refresh = new Promise<void>((resolve) => {
-    answered = resolve;
-  });
-  await page.route("**/api/tickets/57", async (route) => {
-    if (route.request().method() !== "GET") return route.fallback();
-    const response = await route.fetch();
-    answered();
-    await held;
-    await route.fulfill({ response });
-  });
+  const refresh = await holdAnswer(page, "**/api/tickets/57");
   await page.clock.runFor(31_000);
-  await refresh;
+  await refresh.arrived;
   await page.getByLabel("Priority").selectOption("Low");
   await save(page);
   await expect(entries(page)).toHaveCount(4);
-  const old = page.waitForResponse((one) => one.request().method() === "GET");
-  release();
-  await (await old).finished();
-  await page.clock.runFor(1000);
+  await refresh.release();
+  await page.clock.runFor(100);
   await expect(entries(page)).toHaveCount(4);
   await expect(page.getByLabel("Priority")).toHaveValue("low");
+});
+
+test("what is typed or chosen while something is being saved stays", async ({
+  page,
+  openAs,
+  mock,
+}) => {
+  await openAs("resident", "/#/tickets/57");
+  const comment = await holdAnswer(page, "**/api/tickets/57/comments", "POST");
+  const field = page.getByLabel("New comment");
+  await field.fill("First");
+  await page.getByRole("button", { name: "Add comment" }).click();
+  await comment.arrived;
+  await field.fill("First, and more");
+  await comment.release();
+  await expect(page.getByText("The comment is added.")).toBeVisible();
+  await expect(field).toHaveValue("First, and more");
+  expect(mock.ticket(57).history.at(-1)?.text).toBe("First");
+
+  const change = await holdAnswer(page, "**/api/tickets/57", "PATCH");
+  await page.getByLabel("Status").selectOption("On hold");
+  await save(page);
+  await change.arrived;
+  await page.getByLabel("Priority").selectOption("High");
+  await change.release();
+  await expect(page.getByText("Status: In progress → On hold")).toBeVisible();
+  await expect(page.getByLabel("Priority")).toHaveValue("high");
+  expect(mock.ticket(57).priority).toBe("medium");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Priority: Medium → High")).toBeVisible();
 });
 
 test("the system closes a ticket while a person writes", async ({
@@ -301,6 +346,25 @@ test("an admin changes the limits of a room", async ({ page, openAs, mock }) => 
   await expect(page.locator(".log li").first()).toContainText("Too humid above: 65% → 70.5%");
 });
 
+test("a slow answer does not bring back the old limits", async ({ page, openAs }) => {
+  await page.clock.install();
+  await openAs("admin", "/#/rooms/3");
+  await expect(page.getByText(/above 65% for 30 minutes/)).toBeVisible();
+  const refresh = await holdAnswer(page, "**/api/rooms");
+  await page.clock.runFor(31_000);
+  await refresh.arrived;
+  await page.getByRole("button", { name: "Change limits" }).click();
+  const open = page.getByLabel("Open a ticket above (%)");
+  await open.fill("70");
+  await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText(/above 70% for 30 minutes/)).toBeVisible();
+  await refresh.release();
+  await page.clock.runFor(100);
+  await expect(page.getByText(/above 70% for 30 minutes/)).toBeVisible();
+  await page.getByRole("button", { name: "Change limits" }).click();
+  await expect(open).toHaveValue("70");
+});
+
 test("a resident reads the limits but cannot change them", async ({ page, openAs }) => {
   await openAs("resident", "/#/rooms/3");
   await expect(page.getByText(/above 65% for 30 minutes/)).toBeVisible();
@@ -314,6 +378,21 @@ test("the log names the ticket", async ({ page, openAs }) => {
   await expect(entry).toContainText(
     "Room: Bathroom, Status: New → In progress, Assignee: Nobody → Sam",
   );
+});
+
+test("the log tells people with the same name apart", async ({ page, openAs }) => {
+  await page.route("**/api/users", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.items.push({ ...body.items[1], id: 9, username: "sam.two" });
+    await route.fulfill({ response, json: body });
+  });
+  await openAs("admin", "/#/audit");
+  const entry = page.locator(".log li").filter({ hasText: "changed a ticket" }).first();
+  await expect(entry).toContainText("Sam (sam) changed a ticket: INC-000057");
+  await expect(entry).toContainText("Assignee: Nobody → Sam (sam)");
+  await expect(page.getByText("assignee_id")).toHaveCount(0);
+  await expect(page.getByText("Alex (alex)")).toHaveCount(0);
 });
 
 test("tickets speak German", async ({ page, openAs }) => {
