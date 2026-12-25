@@ -48,9 +48,10 @@ incidents. Step 4 must not start earlier.
 
 ### Repeated readings
 
-Linux passes on all data of a Bluetooth device together. If a sensor stops sending readings
-but still sends other data, its last reading looks new and there is no silence warning. The
+If Linux passes on an old reading together with other new manufacturer data of the same
+sensor, the reading looks new and could hide a silent sensor. According to its source code,
+BlueZ 5.82 clears the old data first with our settings, so this should not happen. The
 Product Owner accepted this limit for step 1.
 
-Goal: check again whether this happens with the real sensors, and whether humidity
-incidents need protection against it.
+Goal: check with the real sensors and the BlueZ version on the Pi whether this happens, and
+whether humidity incidents need protection against it.

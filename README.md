@@ -68,9 +68,11 @@ stopped.
 
 - In the first 60 seconds after the start, the first signal of each sensor is skipped. It
   could be a leftover from before the start.
-- Linux passes on all data of a Bluetooth device together. If a sensor stops sending
-  readings but still sends other data, its last reading is repeated as if it were new, and
-  there is no silence warning. A sensor without power sends nothing, so it is noticed.
+- If Linux passes on an old reading together with other new manufacturer data of the same
+  sensor, the reading counts as new. This could hide that a sensor stopped sending
+  readings. It should not happen with BlueZ 5.82: according to its source code, it clears
+  the old data first with our settings. This is not confirmed with real sensors yet. A
+  sensor without power sends nothing, so it is noticed.
 - Bluetooth names are no proof of identity. Someone nearby could imitate a sensor.
 - The collector may not recover if the Bluetooth service restarts. Restart it in this case.
 
