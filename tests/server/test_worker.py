@@ -2,6 +2,7 @@ import contextlib
 import json
 import logging
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 import psycopg
@@ -10,7 +11,7 @@ from support.fake_broker import wait_until
 
 from home_control_room.mqtt import SettingsError
 from home_control_room.server import worker as worker_module
-from home_control_room.server.worker import Worker, load_retention
+from home_control_room.server.worker import ClockWatch, Worker, load_retention
 
 NOW = datetime(2030, 1, 1, 12, tzinfo=UTC)
 
@@ -112,8 +113,17 @@ def start(broker, store, healthy_file, monkeypatch, caplog):
         assert not thread.is_alive()
 
 
+def subscribe_once(start, broker):
+    """Let a worker run for a moment. From now on the broker keeps messages for it."""
+    worker, thread, _ = start()
+    wait_until(lambda: broker.subscribed)
+    worker.stop()
+    thread.join(timeout=5)
+
+
 def test_readings_are_stored_and_then_confirmed(start, broker, store):
     start()
+    wait_until(lambda: broker.subscribed)
     payloads = [message(second) for second in range(250)]
     broker.deliver(*payloads)
     wait_until(lambda: len(broker.confirmed) == 250)
@@ -123,6 +133,7 @@ def test_readings_are_stored_and_then_confirmed(start, broker, store):
 
 
 def test_waiting_messages_are_stored_in_batches(start, broker, store):
+    subscribe_once(start, broker)
     broker.deliver(*[message(second) for second in range(250)])
     start()
     wait_until(lambda: len(broker.confirmed) == 250)
@@ -131,6 +142,7 @@ def test_waiting_messages_are_stored_in_batches(start, broker, store):
 
 def test_nothing_is_confirmed_while_the_database_is_down(start, broker, store, caplog):
     start()
+    wait_until(lambda: broker.subscribed)
     broker.deliver(message(1))
     wait_until(lambda: len(broker.confirmed) == 1)
     store.available = False
@@ -148,34 +160,53 @@ def test_nothing_is_confirmed_while_the_database_is_down(start, broker, store, c
     ]
 
 
-def test_missing_database_at_the_start(start, broker, store):
+def test_nothing_is_lost_if_the_database_is_missing_at_the_very_first_start(start, broker, store):
     store.available = False
-    broker.deliver(message(1))
     start()
+    wait_until(lambda: broker.subscribed)
+    broker.deliver(message(1))
     wait_until(lambda: store.opened > 3)
-    assert broker.logins == 0  # messages stay in the broker until they can be stored
+    assert broker.confirmed == []
     store.available = True
     wait_until(lambda: len(broker.confirmed) == 1)
+    assert len(store.saved) == 1
+
+
+def test_broker_that_does_not_answer_the_subscription(start, broker, store, caplog, monkeypatch):
+    monkeypatch.setattr(worker_module, "SUBSCRIBE_TIMEOUT", 0.05)
+    monkeypatch.setattr(broker, "_subscribe", lambda connection, body: None)
+    start()
+    wait_until(lambda: broker.logins > 2)
+    assert caplog.messages == [
+        "no connection to the MQTT broker, trying again: no answer to the subscription"
+    ]
+    assert store.opened == 0
 
 
 def test_missing_broker_at_the_start_and_later(start, broker, store, caplog):
+    def outages():
+        return sum("no connection to the MQTT broker" in text for text in caplog.messages)
+
     broker.stop()
     start()
-    wait_until(lambda: store.opened > 3)
-    broker.deliver(message(1))
+    wait_until(lambda: outages() == 1)
+    time.sleep(0.05)  # more attempts
     broker.start()
+    wait_until(lambda: broker.subscribed)
+    broker.deliver(message(1))
     wait_until(lambda: len(broker.confirmed) == 1)
     broker.stop()
-    wait_until(lambda: store.opened > 8)
+    wait_until(lambda: outages() == 2)
     broker.deliver(message(2))
     broker.start()
     wait_until(lambda: len(broker.confirmed) == 2)
     assert len(store.saved) == 2
-    assert sum("no connection to the MQTT broker" in text for text in caplog.messages) == 2
+    assert outages() == 2
 
 
 def test_invalid_messages_are_skipped_and_do_not_come_back(start, broker, store, caplog):
     start()
+    wait_until(lambda: broker.subscribed)
     broker.deliver(b"private text", message(1), b'{"room": "private"}', message(2))
     wait_until(lambda: len(broker.confirmed) == 4)
     assert len(store.saved) == 2
@@ -184,6 +215,7 @@ def test_invalid_messages_are_skipped_and_do_not_come_back(start, broker, store,
 
 
 def test_message_that_the_database_refuses_does_not_block_the_others(start, broker, store, caplog):
+    subscribe_once(start, broker)
     store.refused_room = "refused"
     broker.deliver(message(1), message(2, room="refused"), message(3))
     start()
@@ -194,6 +226,7 @@ def test_message_that_the_database_refuses_does_not_block_the_others(start, brok
 
 
 def test_other_database_errors_end_the_worker_without_losing_messages(start, broker, store):
+    subscribe_once(start, broker)
     store.error = psycopg.errors.InsufficientPrivilege("not allowed")
     broker.deliver(message(1))
     _, thread, errors = start()
@@ -236,19 +269,78 @@ def test_health_file_shows_whether_both_connections_work(
     assert not healthy_file.exists()
 
 
-def test_old_readings_are_deleted_completely_and_then_once_a_day(start, broker, store, monkeypatch):
-    store.old = 25
-    start()
-    wait_until(lambda: len(store.limits) == 4)  # 10, 10, 5 and nothing left
-    broker.deliver(message(1))
-    wait_until(lambda: len(broker.confirmed) == 1)
-    assert store.limits == [NOW - timedelta(days=31)] * 4
+class Clocks:
+    """Both clocks of a computer. The test decides how fast the time passes."""
 
-    monkeypatch.setattr(worker_module, "CLEANUP_INTERVAL", 0.0)
+    def __init__(self):
+        self.utc = NOW
+        self.seconds = 1000.0
+
+    def pass_time(self, seconds):
+        self.seconds += seconds
+        self.utc += timedelta(seconds=seconds)
+
+    def options(self):
+        return {"utc_now": lambda: self.utc, "monotonic": lambda: self.seconds}
+
+
+def after_some_messages(broker):
+    """Wait until the worker has surely looked at the clocks again."""
+    for _ in range(3):
+        count = len(broker.confirmed)
+        broker.deliver(message(count))
+        wait_until(lambda count=count: len(broker.confirmed) > count)
+
+
+def test_old_readings_are_deleted_completely_and_then_once_a_day(start, broker, store):
+    clocks = Clocks()
+    store.old = 25
+    start(**clocks.options())
+    wait_until(lambda: broker.subscribed)
+    after_some_messages(broker)
+    clocks.pass_time(3590)
+    after_some_messages(broker)
+    assert store.limits == []  # the clock must be right for an hour first
+    clocks.pass_time(20)
+    wait_until(lambda: len(store.limits) == 4)  # 10, 10, 5 and nothing left
+    assert store.limits == [clocks.utc - timedelta(days=31)] * 4
+
     broker.drop_connections()  # does not start an extra cleanup
-    broker.deliver(message(2))
-    wait_until(lambda: len(broker.confirmed) == 2)
+    clocks.pass_time(23 * 3600)
+    after_some_messages(broker)
     assert len(store.limits) == 4
+    clocks.pass_time(3600)
+    wait_until(lambda: len(store.limits) == 5)
+
+
+def test_nothing_is_deleted_after_the_clock_was_set(start, broker, store, caplog):
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: broker.subscribed)
+    after_some_messages(broker)
+    # The daily cleanup is due in the same moment in which the clock is wrong.
+    clocks.seconds += 4000
+    clocks.utc += timedelta(days=400)
+    after_some_messages(broker)
+    clocks.pass_time(3000)
+    after_some_messages(broker)
+    clocks.utc -= timedelta(days=400)  # right again
+    after_some_messages(broker)
+    clocks.pass_time(3000)
+    after_some_messages(broker)
+    assert store.limits == []
+    assert sum("the clock was set" in text for text in caplog.messages) == 2
+    clocks.pass_time(700)
+    wait_until(lambda: len(store.limits) == 1)
+    assert store.limits == [clocks.utc - timedelta(days=31)]
+
+
+def test_small_corrections_of_the_clock_are_normal():
+    clock = ClockWatch()
+    assert not clock.is_steady(NOW, 0)
+    assert clock.is_steady(NOW + timedelta(seconds=3600 + 50), 3600)
+    assert clock.is_steady(NOW + timedelta(seconds=7200 - 50), 7200)
+    assert not clock.is_steady(NOW + timedelta(seconds=7300 - 70), 7300)
 
 
 def test_retention_setting():

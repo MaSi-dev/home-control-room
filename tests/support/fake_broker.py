@@ -26,6 +26,7 @@ class FakeBroker:
         self.confirming = True  # confirm published messages
         self.refused_topics = set()
         self.refuse_subscription = False
+        self.subscribed = False  # there is a lasting subscription. Without it, nothing waits
         self.waiting = {}  # message ID: payload, for a subscriber
         self.confirmed = []  # payloads that the subscriber confirmed
         self._deliveries = 0
@@ -33,6 +34,7 @@ class FakeBroker:
         self._listener = None
         self._connections = []
         self._subscriber = None
+        self._clean = False  # the subscriber wants no lasting subscription
 
     def start(self):
         self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -62,8 +64,13 @@ class FakeBroker:
         shutil.rmtree(self._folder)
 
     def deliver(self, *payloads):
-        """Send these messages to the subscriber, now or as soon as there is one."""
+        """Send these messages to the subscriber, now or as soon as it is back.
+
+        Like a real broker, this forgets them if nobody has subscribed yet.
+        """
         with self._lock:
+            if not self.subscribed:
+                return
             for payload in payloads:
                 self._deliveries += 1
                 self.waiting[self._deliveries] = payload
@@ -110,12 +117,14 @@ class FakeBroker:
             with self._lock:
                 if self._subscriber is connection:
                     self._subscriber = None
+                    if self._clean:
+                        self._forget_subscription()
 
     def _log_in(self, connection, body):
         self.logins += 1
         body.text()  # the name of the protocol
         version = body.byte()
-        body.byte()  # flags
+        clean = bool(body.byte() & 2)
         body.number()  # keepalive
         if version == 5:
             body.skip_properties()
@@ -123,6 +132,10 @@ class FakeBroker:
         correct = (body.text(), body.text()) == (self.settings.username, "right password")
         refusal = 0x87 if version == 5 else 5
         answer = bytes([0, 0 if correct else refusal]) + (b"\x00" if version == 5 else b"")
+        if correct:
+            self._clean = clean
+            if clean:
+                self._forget_subscription()
         connection.sendall(bytes([0x20, len(answer)]) + answer)
         return version if correct else None
 
@@ -143,8 +156,13 @@ class FakeBroker:
         connection.sendall(b"\x90\x03" + body.number().to_bytes(2, "big") + bytes([code]))
         if not self.refuse_subscription:
             self._subscriber = connection
+            self.subscribed = True
             for message_id, payload in self.waiting.items():
                 self._send_message(message_id, payload)
+
+    def _forget_subscription(self):
+        self.subscribed = False
+        self.waiting.clear()
 
     def _send_message(self, message_id, payload):
         topic = b"hcr/readings/test"

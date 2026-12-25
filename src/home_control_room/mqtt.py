@@ -65,9 +65,11 @@ def read_secret(environment: Mapping[str, str], variable: str) -> str:
     return secret
 
 
-def create_client(settings: BrokerSettings, **options: object) -> Client:
+def create_client(
+    settings: BrokerSettings, kind: type[Client] = Client, **options: object
+) -> Client:
     """Return a client that connects with its method `reconnect`."""
-    client = Client(
+    client = kind(
         CallbackAPIVersion.VERSION2,
         # The broker replaces this with the user name, so that no user can take over the
         # session of another one.

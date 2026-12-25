@@ -115,7 +115,7 @@ def test_password_of_the_app_role_is_changed_and_never_sent_as_text(connection, 
 
 
 def test_command_migrates_with_the_settings_of_the_container(
-    database_url, monkeypatch, tmp_path, caplog, capsys
+    database_url, monkeypatch, tmp_path, caplog
 ):
     info = psycopg.conninfo.conninfo_to_dict(database_url)
     for variable, name in {
@@ -131,11 +131,9 @@ def test_command_migrates_with_the_settings_of_the_container(
     (tmp_path / "app").write_text("app password", encoding="utf-8")
     monkeypatch.setenv("HCR_DB_PASSWORD_FILE", str(tmp_path / "owner"))
     monkeypatch.setenv("HCR_DB_APP_PASSWORD_FILE", str(tmp_path / "app"))
-    assert migrate_module.main([]) == 0
+    assert migrate_module.main() == 0
     with psycopg.connect(database_url) as connection:
         assert tables(connection) >= {"rooms", "readings"}
     (tmp_path / "app").unlink()
-    assert migrate_module.main([]) == 1
+    assert migrate_module.main() == 1
     assert "HCR_DB_APP_PASSWORD_FILE" in caplog.text
-    assert migrate_module.main(["--print-version"]) == 0
-    assert capsys.readouterr().out == f"{len(load_migrations())}\n"

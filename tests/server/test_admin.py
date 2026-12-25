@@ -1,6 +1,7 @@
 import os
 import pty
 import select
+import signal
 import subprocess
 import sys
 
@@ -34,8 +35,14 @@ def run(owner, database_url, tmp_path):
             )
             return done.returncode, done.stdout + done.stderr
         ours, theirs = pty.openpty()
+
+        def use_terminal():
+            os.login_tty(theirs)
+            # Ctrl+C is ignored if the tests themselves run in the background of a shell.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+
         process = subprocess.Popen(  # noqa: S603
-            command, env=environment, preexec_fn=lambda: os.login_tty(theirs)
+            command, env=environment, preexec_fn=use_terminal
         )  # fmt: skip
         os.close(theirs)
         shown = b""

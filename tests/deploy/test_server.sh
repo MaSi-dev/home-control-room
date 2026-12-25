@@ -166,6 +166,21 @@ test_topics() { # test_topics COLLECTOR_PASSWORD WORKER_PASSWORD
 # 135 is the answer "not authorized" of MQTT 5.
 refused_by_broker() { grep -q "RC:135" <(as_user "$@" -d 2>&1); }
 
+# Whether a restore left one of its databases behind.
+leftovers() { [[ $(query "SELECT count(*) FROM pg_database WHERE datname LIKE 'hcr\_%'") != 0 ]]; }
+
+# keep_busy STATEMENTS   an open connection to the database that holds back other commands
+keep_busy() {
+    in_docker exec --detach "$(container db)" \
+        psql --username=hcr_owner --dbname=hcr --command="$1 SELECT pg_sleep(60)"
+    wait_for 10 busy
+}
+busy() { [[ $(query "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'") == 1 ]]; }
+stop_busy() {
+    query "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE wait_event = 'PgSleep'" \
+        >/dev/null
+}
+
 healthy_file() { in_docker exec "$(container worker)" test -e /tmp/healthy; }
 
 # --- 2. The collector service ---
@@ -232,6 +247,11 @@ import socket; socket.socket(socket.AF_UNIX).connect('$SOCKET')"
     refuse "programs cannot change the tables" quietly as_app "$(secret db_app_password)" \
         "ALTER TABLE hcr.readings ADD COLUMN x integer"
     expect "PostgreSQL says why" grep -q "must be owner of table readings" "$(output)"
+    refuse "the database checks names" quietly as_app "$(secret db_app_password)" \
+        "INSERT INTO hcr.rooms (name) VALUES (repeat('private', 20))"
+    in_docker logs "$(container db)" >"$(output)" 2>&1
+    expect "its log contains the error" grep -q "violates check constraint" "$(output)"
+    refuse "its log contains no data" grep -q "private" "$(output)"
 }
 
 test_messages() {
@@ -261,12 +281,23 @@ test_retention() {
         INSERT INTO readings SELECT id, now() - days * interval '1 day', 20, 50, 90, -60
         FROM rooms, generate_series(350, 379) AS days WHERE name = 'test_old'"
     in_docker restart "$(container worker)" >/dev/null
-    expect "readings older than 365 days are deleted" wait_for 20 stored test_old 15
+    expect "the worker runs again" wait_for 20 healthy worker
+    # The unit tests cover when the worker deletes something. This is about its rights.
+    expect "nothing is deleted before the clock was right for an hour" stored test_old 30
+    quietly in_docker exec "$(container worker)" python -c '
+import os
+from datetime import UTC, datetime, timedelta
+import psycopg
+from home_control_room.server.database import connection_options
+from home_control_room.server.store import ReadingStore
+with psycopg.connect(**connection_options(os.environ)) as connection:
+    ReadingStore(connection).delete_older_than(datetime.now(UTC) - timedelta(days=365))'
+    expect "readings older than 365 days are deleted" stored test_old 15
 }
 
 test_backup() {
     echo "== Backup and restore"
-    local file=$CHECKOUT/data/backups/test.dump before version
+    local file=$CHECKOUT/data/backups/test.dump before
     before=$(test_data)
     quietly script backup
     quietly script backup "$file"
@@ -280,19 +311,8 @@ test_backup() {
     refuse "another file is refused" quietly script restore "$CHECKOUT/README.md" --yes
     refuse "a restore needs a confirmation" quietly script restore "$file" </dev/null
 
-    # A backup whose restore fails at the very end, after all data was replaced.
-    version=$(query "SELECT max(version) FROM schema_migrations")
-    query "INSERT INTO schema_migrations VALUES (99, 'newer', '')"
-    quietly script backup "$WORK/newer.dump"
-    query "DELETE FROM schema_migrations WHERE version = 99"
-    reading test_later 2 | publish
-    expect "another one arrives" wait_for 10 stored test_later 2
-    refuse "a backup of a newer version is refused" quietly script restore "$WORK/newer.dump" --yes
-    expect "it says why" grep -q "newer version of the server" "$(output)"
-    expect "a failed restore changes nothing" stored test_later 2
-    expect "the tables still have version $version" \
-        test "$(query "SELECT max(version) FROM schema_migrations")" = "$version"
-    expect "the worker runs again" wait_for 20 healthy worker
+    test_backup_files
+    test_bad_backups "$file"
 
     in_docker rm --force "$(container worker)" "$(container db)" >/dev/null
     in_docker volume rm "${PROJECT}_db-data" >/dev/null
@@ -301,10 +321,82 @@ test_backup() {
     in_docker stop "$(container worker)" >/dev/null
     reading test_meanwhile 1 | publish
     quietly script restore "$file" --yes
+    refuse "only one database is left" leftovers
     expect "a reading that arrived meanwhile is stored" wait_for 20 stored test_meanwhile 1
     query "DELETE FROM readings USING rooms WHERE rooms.id = room_id AND name = 'test_meanwhile'"
     expect "the restored data is the same" test "$(test_data)" = "$before"
     expect "the data was not empty" test "$(wc -l <<<"$before")" -ge 19
+}
+
+test_backup_files() {
+    local file=$CHECKOUT/data/backups/other.dump job
+    echo "do not touch" >"$WORK/victim"
+    # Names that an older version of the script used, and that others could prepare.
+    ln -s "$WORK/victim" "$file.unfinished"
+    quietly script backup "$file"
+    expect "a prepared link is not used" grep -q "do not touch" "$WORK/victim"
+    expect "only the user can read this backup" test "$(stat -c %a "$file")" = 600
+    rm "$file" "$file.unfinished"
+
+    ln -s "$WORK/missing" "$file"
+    refuse "a broken link is not followed" quietly script backup "$file"
+    rm "$file"
+    keep_busy "BEGIN; LOCK TABLE hcr.rooms;"
+    script backup "$file" >/dev/null 2>&1 &
+    job=$!
+    unfinished() { compgen -G "$file.unfinished.*" >/dev/null; }
+    expect "the backup has begun" wait_for 20 unfinished
+    expect "only the user can read it from the start" \
+        test "$(stat -c %a "$file".unfinished.*)" = 600
+    refuse "only one command runs at a time" quietly script backup
+    echo "do not touch" >"$file"
+    stop_busy
+    refuse "a file that appears meanwhile is not replaced" wait "$job"
+    expect "it is unchanged" grep -q "do not touch" "$file"
+    refuse "nothing unfinished is left" unfinished
+    rm "$file"
+}
+
+# Backups that are complete, but do not fit this version. The old data must survive each of them.
+test_bad_backups() {
+    local good=$1 undo
+    undo=$(query "SELECT format('DELETE FROM schema_migrations;
+        INSERT INTO schema_migrations VALUES (%L, %L, %L, %L)', version, name, checksum, applied_at)
+        FROM schema_migrations")
+    query "INSERT INTO schema_migrations VALUES (2, 'newer', '')"
+    quietly script backup "$WORK/newer.dump"
+    query "$undo; UPDATE schema_migrations SET checksum = 'other'"
+    quietly script backup "$WORK/changed.dump"
+    query "DELETE FROM schema_migrations"
+    quietly script backup "$WORK/failing.dump"
+    query "$undo"
+    reading test_later 2 | publish
+    expect "another reading arrives" wait_for 10 stored test_later 2
+
+    local problem name text
+    for problem in "newer:Install a newer version of the program" \
+        "changed:0001_readings.sql was changed" 'failing:relation "rooms" already exists'; do
+        name=${problem%%:*} text=${problem#*:}
+        refuse "a $name backup is refused" quietly script restore "$WORK/$name.dump" --yes
+        expect "it says why" grep -q "$text" "$(output)"
+        expect "the old data is still there" stored test_later 2
+        refuse "nothing is left behind" leftovers
+    done
+    expect "the worker runs again" wait_for 20 healthy worker
+
+    # Killed in the middle. The open connection makes sure that it cannot finish before.
+    keep_busy ""
+    script restore "$good" --yes >"$(output)" 2>&1 &
+    expect "the restore has begun" wait_for 20 leftovers
+    pkill -KILL -f "$CHECKOUT/deploy/server.sh restore"
+    wait "$!" 2>/dev/null || true
+    expect "the old data survives an interruption" stored test_later 2
+    stop_busy
+    wait_for 20 flock --nonblock /etc true
+    quietly script install
+    refuse "install cleans up" leftovers
+    expect "the data is still there" stored test_later 2
+    expect "the worker runs again after it" wait_for 20 healthy worker
 }
 
 test_uninstall() {
@@ -325,6 +417,33 @@ test_uninstall() {
     expect "backups are still there" test -e "$CHECKOUT/data/backups/test.dump"
 }
 
+# A new broker keeps messages only after the worker has subscribed.
+test_first_start_without_database() {
+    echo "== First start without a database"
+    in_docker stop "$(container worker)" "$(container mqtt)" "$(container db)" >/dev/null
+    in_docker run --rm --volume "${PROJECT}_mqtt-data:/data" --user 1883 --entrypoint sh \
+        "$(in_docker inspect -f '{{.Image}}' "$(container mqtt)")" -c 'rm -f /data/*'
+    in_docker start "$(container mqtt)" >/dev/null
+    expect "the broker is new" wait_for 20 healthy mqtt
+    local since
+    since=$(date +%s)
+    in_docker start "$(container worker)" >/dev/null
+    without_database() {
+        in_docker logs --since "$since" "$(container worker)" 2>&1 | grep -q "no connection to the database"
+    }
+    expect "the worker has no database" wait_for 20 without_database
+    reading test_first_start 1 | publish
+    refuse "a database that does not answer is not a reading" from_collector 0
+    in_docker start "$(container db)" >/dev/null
+    expect "the reading is not lost" wait_for 40 stored test_first_start 1
+}
+
+# from_collector SINCE   whether the real service stored a reading that is not older
+from_collector() {
+    [[ $(query "SELECT count(*) FROM readings JOIN rooms ON rooms.id = room_id
+        WHERE name = 'bedroom' AND measured_at >= to_timestamp($1)") -gt 0 ]]
+}
+
 echo "== Install"
 git clone --quiet "$REPO" "$CHECKOUT"
 install_collector >"$WORK/collector" 2>&1 &
@@ -334,10 +453,15 @@ expect "install the server" quietly script install
 wait "$collector_job" || { cat "$WORK/collector" >&2 && failed "install the collector"; }
 secrets_before=$(cat "$CHECKOUT"/secrets/*)
 pid=$(collector_property MainPID)
+unit=/etc/systemd/system/$COLLECTOR.service
+sudo sed -i.original '/^EnvironmentFile=/d' "$unit" # as in versions before the server
+refuse "a collector that is too old for the server is noticed" quietly script install
+expect "it says what to do" grep -q "deploy/govee-service.sh install" "$(output)"
+expect "nothing was changed" test "$(collector_property MainPID)" = "$pid"
+sudo mv "$unit.original" "$unit"
 expect "install again" quietly script install
 expect "the passwords are the same" test "$(cat "$CHECKOUT"/secrets/*)" = "$secrets_before"
 expect "the collector was restarted" test "$(collector_property MainPID)" != "$pid"
-collector_start=$SECONDS
 
 test_demo >"$WORK/demo" 2>&1 &
 demo_job=$!
@@ -346,6 +470,7 @@ test_access
 test_messages
 test_retention
 test_backup
+test_first_start_without_database
 
 echo "== Demo with failures"
 demo_result=0
@@ -357,9 +482,10 @@ echo "== Collector service"
 expect "its sandbox is unchanged" \
     test "$(collector_property PrivateNetwork) $(collector_property RestrictAddressFamilies)" = \
     "yes AF_UNIX"
-from_collector() { ! stored bedroom 0; }
+# Each installation of the server restarts it. The first reading comes 60 seconds later.
+collector_start=$(date -d "$(collector_property ActiveEnterTimestamp)" +%s)
 expect "its readings arrive in the database" \
-    wait_for "$((collector_start + 90 - SECONDS))" from_collector
+    wait_for "$((collector_start + 90 - $(date +%s)))" from_collector "$collector_start"
 expect "it was not restarted by an error" test "$(collector_property NRestarts)" = 0
 
 test_uninstall
