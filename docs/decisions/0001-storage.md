@@ -20,7 +20,11 @@ Details that are easy to break:
   forbids. So asyncio watches the connection in `collectors/publisher.py`.
 - The broker uses the user name as client ID. Otherwise the collector could take over the
   waiting messages of the worker.
-- A restore is one transaction whose last line comes only if everything before it worked.
+- The worker subscribes before it opens the database. A new broker drops messages until then.
+- A restore fills and migrates a second database. Two renames in one transaction replace the
+  real one at the end.
+- Old readings are deleted only after the clock was not set for an hour. A clock that is already
+  wrong when the worker starts, and stays wrong for an hour, is not noticed.
 
 ## Known limits
 

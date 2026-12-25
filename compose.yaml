@@ -71,6 +71,9 @@ services:
       - -ccheckpoint_timeout=15min
       - -crandom_page_cost=1.1
       - -cidle_in_transaction_session_timeout=5min
+      # The log must not contain readings, which a failing statement and its details would.
+      - -clog_error_verbosity=terse
+      - -clog_min_error_statement=panic
     environment:
       # This role owns the tables. Only the migrations, backup and restore use it.
       POSTGRES_USER: hcr_owner

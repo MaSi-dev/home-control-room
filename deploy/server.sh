@@ -48,6 +48,13 @@ fail() {
     exit 1
 }
 
+# Only one at a time, or two of them could swap and remove each other's databases. The lock ends
+# with the script and creates no file. The demo has its own database and works without it.
+only_one_at_a_time() {
+    exec 9</etc
+    flock --nonblock 9 || fail "this script is already running."
+}
+
 # --- Docker ---
 
 find_docker() {
@@ -83,10 +90,24 @@ query() {
     compose exec -T db psql --username=hcr_owner --dbname=hcr --no-psqlrc "$@"
 }
 
+# For the databases themselves, so it must not be connected to ours.
+admin_query() {
+    compose exec -T db psql --username=hcr_owner --dbname=postgres --no-psqlrc --quiet \
+        --set=ON_ERROR_STOP=1 "$@"
+}
+
+# What a restore leaves behind if it is interrupted. Neither of them is ever the real one.
+remove_leftovers() {
+    admin_query --command="SET client_min_messages = warning" \
+        --command="DROP DATABASE IF EXISTS hcr_restore WITH (FORCE)" \
+        --command="DROP DATABASE IF EXISTS hcr_replaced WITH (FORCE)"
+}
+
 start_everything() {
     echo "Building"
     compose build --quiet
     start_services db
+    remove_leftovers
     # Always new, because Docker does not notice changes in deploy/mosquitto.
     start_services --force-recreate mqtt
     migrate
@@ -125,7 +146,15 @@ require_installation() {
 
 # --- Connection to the collector, which runs outside of the containers ---
 
-collector_installed() { [[ -e /etc/systemd/system/$COLLECTOR.service ]]; }
+COLLECTOR_UNIT=/etc/systemd/system/$COLLECTOR.service
+collector_installed() { [[ -e $COLLECTOR_UNIT ]]; }
+
+check_collector() {
+    if collector_installed && ! grep -q "^EnvironmentFile=.*$SERVER_SETTINGS" "$COLLECTOR_UNIT"; then
+        fail "the installed collector is too old to send readings to the server." \
+            "Update it first: deploy/govee-service.sh install"
+    fi
+}
 
 restart_collector() {
     # A collector that was stopped on purpose stays stopped.
@@ -162,7 +191,9 @@ TEXT
 install_server() {
     local folder
     [[ $(uname) == Linux ]] || fail "this works only on Linux. Try: deploy/server.sh demo"
+    only_one_at_a_time
     check_account
+    check_collector
     find_docker
     if [[ ! -e $ROOT/.env ]]; then
         cp "$ROOT/.env.example" "$ROOT/.env"
@@ -189,9 +220,11 @@ status() {
 
 # Whatever happens during a backup or restore, clean up and start the programs again.
 UNFINISHED_BACKUP=
+UNFINISHED_RESTORE=
 PROGRAMS_STOPPED=
 clean_up() {
     if [[ -n $UNFINISHED_BACKUP ]]; then rm -f "${UNFINISHED_BACKUP:?}"; fi
+    if [[ -n $UNFINISHED_RESTORE ]]; then remove_leftovers || true; fi
     if [[ -n $PROGRAMS_STOPPED ]]; then
         compose up --detach --no-deps "${PROGRAMS[@]}" || true
     fi
@@ -209,50 +242,31 @@ is_backup() {
 backup() {
     local file=${1:-}
     require_installation
+    only_one_at_a_time
     find_docker
     if [[ -z $file ]]; then
         install -d -m 0700 "$ROOT/data" "$ROOT/data/backups"
         file=$ROOT/data/backups/$(date +%Y%m%d-%H%M%S).dump
     fi
-    [[ ! -e $file ]] || fail "$file already exists."
+    [[ ! -e $file && ! -L $file ]] || fail "$file already exists."
     start_services db
-    UNFINISHED_BACKUP=$file.unfinished
-    # Only the user may read it.
-    (umask 077 && compose exec -T db \
+    # A new file that only the user may read. Nobody can prepare its random name.
+    UNFINISHED_BACKUP=$(mktemp "$file.unfinished.XXXXXX") || fail "cannot create $file."
+    compose exec -T db \
         pg_dump --username=hcr_owner --dbname=hcr --schema=hcr --format=custom \
-        >"$UNFINISHED_BACKUP") || fail "the backup failed."
-    chmod 0600 "$UNFINISHED_BACKUP"
+        >"$UNFINISHED_BACKUP" || fail "the backup failed."
     is_backup "$UNFINISHED_BACKUP" || fail "the new backup cannot be read."
     sync # before the rename, so that a power failure leaves no incomplete backup
-    mv "$UNFINISHED_BACKUP" "$file"
+    mv --no-target-directory --update=none-fail "$UNFINISHED_BACKUP" "$file" ||
+        fail "$file already exists."
     UNFINISHED_BACKUP=
     echo "Saved $file"
 }
 
-# Print one transaction that replaces all our data. Without the last line, nothing changes, so
-# that line must come only if everything before it worked.
-restore_script() {
-    local file=$1 version=$2
-    cat <<TEXT
-\set ON_ERROR_STOP on
-SET client_min_messages = warning;
-SET lock_timeout = '30s';
-BEGIN;
-DROP SCHEMA IF EXISTS hcr CASCADE;
-TEXT
-    compose exec -T db pg_restore --file=- <"$file" || return 1
-    cat <<TEXT
-DO \$\$ BEGIN
-    IF (SELECT max(version) FROM hcr.schema_migrations) > $version THEN
-        RAISE EXCEPTION 'the backup is from a newer version of the server. Update it first.';
-    END IF;
-END \$\$;
-COMMIT;
-TEXT
-}
-
+# The backup goes into a second database, which is checked and brought up to date there. The real
+# one is replaced only at the end, in one step. So the old data survives every error before.
 restore() {
-    local file='' confirmed='' argument answer version
+    local file='' confirmed='' argument answer
     for argument in "$@"; do
         case $argument in
         --yes) confirmed=yes ;;
@@ -262,6 +276,7 @@ restore() {
     [[ -n $file ]] || fail "which file? Example: deploy/server.sh restore data/backups/FILE"
     [[ -f $file ]] || fail "$file does not exist."
     require_installation
+    only_one_at_a_time
     find_docker
     start_services db
     is_backup "$file" || fail "$file is not a complete backup. Nothing was changed."
@@ -270,15 +285,23 @@ restore() {
         read -r -p "Type yes to continue: " answer <&3 || true
         [[ ${answer:-} == yes ]] || fail "stopped. Nothing was changed."
     fi
-    version=$(compose run --rm -T --no-deps migrate \
-        python -m home_control_room.server.migrate --print-version)
-
     # New readings wait in the MQTT broker.
     PROGRAMS_STOPPED=yes
     compose stop "${PROGRAMS[@]}"
-    restore_script "$file" "$version" | query --quiet --output=/dev/null ||
+    UNFINISHED_RESTORE=yes
+    remove_leftovers
+    admin_query --command="CREATE DATABASE hcr_restore"
+    compose exec -T db pg_restore --username=hcr_owner --dbname=hcr_restore \
+        --exit-on-error --single-transaction <"$file" ||
         fail "the restore failed. The old data is unchanged."
-    migrate
+    compose run --rm -T --no-deps --env PGDATABASE=hcr_restore migrate ||
+        fail "the backup does not fit this version of the server. The old data is unchanged."
+    admin_query --single-transaction \
+        --command="ALTER DATABASE hcr RENAME TO hcr_replaced" \
+        --command="ALTER DATABASE hcr_restore RENAME TO hcr" ||
+        fail "the restore failed, because the database is in use. The old data is unchanged."
+    remove_leftovers
+    UNFINISHED_RESTORE=
     start_services "${PROGRAMS[@]}"
     PROGRAMS_STOPPED=
     echo "Restored $file"
@@ -291,6 +314,7 @@ uninstall() {
     --delete-data) delete_data=yes ;;
     *) fail "unknown option $1" ;;
     esac
+    only_one_at_a_time
     find_docker
 
     if sudo test -e "$SERVER_SETTINGS"; then

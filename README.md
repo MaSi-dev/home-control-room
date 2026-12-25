@@ -242,6 +242,7 @@ deploy/server.sh install
 Run the script as your normal user, without `sudo`. It asks for your password if a step needs
 it. It creates random passwords in the folder `secrets/`, which Git ignores, starts everything
 and connects the [collector service](#run-as-a-service). You can install the two in any order.
+If your collector is from a version before the server, update it first.
 
 Each container has a memory limit. Raspberry Pi OS may ignore these limits. This shows
 `memory` if they work:
@@ -265,8 +266,10 @@ and restart the Pi. The server also runs without the limits.
 
 - A **backup** contains all readings and room names, so treat it as private. Copy it to another
   place, because the SD card can fail. Old backups are not deleted.
-- A **restore** replaces all readings. It checks the file first, and if something fails, the old
-  data stays. New readings wait and are stored afterwards. On a new Pi, run `install` first.
+- A **restore** replaces all readings. It fills a second database first and swaps them only if
+  everything worked, so for a moment it needs the space of the database twice. If something
+  fails, the old data stays. New readings wait and are stored afterwards. On a new Pi, run
+  `install` first. If the Pi loses power during a restore, run `install` to clean up.
 - To go back to an older version of the server, restore a backup from that time. A newer
   database does not work with an older version.
 
@@ -280,7 +283,9 @@ and restart the Pi. The server also runs without the limits.
 | Log of each container, without readings | the last 15 MB |
 | Backups | until you delete them |
 
-With 10 sensors, a year of readings needs about 500 MB.
+With 10 sensors, a year of readings needs about 500 MB. Old readings are deleted once a day, but
+only if the clock of the Pi was not set during the last hour. Otherwise a wrong clock could
+delete all of them.
 
 ### Uninstall
 
