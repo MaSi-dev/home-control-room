@@ -57,3 +57,15 @@ jobs:
           docker exec --user tester --workdir /home/tester/repo throwaway bash -c '
             uv sync --quiet --locked --python /usr/bin/python3.13 --no-python-downloads &&
             THROWAWAY_SYSTEM=yes tests/deploy/test_service.sh ${{ matrix.part }}'
+
+  privacy:
+    name: Search for private data
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the full history
+      - name: Search all versions of all files
+        run: python3 tests/privacy/scan.py
