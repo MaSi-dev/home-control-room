@@ -1,5 +1,4 @@
 import contextlib
-import itertools
 import json
 import logging
 import threading
@@ -401,15 +400,17 @@ def test_each_room_is_checked_once_a_minute(start, broker, store):
 
 def test_messages_come_between_two_rooms(start, broker, store):
     """So they never wait for more than one room."""
-    subscribe_once(start, broker)
-    store.steps.clear()
-    store.room_ids = list(range(1, 9))
-    broker.deliver(*[message(second) for second in range(1200)])  # more than a batch per room
+    store.room_ids = [1, 2, 3]
+    check = store.check_humidity
+
+    def check_humidity(room, **options):
+        broker.deliver(message(room))  # arrives while the room is being checked
+        return check(room, **options)
+
+    store.check_humidity = check_humidity
     start(monotonic=lambda: 5000.0)
-    wait_until(lambda: len(store.checks) >= 8 and len(broker.confirmed) == 1200)
-    rooms = [n for n, step in enumerate(store.steps) if step != "save"]
-    assert len(rooms) == 9
-    assert all(later - earlier > 1 for earlier, later in itertools.pairwise(rooms))
+    wait_until(lambda: len(broker.confirmed) == 3)
+    assert store.steps == ["rooms", 1, "save", 2, "save", 3, "save"]
 
 
 @pytest.mark.parametrize("error", [ValueError, psycopg.errors.LockNotAvailable])

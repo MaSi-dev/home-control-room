@@ -349,6 +349,8 @@ def test_a_wrong_time_does_not_stop_the_tickets_for_long(app, owner, now, add, s
     add((60, 0, 70))
     check_all(app)
     assert found(owner, now) == []  # it waits, because the clock can still be corrected
+    marked = owner.execute("SELECT count(*) FROM readings WHERE clock_was_wrong")
+    assert marked.fetchone() == (0,)
     check_steady(app, batch=2)  # marks the readings in small steps
     assert found(owner, now) == []  # none of these is new
     set_clock(1)
@@ -603,6 +605,8 @@ def test_the_check_never_waits_long(app, owner, now):
             with pytest.raises(psycopg.errors.LockNotAvailable):
                 step(app)
             assert time.monotonic() - start < 0.8
+    with humidity_check._short_transaction(app):
+        assert app.execute("SHOW statement_timeout").fetchone() == ("5s",)
 
 
 def test_the_check_reads_only_the_newest_readings(app, owner, now):

@@ -412,7 +412,7 @@ test_messages() {
         test "$(grep -c "skipping an invalid message" <(in_docker logs "$(container worker)" 2>&1))" -ge 5
     # Too humid for 30 minutes. test_backup needs the ticket. The worker checks once a minute.
     # Normally, readings from before the installation create no ticket, as in the other room.
-    query "INSERT INTO rooms (name, humidity_checked_until) VALUES ('test_humid', '2029-01-01')"
+    query "INSERT INTO rooms (name, humidity_checked_until) VALUES ('test_humid', '2000-01-01')"
     for minute in {131..91}; do reading test_humid_before "$minute" 20.5 71.5; done | publish
     for minute in {31..1}; do reading test_humid "$minute" 20.5 71.5; done | publish
 }
