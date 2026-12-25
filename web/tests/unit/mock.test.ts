@@ -1,0 +1,219 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { COOKIE, LOGINS, MockApi } from "../../mock/api.ts";
+import type { ErrorBody, History, RoomList, Session, UserList } from "../../src/api/types.ts";
+
+/** The browser tests trust the mock, so the mock itself must follow docs/api.md. */
+const ORIGIN = "http://localhost:1234";
+let api: MockApi;
+
+beforeEach(() => {
+  api = new MockApi();
+});
+
+interface Options {
+  cookie?: string;
+  token?: string;
+  origin?: string;
+}
+
+async function call(
+  method: string,
+  path: string,
+  body?: unknown,
+  { cookie, token, origin = ORIGIN }: Options = {},
+) {
+  const headers = new Headers({ Origin: origin });
+  if (cookie) headers.set("Cookie", `${COOKIE}=${cookie}`);
+  if (token) headers.set("X-CSRF-Token", token);
+  const response = await api.handle(
+    new Request(`${ORIGIN}/api${path}`, {
+      method,
+      headers,
+      body: body === undefined ? null : JSON.stringify(body),
+    }),
+  );
+  const text = await response.text();
+  return { status: response.status, headers: response.headers, body: text && JSON.parse(text) };
+}
+
+async function openAs(name: keyof typeof LOGINS): Promise<Required<Omit<Options, "origin">>> {
+  const cookie = api.openSession(name);
+  const { body } = await call("GET", "/session", undefined, { cookie });
+  return { cookie, token: (body as Session).csrf_token };
+}
+
+const refused = (status: number, code: string) => ({
+  status,
+  body: { error: expect.objectContaining({ code }) as ErrorBody["error"] },
+});
+
+describe("login", () => {
+  it("sets a safe cookie and never stores an answer", async () => {
+    const answer = await call("POST", "/session", LOGINS.admin);
+    expect(answer.status).toBe(200);
+    expect(answer.headers.get("Set-Cookie")).toMatch(
+      /^__Host-hcr_session=[\w-]+; Path=\/; Secure; HttpOnly; SameSite=Strict/,
+    );
+    expect(answer.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it("gives the same answer for unknown, wrong and inactive", async () => {
+    for (const login of [
+      { username: "nobody", password: "wrong" },
+      { username: "alex", password: "wrong" },
+      LOGINS.inactive,
+    ]) {
+      expect(await call("POST", "/session", login)).toMatchObject(refused(401, "wrong_login"));
+    }
+  });
+
+  it("is locked after 5 failures, for 15 minutes", async () => {
+    const wrong = { username: "alex", password: "wrong" };
+    for (let count = 0; count < 5; count++) await call("POST", "/session", wrong);
+    const locked = await call("POST", "/session", LOGINS.admin);
+    expect(locked).toMatchObject(refused(429, "too_many_attempts"));
+    expect(Number(locked.headers.get("Retry-After"))).toBeGreaterThan(800);
+    api.advance(15 * 60_000);
+    expect((await call("POST", "/session", LOGINS.admin)).status).toBe(200);
+  });
+
+  it("ends after 7 days without use", async () => {
+    const { cookie } = await openAs("admin");
+    api.advance(6 * 86_400_000);
+    expect((await call("GET", "/session", undefined, { cookie })).status).toBe(200);
+    api.advance(7 * 86_400_000);
+    expect(await call("GET", "/session", undefined, { cookie })).toMatchObject(
+      refused(401, "not_logged_in"),
+    );
+  });
+});
+
+describe("protection", () => {
+  it("checks the origin and the CSRF token", async () => {
+    const { cookie, token } = await openAs("admin");
+    const change = (options: Options) => call("PATCH", "/users/2", { active: true }, options);
+    expect(await change({ cookie })).toMatchObject(refused(403, "csrf"));
+    expect(await change({ cookie, token: "wrong" })).toMatchObject(refused(403, "csrf"));
+    expect(await change({ cookie, token, origin: "http://other.example" })).toMatchObject(
+      refused(403, "csrf"),
+    );
+    expect((await change({ cookie, token })).status).toBe(200);
+  });
+
+  it("keeps residents away from the pages of the admins", async () => {
+    const { cookie } = await openAs("resident");
+    for (const path of ["/users", "/audit-log"]) {
+      expect(await call("GET", path, undefined, { cookie })).toMatchObject(
+        refused(403, "forbidden"),
+      );
+    }
+  });
+
+  it("allows nothing else with a temporary password", async () => {
+    const access = await openAs("temporary");
+    expect(await call("GET", "/rooms", undefined, access)).toMatchObject(
+      refused(403, "password_change_required"),
+    );
+    const next = { current_password: LOGINS.temporary.password, new_password: "invented-new-word" };
+    expect((await call("PUT", "/me/password", next, access)).status).toBe(200);
+    expect((await call("GET", "/rooms", undefined, access)).status).toBe(200);
+  });
+});
+
+describe("users", () => {
+  const jo = {
+    username: "Jo.W",
+    display_name: "Jo",
+    role: "resident",
+    password: "invented-jo-word",
+  };
+
+  it("are created with a temporary password and never show it", async () => {
+    const answer = await call("POST", "/users", jo, await openAs("admin"));
+    expect(answer).toMatchObject({
+      status: 201,
+      body: { username: "jo.w", must_change_password: true, last_login_at: null },
+    });
+    expect(JSON.stringify(answer.body)).not.toContain(jo.password);
+  });
+
+  it("follow all rules", async () => {
+    const access = await openAs("admin");
+    const post = (change: object) => call("POST", "/users", { ...jo, ...change }, access);
+    expect(await post({ username: "SAM" })).toMatchObject(refused(409, "username_taken"));
+    expect((await post({ username: "x", password: "short" })).body.error).toMatchObject({
+      code: "invalid",
+      fields: { username: "too_short", password: "too_short" },
+    });
+    expect((await post({ admin: true })).body.error.fields).toEqual({ admin: "unknown" });
+    for (const change of [{ role: "resident" }, { active: false }]) {
+      expect(await call("PATCH", "/users/1", change, access)).toMatchObject(
+        refused(409, "last_admin"),
+      );
+    }
+    expect(await call("PATCH", "/users/99", {}, access)).toMatchObject(refused(404, "not_found"));
+  });
+
+  it("lose their sessions when they become inactive or get another role", async () => {
+    const access = await openAs("admin");
+    for (const change of [{ role: "admin" }, { active: false }]) {
+      const cookie = api.openSession("resident");
+      await call("PATCH", "/users/2", change, access);
+      expect((await call("GET", "/session", undefined, { cookie })).status).toBe(401);
+      await call("PATCH", "/users/2", { active: true, role: "resident" }, access);
+    }
+    const { items } = (await call("GET", "/users", undefined, access)).body as UserList;
+    expect(items).toHaveLength(4);
+  });
+});
+
+describe("rooms", () => {
+  it("show every status", async () => {
+    const { items, server_time } = (
+      await call("GET", "/rooms", undefined, await openAs("resident"))
+    ).body as RoomList;
+    expect(server_time).toMatch(/^2030-06-15T12:00:3\dZ$/);
+    expect(items.map((room) => room.name)).toEqual(items.map((room) => room.name).sort());
+    expect(new Set(items.map((room) => room.status))).toEqual(
+      new Set(["ok", "silent", "suspicious", "no_data"]),
+    );
+    expect(items.find((room) => room.status === "no_data")?.latest).toBeNull();
+  });
+
+  it.each([
+    ["24h", 300, 288],
+    ["7d", 1800, 336],
+    ["30d", 7200, 360],
+  ])("have a history of %s with gaps", async (range, seconds, slots) => {
+    const access = await openAs("resident");
+    const history = (await call("GET", `/rooms/2/history?range=${range}`, undefined, access))
+      .body as History;
+    expect(history.step_seconds).toBe(seconds);
+    expect((Date.parse(history.to) - Date.parse(history.from)) / seconds / 1000).toBe(slots);
+    expect(history.points.length).toBeLessThan(slots);
+    expect(history.points.length).toBeGreaterThan(slots * 0.8);
+    for (const point of history.points) {
+      expect(point.temperature_min).toBeLessThanOrEqual(point.temperature);
+      expect(point.temperature_max).toBeGreaterThanOrEqual(point.temperature);
+    }
+  });
+
+  it("refuse an unknown room or range", async () => {
+    const access = await openAs("resident");
+    const get = (path: string) => call("GET", path, undefined, access);
+    expect(await get("/rooms/99/history?range=24h")).toMatchObject(refused(404, "not_found"));
+    expect(await get("/rooms/2/history?range=1y")).toMatchObject(refused(422, "invalid"));
+  });
+});
+
+describe("audit log", () => {
+  it("comes in pages, newest first, without a gap", async () => {
+    const access = await openAs("admin");
+    const first = (await call("GET", "/audit-log", undefined, access)).body;
+    const second = (await call("GET", `/audit-log?before=${first.next}`, undefined, access)).body;
+    expect(first.items).toHaveLength(50);
+    expect(second.next).toBeNull();
+    const ids = [...first.items, ...second.items].map((entry) => entry.id);
+    expect(ids).toEqual(Array.from({ length: ids.length }, (_, index) => ids.length - index));
+  });
+});

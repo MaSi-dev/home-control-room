@@ -1,0 +1,33 @@
+{
+  "name": "home-control-room-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.24.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node scripts/size.ts",
+    "preview": "node mock/serve.ts",
+    "types": "tsc && tsc -p tsconfig.sw.json",
+    "lint": "biome check --error-on-warnings .",
+    "format": "biome check --write .",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "check": "npm run types && npm run lint && npm test && npm run build && npm run test:e2e",
+    "icons": "node scripts/icons.ts"
+  },
+  "dependencies": {
+    "preact": "11.3.0"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@biomejs/biome": "2.6.12",
+    "@playwright/test": "1.66.1",
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  }
+}

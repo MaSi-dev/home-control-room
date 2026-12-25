@@ -1,0 +1,11 @@
+{
+  // The service worker runs in its own world, without a page. So it needs other types.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "WebWorker"],
+    "types": [],
+    "allowJs": true,
+    "checkJs": true
+  },
+  "include": ["src/sw.js"]
+}
