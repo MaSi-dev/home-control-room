@@ -8,7 +8,7 @@ before the next one starts. The rules are in [AGENTS.md](../AGENTS.md).
 | 1 | Sensor collector: read Govee H5075 sensors, or simulate them | In progress |
 | 2 | Storage: MQTT broker, database, backup | In progress |
 | 3 | Mobile web app with login | Planned |
-| 4 | Humidity incidents | Planned. Needs protection against imitated sensors first |
+| 4 | Humidity incidents | Planned |
 | 5 | Bosch and IKEA devices | Planned |
 | 6 | Camera and trip mode | Planned |
 | 7 | AI adviser with human approval | Planned |
@@ -39,11 +39,8 @@ Out of scope: web app, tickets and users.
 
 ### Imitated sensors
 
-Bluetooth names are no proof of identity. Someone nearby could imitate a sensor and send
-false readings, or keep a missing sensor looking alive.
-
-Goal: decide how to detect and handle this, and build it, before readings can create
-incidents. Step 4 must not start earlier.
+Solved: each sensor is bound to its address, and readings that jump too far are rejected. See
+[decision 0005](decisions/0005-imitated-sensors.md), also for what this cannot prevent.
 
 ### Repeated readings
 
