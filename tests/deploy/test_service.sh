@@ -3,7 +3,7 @@
 # It uses a fake BlueZ service, so it needs no Bluetooth. NEVER run it on the real Pi:
 # it installs and removes the service, and leaves some test files behind.
 #
-# Usage: test_service.sh basics|updates. The parts need separate systems, so that they can
+# Usage: test_service.sh basics|updates|old-version. The parts need separate systems, so that they can
 # run at the same time.
 #
 # New versions of ShellCheck wrongly say that functions are used before they are defined.
@@ -21,8 +21,8 @@ if [[ -e /opt/home-control-room || -e /etc/home-control-room || -d /sys/class/bl
 fi
 
 PART=${1:-}
-[[ $PART == basics || $PART == updates ]] || {
-    echo "Which part? basics or updates" >&2
+[[ $PART == basics || $PART == updates || $PART == old-version ]] || {
+    echo "Which part? basics, updates or old-version" >&2
     exit 1
 }
 
@@ -30,6 +30,8 @@ SERVICE=govee-collector
 DEVICE=/org/bluez/hci0/dev_fake
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 CHECKOUT=$(mktemp -d)/checkout
+# The last version before the protection against imitated sensors.
+OLD_VERSION=63754fd
 SOCKET_FOLDER=/var/lib/home-control-room/mqtt
 
 passed() { echo "ok: $*"; }
@@ -98,7 +100,9 @@ test_conflicts() {
 
 test_basics() {
     echo "== Install"
-    refuse "install without a config file stops" script install
+    refuse "install without a config file stops" logged script install
+    expect "it says how to create a private one" \
+        grep -q "install -m 600 config.example.yaml config.local.yaml" "$OUTPUT"
     expect "nothing was installed" test ! -e /opt/home-control-room
     cp "$CHECKOUT/config.example.yaml" "$CHECKOUT/config.local.yaml"
     sed -i 's/^requires = .*/requires = ["hatchling==0"]/' "$CHECKOUT/pyproject.toml"
@@ -196,7 +200,7 @@ not_touched() {
 
 # A config file from before the protection against imitated sensors must not stop the service.
 test_old_config() {
-    local config=/etc/home-control-room/config.local.yaml pid current first_cli releases
+    local config=/etc/home-control-room/config.local.yaml pid current releases
     pid=$(property MainPID) current=$(installed current)
     releases=$(ls /opt/home-control-room/releases)
     printf 'govee:\n  sensors:\n    "GVH5075_AB12": bedroom\n' | sudo tee "$config" >/dev/null
@@ -208,14 +212,43 @@ test_old_config() {
     expect "the old service still runs" not_touched "$pid" "$current"
     expect "no new version is left" test "$(ls /opt/home-control-room/releases)" = "$releases"
     config_with_addresses | sudo tee "$config" >/dev/null
+}
 
-    # Versions from before the protection do not know the check, and need the old config file.
-    first_cli=/opt/home-control-room/$1/venv/lib/python3.13/site-packages/home_control_room/collectors/govee/cli.py
-    sudo sed -i 's/--check-config/--not-yet/' "$first_cli"
-    refuse "a rollback to a version that needs the old config file fails" logged script rollback
-    expect "it says why" grep -q "needs the old config file without addresses" "$OUTPUT"
-    expect "the service still runs" not_touched "$pid" "$current"
-    sudo sed -i 's/--not-yet/--check-config/' "$first_cli"
+# The update from the real old version and the way back, with the steps from the README.
+test_old_version() {
+    local config=/etc/home-control-room/config.local.yaml pid old new branch
+    branch=$(git -C "$CHECKOUT" rev-parse HEAD)
+    git -C "$CHECKOUT" checkout --quiet "$OLD_VERSION" ||
+        failed "this test needs the full history of Git"
+    printf 'govee:\n  sensors:\n    "GVH5075_AB12": bedroom\n' >"$CHECKOUT/config.local.yaml"
+    script install
+    old=$(installed current) pid=$(property MainPID)
+    git -C "$CHECKOUT" checkout --quiet "$branch"
+
+    echo "== Update from a version without addresses"
+    refuse "the update stops because of the old config file" logged script install
+    expect "it says why" grep -q "sensor 1 in the list has no Bluetooth address" "$OUTPUT"
+    expect "the old version still runs" not_touched "$pid" "$old"
+    sudo cp -p "$config" /etc/home-control-room/config.old.yaml
+    config_with_addresses | sudo tee "$config" >/dev/null
+    script install
+    new=$(installed current) pid=$(property MainPID)
+    expect "the old version is kept" test "$(installed previous)" = "$old"
+
+    echo "== Return to a version without addresses"
+    refuse "a rollback with the new config file stops" logged script rollback
+    expect "it says why" grep -q "the previous version does not accept the config file" "$OUTPUT"
+    expect "it shows no names or addresses" no_private_data_in "$OUTPUT"
+    expect "the service still runs" not_touched "$pid" "$new"
+    echo "govee: {sensors: {}}" | sudo tee "$config" >/dev/null
+    refuse "a rollback with a file that no version accepts stops" logged script rollback
+    expect "the service still runs" not_touched "$pid" "$new"
+    sudo cp -p /etc/home-control-room/config.old.yaml "$config"
+    script rollback
+    expect "a rollback with the old config file works" test "$(installed current)" = "$old"
+    pid=$(property MainPID)
+    refuse "the new version does not come back with the old file" logged script rollback
+    expect "the service still runs" not_touched "$pid" "$old"
 }
 
 test_updates() {
@@ -234,7 +267,7 @@ test_updates() {
     expect "the previous version is kept" test "$(installed previous)" = "$first"
 
     echo "== Old config file"
-    test_old_config "$first"
+    test_old_config
 
     echo "== Broken updates"
     sed -i 's/^requires = .*/requires = ["hatchling==0"]/' "$CHECKOUT/pyproject.toml"
@@ -325,7 +358,9 @@ start_fake_bluez
 if [[ $PART == basics ]]; then
     test_conflicts
     test_basics
-else
+elif [[ $PART == updates ]]; then
     test_updates
+else
+    test_old_version
 fi
 echo "All service tests passed."

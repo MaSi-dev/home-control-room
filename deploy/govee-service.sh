@@ -56,7 +56,8 @@ check_requirements() {
     fi
     check_account
     if ! sudo test -e "$CONFIG" && [[ ! -f $SOURCE/config.local.yaml ]]; then
-        fail "config.local.yaml is missing. Copy config.example.yaml and enter your sensors."
+        fail "config.local.yaml is missing. Create it with:" \
+            "install -m 600 config.example.yaml config.local.yaml, and enter your sensors."
     fi
 }
 
@@ -102,9 +103,19 @@ check_config() {
 }
 
 # Return whether a release has the check. The versions before the protection against imitated
-# sensors do not have it. They need a config file without addresses.
+# sensors do not have it.
 has_config_check() {
     grep -q -- --check-config <("$ROOT/$1/venv/bin/$SERVICE" --help)
+}
+
+# Return whether a release without the check can load the config file. This uses its own code.
+# Its messages are hidden, because we do not know what they contain.
+can_load_config() {
+    (cd / && sudo -u "$SERVICE" "$ROOT/$1/venv/bin/python" -I -c '
+import sys
+from pathlib import Path
+from home_control_room.collectors.govee.config import load_sensors
+load_sensors(Path(sys.argv[1]))' "$CONFIG") >/dev/null 2>&1
 }
 
 remove_empty_folders() {
@@ -205,9 +216,9 @@ rollback() {
     if has_config_check "$previous"; then
         check_config "$previous" "$CONFIG" sudo -u "$SERVICE" ||
             fail "the config file does not fit to the previous version. Nothing was changed."
-    elif check_config "$current" "$CONFIG" sudo -u "$SERVICE" 2>/dev/null; then
-        fail "the previous version needs the old config file without addresses. Nothing was" \
-            "changed. The README explains how to return to it."
+    elif ! can_load_config "$previous"; then
+        fail "the previous version does not accept the config file. Nothing was changed. It may" \
+            "need your old file without addresses. The README explains how to return to it."
     fi
     # "previous" changes only at the end. So after an interruption, another rollback goes to
     # the same version again.
