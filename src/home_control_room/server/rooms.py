@@ -25,10 +25,16 @@ RANGES = {
 # One search per room, because the primary key of the readings starts with the room.
 _ROOMS = """
     SELECT id, name, measured_at, temperature::float8, humidity::float8, battery, rssi,
-        measured_at <= now() - %s AS silent, now() AS server_time
+        measured_at <= now() - %s AS silent, now() AS server_time,
+        humidity_open_above::float8 AS open_above, humidity_close_below::float8 AS close_below,
+        humidity_minutes AS minutes, ticket_id, ticket_number
     FROM rooms LEFT JOIN LATERAL (
         SELECT * FROM readings WHERE room_id = rooms.id ORDER BY measured_at DESC LIMIT 1
     ) AS latest ON true
+    LEFT JOIN (
+        SELECT room_id AS ticket_room, id AS ticket_id, number AS ticket_number
+        FROM tickets WHERE status <> 'closed'
+    ) AS open_ticket ON ticket_room = rooms.id
     ORDER BY name
 """
 

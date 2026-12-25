@@ -1,22 +1,24 @@
 """/api/rooms"""
 
+from decimal import Decimal
+
 from fastapi import APIRouter
 
-from home_control_room.server import rooms
-from home_control_room.server.api.access import Database, Resident
+from home_control_room.server import rooms, tickets
+from home_control_room.server.api.access import Admin, Database, Resident
 from home_control_room.server.api.models import (
     History,
     HistoryPoint,
     HistoryRange,
     HumidityLimits,
+    HumidityLimitsRequest,
+    OpenTicket,
     Reading,
     Room,
     RoomList,
 )
 from home_control_room.server.errors import Refused
-
-# The same for all rooms until part 5.
-DEFAULT_LIMITS = HumidityLimits(open_above=65, close_below=60, minutes=30)
+from home_control_room.server.humidity import Limits
 
 router = APIRouter()
 
@@ -35,9 +37,19 @@ def _room(row: dict) -> Room:
         name=row["name"],
         status=rooms.status(row),
         latest=None if row["measured_at"] is None else Reading.model_validate(row),
-        limits=DEFAULT_LIMITS,
-        open_ticket=None,
+        limits=HumidityLimits.model_validate(row),
+        open_ticket=None
+        if row["ticket_id"] is None
+        else OpenTicket(id=row["ticket_id"], number=row["ticket_number"]),
     )
+
+
+@router.put("/rooms/{room_id}/limits")
+def set_limits(room_id: int, body: HumidityLimitsRequest, current: Admin, pool: Database) -> Room:
+    limits = Limits(Decimal(str(body.open_above)), Decimal(str(body.close_below)), body.minutes)
+    with pool.connection() as connection:
+        tickets.set_limits(connection, current, room_id, limits)
+        return next(_room(row) for row in rooms.latest(connection) if row["id"] == room_id)
 
 
 @router.get("/rooms/{room_id}/history")

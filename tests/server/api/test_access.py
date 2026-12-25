@@ -1,5 +1,7 @@
 """Who may use which endpoint, and requests from other websites."""
 
+import re
+
 import pytest
 from support.browser import ORIGIN, Browser, problem
 
@@ -21,6 +23,11 @@ RULES = {
     ("PUT", "/me/password"): (LOGGED_IN, {}),
     ("GET", "/rooms"): (USERS, None),
     ("GET", "/rooms/{room_id}/history"): (USERS, None),
+    ("PUT", "/rooms/{room_id}/limits"): ({ADMIN}, {}),
+    ("GET", "/tickets"): (USERS, None),
+    ("GET", "/tickets/{ticket_id}"): (USERS, None),
+    ("PATCH", "/tickets/{ticket_id}"): (USERS, {}),
+    ("POST", "/tickets/{ticket_id}/comments"): (USERS, {}),
     ("GET", "/people"): (USERS, None),
     ("GET", "/users"): ({ADMIN}, None),
     ("POST", "/users"): ({ADMIN}, {}),
@@ -42,7 +49,7 @@ def endpoints():
 
 def ask(browser, method, path, **options):
     body = RULES[method, path][1]
-    address = "/api" + path.replace("{room_id}", "1").replace("{user_id}", "1")
+    address = "/api" + re.sub(r"\{\w+_id\}", "1", path)
     if method == "GET" and "history" in path:
         address += "?range=24h"
     return browser.request(method, address, json=body, **options)
@@ -61,6 +68,10 @@ def test_only_the_right_people_get_in(api, add_user, owner, method, path):
     add_user("sam")
     add_user("kim", "admin", must_change_password=True)
     owner.execute("INSERT INTO rooms (name) VALUES ('bathroom')")
+    owner.execute(
+        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
+        "highest_humidity) VALUES (1, now(), 65, 60, 30, 70)"
+    )
     allowed = RULES[method, path][0]
     refusals = {
         NOBODY: (401, "not_logged_in"),

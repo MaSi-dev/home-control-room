@@ -16,6 +16,7 @@ from home_control_room.server.api import (
     audit_routes,
     room_routes,
     session_routes,
+    ticket_routes,
     user_routes,
 )
 from home_control_room.server.api.access import Database, only_known_parameters
@@ -42,6 +43,7 @@ def get_health(pool: Database) -> Health:
 ROUTERS = (
     session_routes.router,
     room_routes.router,
+    ticket_routes.router,
     user_routes.router,
     audit_routes.router,
     health_router,

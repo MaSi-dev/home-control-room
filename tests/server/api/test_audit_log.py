@@ -82,14 +82,27 @@ def test_wrong_pages(admin, query, field):
             "/api/me/password",
             {"current_password": password_of("alex"), "new_password": "invented new words"},
         ),
+        lambda admin: admin.patch("/api/tickets/1", {"version": 1, "status": "closed"}),
+        lambda admin: admin.post("/api/tickets/1/comments", {"text": "Hello"}),
+        lambda admin: admin.put(
+            "/api/rooms/1/limits", {"open_above": 70, "close_below": 50, "minutes": 45}
+        ),
     ],
 )
 def test_nothing_changes_without_an_entry(admin, resident, owner, change):
     def everything():
         return owner.execute(
             "SELECT (SELECT json_agg(u ORDER BY id) FROM users u)::text,"
-            "(SELECT json_agg(s ORDER BY token_hash) FROM sessions s)::text"
+            "(SELECT json_agg(s ORDER BY token_hash) FROM sessions s)::text,"
+            "(SELECT json_agg(r) FROM rooms r)::text, (SELECT json_agg(t) FROM tickets t)::text,"
+            "(SELECT count(*) FROM ticket_history)"
         ).fetchone()
+
+    owner.execute("INSERT INTO rooms (name) VALUES ('bathroom')")
+    owner.execute(
+        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
+        "highest_humidity) VALUES (1, now(), 65, 60, 30, 70)"
+    )
 
     before = everything()
     owner.execute("REVOKE INSERT ON audit_log FROM hcr_app")
