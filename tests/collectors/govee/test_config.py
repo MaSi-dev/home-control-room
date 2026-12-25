@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -31,8 +32,10 @@ def test_missing_file(tmp_path):
         ("{AB12: }", "needs a room"),
         ("{AB12: ' '}", "needs a room"),
         ("{AB12: bedroom, CD34: bedroom}", "more than once"),
-        ("{AB12: bedroom, AB12: bathroom}", "'AB12' is listed twice"),
-        ("{AB12: bedroom, 'AB12': bathroom}", "'AB12' is listed twice"),
+        ("{AB12: bedroom, AB12: bathroom}", "line 2: this entry is listed twice"),
+        ("{AB12: bedroom, 'AB12': bathroom}", "line 2: this entry is listed twice"),
+        ("{<<: {AB12: bedroom, AB12: bathroom}}", "<< is not supported"),
+        ("{AB12: bedroom, <<: {CD34: bathroom}}", "<< is not supported"),
         ('{AB12: "bed\\nroom"}', "line break"),
         ('{AB12: "bed\\eroom"}', "control character"),
         ("{AB12: bedroom, GVH5075_AB12: bathroom}", "match the same sensor"),
@@ -41,8 +44,21 @@ def test_missing_file(tmp_path):
 def test_invalid_sensors(tmp_path, sensors, message):
     path = tmp_path / "config.yaml"
     path.write_text(f"govee:\n  sensors: {sensors}\n", encoding="utf-8")
-    with pytest.raises(ConfigError, match=message):
+    with pytest.raises(ConfigError, match=message) as error:
         load_sensors(path)
+    text = str(error.value).replace(str(path), "")  # pytest puts the parameters in the path
+    assert not re.search("B12|1234", text), "error messages must not name sensors"
+
+
+@pytest.mark.parametrize(
+    "broken", ['"AB12: bedroom', "AB12: [bedroom", "AB12: *AB12", "AB12: !AB12 x"]
+)
+def test_yaml_errors_give_the_line_but_not_its_content(tmp_path, broken):
+    path = tmp_path / "config.yaml"
+    path.write_text(f"govee:\n  sensors:\n    {broken}\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"not valid YAML, see line \d") as error:
+        load_sensors(path)
+    assert "AB12" not in str(error.value).replace(str(path), "")
 
 
 def test_room_names_may_contain_umlauts_and_spaces(tmp_path):
@@ -51,12 +67,17 @@ def test_room_names_may_contain_umlauts_and_spaces(tmp_path):
     assert load_sensors(path) == {"AB12": "Große Küche"}
 
 
-def test_repeated_sections_are_rejected(tmp_path):
+@pytest.mark.parametrize(
+    "content",
+    [
+        "govee:\n  sensors: {AB12: bedroom}\n  sensors: {CD34: bathroom}\n",
+        "govee: {sensors: {AB12: bedroom}}\n\ngovee: {sensors: {CD34: bathroom}}\n",
+    ],
+)
+def test_repeated_sections_are_rejected(tmp_path, content):
     path = tmp_path / "config.yaml"
-    path.write_text(
-        "govee:\n  sensors: {AB12: bedroom}\n  sensors: {CD34: bathroom}\n", encoding="utf-8"
-    )
-    with pytest.raises(ConfigError, match="'sensors' is listed twice"):
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ConfigError, match="line 3: this entry is listed twice"):
         load_sensors(path)
 
 

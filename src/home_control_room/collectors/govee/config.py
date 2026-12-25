@@ -13,28 +13,37 @@ class ConfigError(Exception):
     """The config file is missing or invalid."""
 
 
-class _UniqueKeyLoader(yaml.SafeLoader):
+class _EntryError(yaml.MarkedYAMLError):
+    """An entry that is valid YAML, but not allowed here."""
+
+
+class _StrictLoader(yaml.SafeLoader):
     """A safe loader that rejects repeated keys. PyYAML would silently keep only the last."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
         seen = set()
         for key, _ in node.value:
+            if key.tag == "tag:yaml.org,2002:merge":
+                raise _EntryError(
+                    problem="the YAML shortcut << is not supported", problem_mark=key.start_mark
+                )
             if not isinstance(key, yaml.ScalarNode):
                 continue  # not valid here anyway, rejected below
             if key.value in seen:
-                raise yaml.constructor.ConstructorError(
-                    problem=f"{key.value!r} is listed twice", problem_mark=key.start_mark
-                )
+                raise _EntryError(problem="this entry is listed twice", problem_mark=key.start_mark)
             seen.add(key.value)
         return super().construct_mapping(node, deep)
 
 
 def load_sensors(path: Path) -> dict[str, str]:
-    """Return the configured sensors as {end of the Bluetooth name: room}."""
+    """Return the configured sensors as {end of the Bluetooth name: room}.
+
+    Error messages never contain sensor names, because people share such output.
+    """
     try:
         document = yaml.load(
             path.read_text(encoding="utf-8"),
-            Loader=_UniqueKeyLoader,  # noqa: S506 - this is a SafeLoader
+            Loader=_StrictLoader,  # noqa: S506 - this is a SafeLoader
         )
     except FileNotFoundError:
         raise ConfigError(
@@ -42,8 +51,11 @@ def load_sensors(path: Path) -> dict[str, str]:
         ) from None
     except (OSError, UnicodeDecodeError) as error:
         raise ConfigError(f"cannot read {path}: {error}") from error
+    except _EntryError as error:
+        raise ConfigError(f"{path}, line {_line(error)}: {error.problem}") from None
     except yaml.YAMLError as error:
-        raise ConfigError(f"{path} is not valid YAML: {error}") from error
+        # PyYAML's own message quotes the file, which contains sensor names.
+        raise ConfigError(f"{path} is not valid YAML, see line {_line(error)}") from None
 
     govee = document.get("govee") if isinstance(document, Mapping) else None
     sensors = govee.get("sensors") if isinstance(govee, Mapping) else None
@@ -52,24 +64,31 @@ def load_sensors(path: Path) -> dict[str, str]:
     return _check_sensors(sensors)
 
 
+def _line(error: yaml.YAMLError) -> int | str:
+    mark = getattr(error, "problem_mark", None)
+    return mark.line + 1 if mark else "unknown"
+
+
 def _check_sensors(sensors: Mapping[object, object]) -> dict[str, str]:
     checked: dict[str, str] = {}
-    for name, room in sensors.items():
+    for number, (name, room) in enumerate(sensors.items(), start=1):
         if not isinstance(name, str):
-            raise ConfigError(f"put the sensor name {name!r} in quotes")
+            raise ConfigError(f"sensor {number} in the list: put its name in quotes")
         if len(name) < MIN_NAME_LENGTH or name != name.strip():
             raise ConfigError(
-                f"sensor name {name!r} needs at least {MIN_NAME_LENGTH} characters "
-                "and no spaces around it"
+                f"sensor {number} in the list: its name needs at least {MIN_NAME_LENGTH} "
+                "characters and no spaces around it"
             )
         if not isinstance(room, str) or not room.strip():
-            raise ConfigError(f"sensor {name!r} needs a room name")
+            raise ConfigError(f"sensor {number} in the list needs a room name")
         if not room.isprintable():
             raise ConfigError(f"room {room!r} contains a line break or control character")
         if room in checked.values():
             raise ConfigError(f"room {room!r} is used more than once")
-        for other in checked:
+        for other, other_room in checked.items():
             if name.endswith(other) or other.endswith(name):
-                raise ConfigError(f"sensor names {other!r} and {name!r} match the same sensor")
+                raise ConfigError(
+                    f"the names for rooms {other_room!r} and {room!r} match the same sensor"
+                )
         checked[name] = room
     return checked
