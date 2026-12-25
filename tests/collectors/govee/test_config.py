@@ -1,0 +1,49 @@
+from pathlib import Path
+
+import pytest
+
+from home_control_room.collectors.govee.config import ConfigError, load_sensors
+
+EXAMPLE = Path(__file__).parents[3] / "config.example.yaml"
+
+
+def test_example_config_is_valid():
+    assert load_sensors(EXAMPLE) == {
+        "GVH5075_AB12": "bedroom",
+        "GVH5075_CD34": "living_room",
+        "GVH5075_EF56": "bathroom",
+    }
+
+
+def test_missing_file(tmp_path):
+    with pytest.raises(ConfigError, match=r"config\.example\.yaml"):
+        load_sensors(tmp_path / "config.local.yaml")
+
+
+@pytest.mark.parametrize(
+    ("sensors", "message"),
+    [
+        ("{}", "at least one sensor"),
+        ("[AB12]", "at least one sensor"),
+        ("{1234: bedroom}", "in quotes"),
+        ("{B12: bedroom}", "at least 4 characters"),
+        ("{'AB12 ': bedroom}", "no spaces"),
+        ("{AB12: }", "needs a room"),
+        ("{AB12: ' '}", "needs a room"),
+        ("{AB12: bedroom, CD34: bedroom}", "more than once"),
+        ("{AB12: bedroom, GVH5075_AB12: bathroom}", "match the same sensor"),
+    ],
+)
+def test_invalid_sensors(tmp_path, sensors, message):
+    path = tmp_path / "config.yaml"
+    path.write_text(f"govee:\n  sensors: {sensors}\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match=message):
+        load_sensors(path)
+
+
+@pytest.mark.parametrize("content", ["", "text", "govee:", "govee: [", "other: {}"])
+def test_invalid_file(tmp_path, content):
+    path = tmp_path / "config.yaml"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_sensors(path)

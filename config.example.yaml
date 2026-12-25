@@ -1,0 +1,10 @@
+# Copy this file to config.local.yaml and enter your own sensors there.
+# Git ignores config.local.yaml. Never put real sensor names in this file.
+
+govee:
+  sensors:
+    # "end of the Bluetooth name": room
+    # Use the full name or at least its last 4 characters. Keep the quotes.
+    "GVH5075_AB12": bedroom
+    "GVH5075_CD34": living_room
+    "GVH5075_EF56": bathroom
