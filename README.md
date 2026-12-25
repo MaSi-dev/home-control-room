@@ -423,7 +423,8 @@ There are no messages to your phone, so you have to look into the web app. The e
 
 With 10 sensors, a year of readings needs about 500 MB. Old readings are deleted once a day, but
 only if the clock of the Pi was not set during the last hour. Otherwise a wrong clock could
-delete all of them.
+delete all of them. A room also keeps them as long as its humidity could not be checked. The log of
+the worker then says so once a day.
 
 ### Uninstall
 

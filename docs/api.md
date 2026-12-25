@@ -132,7 +132,8 @@ The first of these that is true is the `status`:
 | `silent` | the latest reading is 10 minutes old or older |
 | `ok` | everything else |
 
-`latest` is always the latest accepted reading, however old. A room appears with its first
+`latest` is always the latest accepted reading, however old. Readings and rejections more than 5
+minutes in the future come from a clock that was wrong, and do not count here. A room appears with its first
 message. If this message is about rejected readings, the room is `suspicious` and `latest` is
 `null`.
 
@@ -236,12 +237,14 @@ to choose an assignee.
   `comment` or `closed`. A person who closes a ticket and changes other fields in the same request
   makes one entry, `closed`, with all `changes`. If the system closes a ticket, `changes` has the
   `status`.
+- `closed_at` is never before `opened_at`, even if the clock was wrong in between.
 - `opened_at`, `closed_at` and the `time` of entries by the system are the times of the readings.
   Entries by people have the time of the request. `history` has the order in which the entries were
   made. After an interruption, the `time` of an entry by the system can therefore be earlier than
   the one before.
 - `highest_humidity` is the highest value since the beginning of the series that opened the ticket.
-  It goes up while the ticket is open, without a new `version`.
+  It goes up while the ticket is open, without a new `version`. Readings that arrive late are
+  included when the ticket is closed.
 - Numbers go up, but some can be missing.
 - `version` starts at 1 and goes up by 1 with each request that changes the ticket, also with a
   comment. A change of several fields is one entry in `history`. A request that changes nothing
@@ -254,7 +257,8 @@ to choose an assignee.
 ### When tickets open and close
 
 The worker checks every room once a minute. It uses the times of the readings, so the result is
-the same after an interruption.
+the same after an interruption. It checks each reading only once, and only a **new** reading, later
+than all that were checked before, can open or close a ticket.
 
 - **Open:** all readings of the last `minutes` are above `open_above`, and the room has no open
   ticket.
@@ -267,14 +271,18 @@ the same after an interruption.
 - Between the two limits nothing changes, but the series ends: both need `minutes` in a row.
 - **Closed by a person:** only readings after the closing count for the next ticket. If the
   humidity stays high, a new ticket opens after another `minutes`.
-- **Changed limits** apply from the next check. A series that began before the change counts too, but
-  readings that were already checked do not open or close a ticket afterwards. `details` of a ticket
-  keep the limits from its opening, and closing uses the current ones.
+- **Changed limits** apply from the next new reading. Older readings count as part of the series, but
+  do not open or close a ticket themselves. `details` of a ticket keep the limits from its opening,
+  and closing uses the current ones.
 - **After an interruption**, all new readings are checked in the order of their times, with the
   current limits. So a room that was too humid only in between gets a ticket that is already closed.
 - **Late readings**, from a time that was already checked, do not open or close a ticket. They only
   count as the beginning of a series. Readings in the future wait until it is their time.
-- Readings from before this function was installed do not create tickets.
+- **A wrong clock:** if somebody sets the clock back, the check waits until the time of the last
+  checked reading comes again. If that takes longer, it goes on when the clock was not set for an
+  hour. Readings from later than the time at that moment then never count.
+- Readings from before this function was installed do not create tickets. This is also true for rooms
+  that become known later.
 
 ## Audit log (admin)
 
@@ -300,6 +308,8 @@ Details never contain passwords, tokens, network addresses or the text of commen
   `ticket:7`, and `number` and `room`, the name of the room. If fields were changed, they also have
   `changes`, as in the history of the ticket:
   `{"number": "INC-000007", "room": "bathroom", "changes": {"status": ["new", "closed"]}}`.
+  With a new assignee, `changes` also has the IDs, because two people can have the same name:
+  `{"assignee": [null, "Sam"], "assignee_id": [null, 2]}`.
 - `room.limits_changed` has the `target` `room:3` and `changes`, with the limits that are different:
   `{"changes": {"open_above": [65.0, 70.0]}}`. The same limits again make no entry.
 - All other details are empty.
