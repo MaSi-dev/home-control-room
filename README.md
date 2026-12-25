@@ -4,7 +4,8 @@ Smart home control room on a Raspberry Pi 5, with ITSM processes and human-appro
 
 **Status:** steps 1 to 4 of the [roadmap](docs/roadmap.md). The collector reads Govee H5075
 temperature and humidity sensors. The [server](#server) stores the readings and opens a
-[ticket](#humidity-tickets) if a room is too humid. The project rules are in [AGENTS.md](AGENTS.md).
+[ticket](#humidity-tickets) if a room is too humid. What is tested and what is open is in
+[docs/status.md](docs/status.md), and the project rules are in [AGENTS.md](AGENTS.md).
 
 ## Try it without a Pi
 
