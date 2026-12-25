@@ -24,5 +24,6 @@ LABEL home-control-room=server
 COPY --from=build /opt/home-control-room /opt/home-control-room
 ENV PATH=/opt/home-control-room/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    HCR_WEB_FOLDER=/opt/home-control-room/web
 USER 10001:10001

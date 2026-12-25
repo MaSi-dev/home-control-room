@@ -1,12 +1,10 @@
 import os
-import pty
-import select
-import signal
 import subprocess
 import sys
 
 import psycopg
 import pytest
+from support.terminal import run_in_terminal
 
 from home_control_room.server import accounts
 
@@ -29,40 +27,12 @@ def run(owner, database_url, tmp_path):
 
     def start(*arguments, answers=(), terminal=True):
         command = [sys.executable, "-m", "home_control_room.server.admin", *arguments]
-        if not terminal:
-            done = subprocess.run(  # noqa: S603
-                command, env=environment, input="\n".join(answers), capture_output=True, text=True
-            )
-            return done.returncode, done.stdout + done.stderr
-        ours, theirs = pty.openpty()
-
-        def use_terminal():
-            os.login_tty(theirs)
-            # Ctrl+C is ignored if the tests themselves run in the background of a shell.
-            signal.signal(signal.SIGINT, signal.SIG_DFL)
-
-        process = subprocess.Popen(  # noqa: S603
-            command, env=environment, preexec_fn=use_terminal
-        )  # fmt: skip
-        os.close(theirs)
-        shown = b""
-        answers = list(answers)
-        asked = 0
-        while True:
-            ready, _, _ = select.select([ours], [], [], 20)
-            assert ready, shown
-            try:
-                data = os.read(ours, 4096)
-            except OSError:  # Linux: the program ended
-                break
-            if not data:  # macOS
-                break
-            shown += data
-            if shown[asked:].rstrip(b" ").endswith(b":") and answers:
-                asked = len(shown)
-                os.write(ours, answers.pop(0).encode() + b"\n")
-        os.close(ours)
-        return process.wait(10), shown.decode()
+        if terminal:
+            return run_in_terminal(command, answers, env=environment)
+        done = subprocess.run(  # noqa: S603
+            command, env=environment, input="\n".join(answers), capture_output=True, text=True
+        )
+        return done.returncode, done.stdout + done.stderr
 
     return start
 
