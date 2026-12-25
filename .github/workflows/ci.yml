@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
 
 permissions:
@@ -35,7 +35,10 @@ jobs:
         run: uv run --locked pytest
 
   service:
-    name: Test the service on Debian 13
+    name: Test the service on Debian 13 (${{ matrix.part }})
+    strategy:
+      matrix:
+        part: [basics, updates]
     runs-on: ubuntu-24.04-arm # the same processor type as the Pi
     timeout-minutes: 15
     steps:
@@ -53,4 +56,4 @@ jobs:
           docker exec throwaway systemctl is-system-running --wait || true
           docker exec --user tester --workdir /home/tester/repo throwaway bash -c '
             uv sync --quiet --locked --python /usr/bin/python3.13 --no-python-downloads &&
-            THROWAWAY_SYSTEM=yes tests/deploy/test_service.sh'
+            THROWAWAY_SYSTEM=yes tests/deploy/test_service.sh ${{ matrix.part }}'

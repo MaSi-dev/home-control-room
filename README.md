@@ -127,7 +127,8 @@ deploy/govee-service.sh install
 ```
 
 The new version is built next to the running one. If the build fails, nothing changes. The
-script then checks for 15 seconds that the new version keeps running.
+script then waits until the new version scans for sensors, and checks for 15 seconds that it
+keeps running.
 
 ### Return to the previous version
 
@@ -138,8 +139,8 @@ deploy/govee-service.sh rollback
 ```
 
 This returns to the program, service file, D-Bus rules and log limits of the version before.
-It does not change your config file. Only the last version that worked is kept. If you run the
-command again, the newer version is back.
+It does not change your config file. Only the last version that worked is kept. If the newer
+version worked too, the same command brings it back.
 
 ### Uninstall
 
@@ -148,7 +149,7 @@ deploy/govee-service.sh uninstall
 ```
 
 This removes the service, both versions, its user, its D-Bus rules and **its log with the
-readings**. Your config file stays. To delete it too:
+readings**. Your config file stays, and only the administrator can read it. To delete it too:
 
 ```sh
 sudo rm -r /etc/home-control-room
@@ -184,6 +185,7 @@ Debian allows every user to use all functions of BlueZ, also connecting and pair
 | `Hello`, `AddMatch`, `RemoveMatch` of D-Bus | log in and choose which signals to receive |
 | `GetManagedObjects` | read the list of adapters and received devices |
 | `SetDiscoveryFilter`, `StartDiscovery`, `StopDiscovery` | start and stop an active scan |
+| Signals from BlueZ and D-Bus | receive the data of the sensors. It cannot send signals |
 
 So even a faulty collector cannot connect or pair.
 
@@ -199,7 +201,7 @@ So even a faulty collector cannot connect or pair.
 
 The service has its own log, apart from the log of the system. A new log file starts each
 day, and files older than 7 days are deleted, so readings are kept for up to 8 days. The log
-uses at most 50 MB. These limits do not affect other services.
+is limited to about 50 MB: systemd deletes old files, but never the one it is writing to. These limits do not affect other services.
 
 ## Output
 

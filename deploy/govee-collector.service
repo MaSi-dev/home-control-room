@@ -9,7 +9,9 @@ After=bluetooth.service
 StartLimitIntervalSec=0
 
 [Service]
-Type=exec
+# Started means that the Bluetooth scan is running. The collector itself gives up after 30 s.
+Type=notify
+TimeoutStartSec=60
 User=govee-collector
 Group=govee-collector
 ExecStart=/opt/home-control-room/current/venv/bin/govee-collector --config /etc/home-control-room/config.local.yaml
