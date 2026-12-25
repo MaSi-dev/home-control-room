@@ -2,7 +2,7 @@
 
 Smart home control room on a Raspberry Pi 5, with ITSM processes and human-approved AI.
 
-**Status:** steps 1 and 2 of the [roadmap](docs/roadmap.md). The collector reads Govee H5075
+**Status:** steps 1 to 3 of the [roadmap](docs/roadmap.md). The collector reads Govee H5075
 temperature and humidity sensors, and the [server](#server) stores the readings. The project
 rules are in [AGENTS.md](AGENTS.md).
 
@@ -19,12 +19,17 @@ uv run govee-collector --simulate
 The first lines appear after 60 seconds, or earlier with `--interval 5`. Press Ctrl+C to stop.
 
 With [Docker](https://docs.docker.com/get-started/get-docker/) you can also try the whole
-server with invented sensors, on Linux or a Mac:
+server with invented sensors, an invented history of 30 days and two invented users, on Linux
+or a Mac:
 
 ```sh
 deploy/server.sh demo
+deploy/server.sh demo-logins  # shows the address and the passwords again
 deploy/server.sh demo-stop    # removes it again, with its data
 ```
+
+It prints the address, http://localhost:8081, and the logins. Use Chrome, Edge or Firefox:
+Safari [does not keep the login](#web-app-on-the-server) there.
 
 ## Read real sensors
 
@@ -224,11 +229,13 @@ The server stores the readings. It runs in containers:
 |---|---|
 | `mqtt` | the broker: takes the readings from the collector and keeps them until they are stored |
 | `worker` | writes them to the database and deletes old ones |
+| `api` | logins, the web API and the [web app](#web-app-on-the-server) |
 | `db` | the database, PostgreSQL |
 | `migrate` | brings the tables up to date after an update, then ends |
 
-No port is open, so other computers cannot reach it. The collector works without the server and
-sends what it has kept in memory as soon as the server is back.
+One port is open, for the web app, and only on the Pi itself. So other computers cannot reach
+it. The collector works without the server and sends what it has kept in memory as soon as the
+server is back.
 
 ### Install
 
@@ -263,15 +270,50 @@ and restart the Pi. The server also runs without the limits.
 | Save the database in `data/backups/` | `deploy/server.sh backup` |
 | Go back to a backup | `deploy/server.sh restore data/backups/FILE` |
 | Update, or use changed settings | `git pull`, then `deploy/server.sh install` |
+| Give a user a temporary password | `deploy/server.sh reset-password USERNAME` |
 
-- A **backup** contains all readings and room names, so treat it as private. Copy it to another
+- A **backup** contains all readings, room names, users and the audit log, so treat it as
+  private. Passwords are only in it as hashes, and sessions are not in it. Copy it to another
   place, because the SD card can fail. Old backups are not deleted.
-- A **restore** replaces all readings. It fills a second database first and swaps them only if
+- A **restore** replaces all data, also the users with their passwords and the audit log.
+  Everyone must log in again. It fills a second database first and swaps them only if
   everything worked, so for a moment it needs the space of the database twice. If something
   fails, the old data stays. New readings wait and are stored afterwards. On a new Pi, run
   `install` first. If the Pi loses power during a restore, run `install` to clean up.
 - To go back to an older version of the server, restore a backup from that time. A newer
   database does not work with an older version.
+
+### Web app on the server
+
+Create the first user, an admin. The command asks for a name and a password of at least 12
+characters. There is no default password:
+
+```sh
+deploy/server.sh create-admin
+```
+
+Admins add all other users in the web app. If no admin knows the password any more, use
+`deploy/server.sh reset-password USERNAME`.
+
+The web app is only open on the Pi itself until it is
+[decided](docs/decisions/0002-web-api.md#open-https-in-the-home-network) how to use HTTPS at
+home. From another computer, open a tunnel, an encrypted connection through SSH, and leave it
+open:
+
+```sh
+ssh -L 8080:127.0.0.1:8080 USER@PI
+```
+
+Then open <http://localhost:8080> on this computer. Use exactly this address, because the server
+refuses other names. If you use another port, set `HCR_HTTP_PORT` in `.env` and use the same
+number at all three places.
+
+Use **Chrome, Edge or Firefox**. They accept secure cookies on `http://localhost`. Safari
+does not accept ours there (checked with version 27.0.1), so you would see the login page again
+and again. This also means that phones cannot use the web app yet.
+
+After 5 wrong passwords for the same user, or 20 for all users together, logins are refused
+for up to 15 minutes. People who are logged in are not affected.
 
 ### How long data is kept
 
@@ -280,6 +322,9 @@ and restart the Pi. The server also runs without the limits.
 | Readings in the database | 365 days. Change `READINGS_RETENTION_DAYS` in `.env`, at least 31 |
 | Readings that wait in the broker while the database is down | until they are stored, up to 50 000. That is 3 days for 10 sensors |
 | Readings that wait in the collector while the broker is down | up to 6000. That is 10 hours for 10 sensors |
+| Sessions of the web app | 7 days without use, 30 days at most |
+| Network addresses of failed logins | about 15 minutes |
+| Users and the audit log | for ever. Users can be set to inactive |
 | Log of each container, without readings | the last 15 MB |
 | Backups | until you delete them |
 
@@ -353,6 +398,12 @@ docker run --rm -d --name hcr-test-db -p 127.0.0.1:55432:5432 \
   -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18-alpine
 TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres uv run pytest
 docker stop hcr-test-db
+```
+
+After a change of the web API, renew its description. A test fails if you forget it:
+
+```sh
+uv run python -m home_control_room.server.api.openapi
 ```
 
 GitHub Actions runs the same checks for every pull request. It also installs, updates and
