@@ -124,6 +124,37 @@ def test_real_and_false_data_from_the_same_address(harness, caplog):
     assert caplog.messages == [JUMP]
 
 
+@pytest.mark.parametrize("real_first", [True, False])
+@pytest.mark.parametrize("seconds_before", [90, 119, 120])  # a report comes every 60 seconds
+def test_two_false_steps_do_not_replace_the_real_readings(
+    harness, caplog, seconds_before, real_first
+):
+    harness.advance(seconds_before, harness.real)
+    for humidity in (70.0, 90.0):  # within one second
+        harness.elapsed += 0.5
+        harness.real(encode(20.5, humidity, 100))
+        harness.collector.tick()
+    both = [harness.real, false(harness)]
+    harness.advance(3600, *(both if real_first else reversed(both)))
+    assert len(harness.humidities()) >= 60
+    assert set(harness.humidities()[2:]) == {50.0}
+    assert max(harness.humidities()) <= 70.0
+    assert caplog.messages == [JUMP]
+
+
+@pytest.mark.parametrize("real_first", [True, False])
+def test_false_series_in_small_steps_does_not_win(harness, real_first):
+    harness.advance(120, harness.real)
+    steps = (min(50.0 + number, 99.0) for number in range(10_000))
+    both = [harness.real, lambda: harness.real(encode(20.5, next(steps), 100))]
+    harness.advance(3600, *(both if real_first else reversed(both)))
+    assert all(humidity <= 71.0 for humidity in harness.humidities())
+    assert len(harness.humidities()) <= 3  # then nobody can know which readings are real
+    harness.lines.clear()
+    harness.advance(720, harness.real)
+    assert set(harness.humidities()) == {50.0}
+
+
 def test_changed_values_that_stay_are_accepted_and_logged(harness, caplog):
     harness.advance(120, harness.real)
     harness.advance(720, false(harness))

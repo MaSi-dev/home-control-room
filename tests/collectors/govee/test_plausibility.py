@@ -53,8 +53,8 @@ def approach(start, end, minutes):
         pytest.param(approach(22, 27, 5), approach(50, 95, 3), 60, id="shower, slow refresh"),
         pytest.param(approach(21, 0, 4), approach(50, 25, 2), 2, id="window in winter"),
         pytest.param(approach(21, 0, 4), approach(50, 25, 2), 60, id="window, slow refresh"),
-        pytest.param(approach(24, -8, 4), approach(90, 20, 1), 2, id="bathroom to balcony"),
-        pytest.param(approach(-8, 24, 4), approach(85, 40, 1), 2, id="balcony to room"),
+        pytest.param(approach(27, 22, 5), approach(95, 50, 3), 60, id="after a shower"),
+        pytest.param(approach(24, -8, 8), approach(90, 20, 4), 60, id="balcony, slow sensor"),
     ],
 )
 def test_normal_changes_are_accepted(temperature, humidity, refresh, received_every):
@@ -65,6 +65,28 @@ def test_normal_changes_are_accepted(temperature, humidity, refresh, received_ev
         measured_at = seconds // refresh * refresh
         values = round(temperature(measured_at), 1), round(humidity(measured_at), 1)
         assert sensor.send(*values, after=received_every) is ACCEPTED, (seconds, values)
+
+
+@pytest.mark.parametrize("refresh", [2, 60])
+@pytest.mark.parametrize(
+    ("temperature", "humidity"),
+    [
+        pytest.param(approach(24, -8, 4), approach(90, 20, 1), id="bathroom to balcony"),
+        pytest.param(approach(-8, 24, 4), approach(85, 40, 1), id="balcony to room"),
+    ],
+)
+def test_moving_a_sensor_far_pauses_it_for_a_short_time(temperature, humidity, refresh):
+    """The price for limits that stop an imitator."""
+    sensor = Sensor()
+    sensor.repeat(300, temperature(0), humidity(0))
+    rejected = []
+    for seconds in range(0, HOUR, 2):
+        measured_at = seconds // refresh * refresh
+        values = round(temperature(measured_at), 1), round(humidity(measured_at), 1)
+        if sensor.send(*values) in (REJECTED, DISPUTED):
+            rejected.append(seconds)
+    assert rejected
+    assert rejected[-1] < 12 * 60
 
 
 def test_change_during_a_pause_is_accepted(known):
@@ -102,7 +124,94 @@ def test_numbers_that_a_computer_cannot_store_exactly():
     assert sensor.send(16.1, 32.2, after=0) is ACCEPTED
 
 
+@pytest.mark.parametrize("step", [0.1, 0.5, 1, 5])
+@pytest.mark.parametrize(
+    ("temperature", "humidity"), [(0.4, 0), (-0.4, 0), (0, 1), (0, -1)], ids=str
+)
+def test_small_steps_get_no_further_than_a_large_one(known, step, temperature, humidity):
+    """The limit counts from every reading, not only from the last one."""
+    changes = [0]
+    for number in range(1, 200):  # within 2 seconds
+        change = round(number * step, 1)
+        values = 20 + temperature * change, 50 + humidity * change
+        if known.send(*values, after=0.01) is ACCEPTED:
+            changes.append(change)
+    assert 20 - step <= max(changes) <= 20.4  # 20 % or 8 °C
+
+
+@pytest.mark.parametrize(
+    ("extreme", "opposite"),
+    [
+        ((28.0, 50.0), (19.9, 50.0)),
+        ((12.0, 50.0), (20.1, 50.0)),
+        ((20.0, 70.0), (20.0, 49.9)),
+        ((20.0, 30.0), (20.0, 50.1)),
+    ],
+)
+def test_short_extreme_value_still_counts(known, extreme, opposite):
+    """Also if other readings came right after it."""
+    assert known.send(after=11) is ACCEPTED
+    assert known.send(*extreme, after=0.1) is ACCEPTED
+    assert known.send(after=0.1) is ACCEPTED
+    assert known.send(*opposite, after=0.1) is DISPUTED
+
+
+def test_two_steps_within_a_second_do_not_replace_the_real_values(known):
+    assert known.send(20.0, 70.0, after=0.5) is ACCEPTED
+    assert known.send(20.0, 90.0, after=0.5) is REJECTED
+    for _ in range(HOUR):
+        assert known.send(after=0.5) is ACCEPTED
+        assert known.send(20.0, 90.0, after=0.5) is REJECTED
+
+
+@pytest.mark.parametrize(("per_minute", "accepted"), [(10, True), (20, False)])
+def test_changes_add_up_over_the_whole_time(known, per_minute, accepted):
+    verdicts = {known.send(20.0, 50 + per_minute * second / 60, after=1) for second in range(150)}
+    assert (verdicts == {ACCEPTED}) is accepted
+
+
+def test_flood_needs_no_memory(known):
+    """Only the extremes of each 10 seconds are kept, for 10 minutes."""
+    for _ in range(10_000):
+        known.send(after=0.1)
+    assert len(known.checks._trusted._slots) <= 62
+
+
 # --- Real and false readings at the same time ---
+
+
+@pytest.mark.parametrize("real_first", [True, False])
+@pytest.mark.parametrize("every", [2, 20, 60], ids=lambda every: f"real one every {every} s")
+@pytest.mark.parametrize("step", [0.1, 1, 5, 20])
+def test_imitator_with_small_steps_does_not_win(known, step, every, real_first):
+    """It moves away from the real values as far as it can, and then stays there."""
+    real = 50.0
+    false = accepted = real
+    for second in range(HOUR):
+        for is_real in (real_first, not real_first):
+            if is_real:
+                if second % every == 0:
+                    real = 50.0 + second // every % 2 / 10  # a normal small change
+                    known.send(20.0, real, after=0.25)
+                continue
+            false = min(accepted + step, 99.9)
+            verdict = known.send(20.0, false, after=0.25)
+            assert verdict is not NEW_STATE
+            if verdict is ACCEPTED:
+                accepted = false
+                # One step, and what the limit grows until the next real reading.
+                assert accepted - real <= 20.3 + 10 * every / 60
+        known.now += 0.5
+    known.repeat(660)
+    assert known.send() is ACCEPTED  # the real sensor is back soon after the attack
+
+
+def test_real_sensor_that_returns_after_false_steps_is_noticed(known):
+    """Without real readings in between, false ones can move away. But they do not stay trusted."""
+    for minute in range(1, 5):
+        assert known.send(20.0, 50.0 + 10 * minute, after=60) is ACCEPTED
+    assert known.send() is DISPUTED
+    assert known.send(20.0, 90.0) is REJECTED
 
 
 def test_single_false_reading_changes_nothing(known):
