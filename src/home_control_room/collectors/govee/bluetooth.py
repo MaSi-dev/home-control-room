@@ -4,8 +4,9 @@ Active scanning only: this module never connects to or pairs with a sensor.
 """
 
 import sys
+import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 from bleak import BleakScanner
@@ -18,8 +19,7 @@ from home_control_room.collectors.govee.decoder import GOVEE_COMPANY_ID
 
 SUPPORTED = sys.platform == "linux"
 
-# bleak uses this value if BlueZ has no signal strength, for example after it cleared
-# old data. That is not a new advertisement.
+# bleak uses this value if BlueZ has no signal strength.
 _NO_RSSI = -127
 
 
@@ -42,40 +42,58 @@ class NewDataFilter:
 
     bleak does not guarantee this. Therefore pyproject.toml locks the exact bleak version,
     and tests/collectors/govee/test_bluez_replay.py checks it against the real bleak code.
+
+    A limit that we accept: BlueZ always sends the data of all manufacturers together. If
+    a sensor sends data with another company ID, its last Govee data counts as new too.
     """
 
     # Limits the memory that a flood of invented device addresses can use.
     MAX_DEVICES = 1000
+    # BlueZ forgets devices that it no longer receives, by default after 30 seconds. After
+    # this time, the first data of a device cannot be a leftover from before the start.
+    LEFTOVER_PERIOD = 60.0  # seconds
 
-    def __init__(self) -> None:
-        self._last_data: OrderedDict[str, object] = OrderedDict()
+    def __init__(self, monotonic: Callable[[], float] = time.monotonic) -> None:
+        self._monotonic = monotonic
+        self._start = monotonic()
+        self._used_data: OrderedDict[str, object] = OrderedDict()
 
     def is_new(self, address: str, data: AdvertisementData) -> bool:
-        current = data.platform_data[1]["ManufacturerData"]
-        previous = self._last_data.pop(address, None)
-        self._last_data[address] = current
-        if len(self._last_data) > self.MAX_DEVICES:
-            self._last_data.popitem(last=False)
-        # The first data of a device may be a leftover from before the start, so it is
-        # skipped. The sensor sends the next one about 2 seconds later.
-        return previous is not None and current is not previous
+        """Return whether this data was not used yet."""
+        used = self._used_data.get(address)
+        if used is None and self._monotonic() - self._start < self.LEFTOVER_PERIOD:
+            # Possibly a leftover. The sensor sends its next data about 2 seconds later.
+            self.mark_used(address, data)
+            return False
+        return data.platform_data[1]["ManufacturerData"] is not used
+
+    def mark_used(self, address: str, data: AdvertisementData) -> None:
+        """Remember this data, so that a repetition does not count as new."""
+        self._used_data[address] = data.platform_data[1]["ManufacturerData"]
+        self._used_data.move_to_end(address)
+        if len(self._used_data) > self.MAX_DEVICES:
+            self._used_data.popitem(last=False)
 
 
 @asynccontextmanager
-async def bluetooth_source(handler: AdvertisementHandler) -> AsyncIterator[None]:
+async def bluetooth_source(
+    handler: AdvertisementHandler, *, monotonic: Callable[[], float] = time.monotonic
+) -> AsyncIterator[None]:
     """Scan for Govee sensors and pass each new advertisement to the handler."""
     if not SUPPORTED:
         raise BluetoothError("real sensors need Linux with BlueZ, use --simulate instead")
 
-    new_data = NewDataFilter()
+    new_data = NewDataFilter(monotonic)
 
     def on_change(device: BLEDevice, data: AdvertisementData) -> None:
         payload = data.manufacturer_data.get(GOVEE_COMPANY_ID)
         if payload is None or not new_data.is_new(device.address, data):
             return
         name = data.local_name or device.name
-        if name and data.rssi != _NO_RSSI:
-            handler(name, payload, data.rssi)
+        if not name or data.rssi == _NO_RSSI:
+            return  # still unused: the next event may bring the missing part
+        new_data.mark_used(device.address, data)
+        handler(name, payload, data.rssi)
 
     scanner = BleakScanner(
         on_change,

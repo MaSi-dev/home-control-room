@@ -102,12 +102,27 @@ def test_devices_are_tracked_separately():
 
 
 def test_memory_for_unknown_devices_is_limited():
-    new_data = bluetooth.NewDataFilter()
+    elapsed = 0.0
+    new_data = bluetooth.NewDataFilter(lambda: elapsed)
     for number in range(3 * new_data.MAX_DEVICES):
         new_data.is_new(f"device {number}", event()[1])
         new_data.is_new("real sensor", event()[1])  # keeps advertising during the flood
-    assert len(new_data._last_data) == new_data.MAX_DEVICES
-    assert new_data.is_new("real sensor", event()[1])
+        new_data.mark_used("real sensor", real := event()[1])
+    assert len(new_data._used_data) == new_data.MAX_DEVICES
+
+    # A sensor from before the flood and one that appears after it both still work.
+    elapsed = 100.0
+    new_data.mark_used("late sensor", late := event()[1])
+    for address, used in (("real sensor", real), ("late sensor", late)):
+        assert not new_data.is_new(address, used)
+        assert new_data.is_new(address, event()[1])
+    assert len(new_data._used_data) == new_data.MAX_DEVICES
+
+
+def test_data_waits_for_a_missing_name():
+    device, data = event(name=None, local_name=None)
+    named = SimpleNamespace(address=device.address, name=NAME)
+    assert receive(event(), (device, data), (named, data), (named, data)) == [(NAME, PAYLOAD, -60)]
 
 
 def test_advertised_name_wins_over_the_cached_device_name():
@@ -125,7 +140,7 @@ def test_device_name_is_used_if_the_advertisement_has_no_name():
         {"name": None, "local_name": None},
         {"company": 0x004C},
         {"payload": None},
-        {"rssi": -127},  # BlueZ cleared old data
+        {"rssi": -127},  # no signal strength
     ],
 )
 def test_irrelevant_events_are_ignored(irrelevant):
