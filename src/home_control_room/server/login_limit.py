@@ -51,11 +51,14 @@ def count(connection: psycopg.Connection, *, username: str, address: str) -> int
     }
     with connection.transaction():
         connection.execute("SELECT pg_advisory_xact_lock(%s)", [LOCK])
+        # Attempts from the future exist after the clock was set back. They would block all
+        # logins until that time comes again. This is after the lock, so all others are older.
+        connection.execute("DELETE FROM login_attempts WHERE attempted_at > clock_timestamp()")
         (seconds,) = connection.execute(_BLOCKED_FOR, parameters).fetchone()
         if seconds is not None:
-            # The clock of the Pi may have jumped.
-            seconds = min(max(seconds, 1), int(WINDOW.total_seconds()))
-            raise Refused("too_many_attempts", "Too many failed logins.", retry_after=seconds)
+            raise Refused(
+                "too_many_attempts", "Too many failed logins.", retry_after=max(seconds, 1)
+            )
         (identifier,) = connection.execute(
             "INSERT INTO login_attempts (attempted_at, address, username_hash) "
             "VALUES (clock_timestamp(), %(address)s, %(username)s) RETURNING id",
@@ -71,7 +74,9 @@ def forget(connection: psycopg.Connection, attempt: int) -> None:
 
 def delete_old(connection: psycopg.Connection) -> None:
     connection.execute(
-        "DELETE FROM login_attempts WHERE attempted_at <= clock_timestamp() - %s", [WINDOW]
+        "DELETE FROM login_attempts WHERE attempted_at <= clock_timestamp() - %s "
+        "OR attempted_at > clock_timestamp()",
+        [WINDOW],
     )
 
 

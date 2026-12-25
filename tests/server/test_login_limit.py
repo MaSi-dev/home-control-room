@@ -61,13 +61,30 @@ def test_refused_attempts_do_not_make_it_longer(app, owner):
     assert attempts(app, 1) == 1
 
 
-def test_a_clock_that_jumps_back_does_not_lock_for_long(app, owner):
-    attempts(app, 5)
+def test_the_clock_is_set_back(open_pool, add_user, passwords, owner):
+    """Attempts from the future must not lock anyone until that time comes again."""
+    add_user("alex", "admin")
+
+    def log_in(password):
+        return login.log_in(
+            open_pool, passwords, username="alex", password=password,
+            address="192.0.2.1", old_token=None,
+        )  # fmt: skip
+
+    def guess(count):
+        for _ in range(count):
+            with pytest.raises(Refused) as error:
+                log_in("invented wrong")
+        return error.value.code
+
+    assert guess(6) == "too_many_attempts"
     let_time_pass(owner, "-3 days")
-    with pytest.raises(Refused) as error:
-        attempts(app, 1)
-        login_limit.count(app, username="alex", address="192.0.2.1")
-    assert error.value.retry_after == 900
+    assert log_in("invented alex word").user.username == "alex"
+    # From now on, the limit works as always.
+    assert guess(5) == "wrong_login"
+    assert guess(1) == "too_many_attempts"
+    let_time_pass(owner, "15 minutes")
+    log_in("invented alex word")
 
 
 @pytest.mark.parametrize(
@@ -89,6 +106,9 @@ def test_old_attempts_are_deleted(app, owner):
     attempts(app, 1)
     login_limit.delete_old(app)
     assert owner.execute("SELECT count(*) FROM login_attempts").fetchone() == (1,)
+    let_time_pass(owner, "-3 days")
+    login_limit.delete_old(app)
+    assert owner.execute("SELECT count(*) FROM login_attempts").fetchone() == (0,)
 
 
 def test_user_names_are_only_stored_as_a_hash(app, owner):
