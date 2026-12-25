@@ -317,6 +317,9 @@ in_terminal() { quietly python3 "$REPO/tests/support/terminal.py" "$@"; }
 test_users() {
     echo "== Users"
     expect "everything of the API works" answers 200 "$ADDRESS" GET /api/health
+    expect "the web app is there" answers 200 "$ADDRESS" GET /
+    refuse "the tools that built it are not" in_docker exec "$(container api)" \
+        sh -c "command -v node || command -v npm"
     HOST_NAME=other.example expect "another name is refused" answers 400 "$ADDRESS" GET /api/health
     refuse "users need a terminal" quietly script create-admin </dev/null
     expect "create the first admin" in_terminal alex Alex "$ADMIN_PASSWORD" "$ADMIN_PASSWORD" \

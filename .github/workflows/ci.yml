@@ -75,7 +75,7 @@ jobs:
   web:
     name: Web app
     runs-on: ubuntu-latest # with Google Chrome
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: web
@@ -98,6 +98,13 @@ jobs:
         run: npm run build
       - name: Test in the browser
         run: npm run test:e2e
+      - name: Start the demo of the server
+        run: ../deploy/server.sh demo
+      - name: Test the web app with the real server
+        run: HCR_PASSWORD=$(<../secrets/demo/demo_admin_password) npm run test:e2e
+        env:
+          HCR_BASE_URL: http://localhost:8081
+          HCR_USERNAME: alex
 
   privacy:
     name: Search for private data

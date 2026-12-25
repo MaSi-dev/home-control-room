@@ -239,7 +239,7 @@ server is back.
 
 ### Install
 
-You need about 1 GB of space and Docker from Debian:
+You need about 1.5 GB of space and Docker from Debian:
 
 ```sh
 sudo apt install docker.io docker-compose
@@ -398,11 +398,14 @@ This starts the app with invented rooms and users. The backend is not needed: a 
 | Correct the formatting | `npm run format` |
 | Draw the icons again | `npm run icons` |
 
-The basic browser tests also run against a real backend. They change nothing there, and leave no
-files behind, because these would contain the password and the session:
+The basic browser tests also run against the real backend. They change nothing there, except that
+they log in and out, and leave no files behind, because these would contain the password and the
+session. With the [demo](#try-it-without-a-pi):
 
 ```sh
-HCR_BASE_URL=http://localhost:8000 HCR_USERNAME=alex HCR_PASSWORD=... npm run test:e2e
+../deploy/server.sh demo
+HCR_BASE_URL=http://localhost:8081 HCR_USERNAME=alex \
+    HCR_PASSWORD=$(<../secrets/demo/demo_admin_password) npm run test:e2e
 ```
 
 ## Development

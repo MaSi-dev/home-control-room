@@ -180,7 +180,7 @@ def change(
             "user.changed",
             actor=actor,
             target=user.target,
-            details={"username": user.username, **different},
+            details={"username": user.username, "changes": different},
         )
         return get(connection, user_id)
 

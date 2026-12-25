@@ -52,6 +52,13 @@ def latest(connection: psycopg.Connection) -> Iterator[dict]:
         yield from cursor.execute(_ROOMS, [SILENT_AFTER])
 
 
+def status(row: dict) -> str:
+    """Return the status of a room from `latest`. `suspicious` comes with part 4."""
+    if row["measured_at"] is None:
+        return "no_data"
+    return "silent" if row["silent"] else "ok"
+
+
 def exists(connection: psycopg.Connection, room_id: int) -> bool:
     return connection.execute("SELECT FROM rooms WHERE id = %s", [room_id]).fetchone() is not None
 

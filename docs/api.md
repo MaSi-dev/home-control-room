@@ -2,7 +2,7 @@
 
 The contract between the backend and the web app. The lead developer changes it first, then
 the code follows. The backend also creates an exact description in the OpenAPI format,
-`docs/openapi.json`. The web app takes its TypeScript types from that file.
+`docs/openapi.json`. The types in `web/src/api/types.ts` are written by hand and must match it.
 
 ## General
 
@@ -267,8 +267,8 @@ the same after an interruption.
 Details never contain passwords, tokens, network addresses or the text of comments.
 
 - `user.created` has `username` and `role`.
-- `user.changed` has `username`, and for each field that is different the old and the new value:
-  `{"username": "sam", "role": ["resident", "admin"], "active": [true, false]}`.
+- `user.changed` has `username` and `changes`, with the old and the new value of each field that
+  is different: `{"username": "sam", "changes": {"role": ["resident", "admin"]}}`.
 - `login.failed` has `actor: null`. If the user exists, `target` is the user and the details have
   `username`. Otherwise `target` is `null` and the details are empty, because people sometimes
   type their password into the wrong field.

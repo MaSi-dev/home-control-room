@@ -32,7 +32,7 @@ def test_everything_that_happens_is_in_the_log(api, admin, resident):
         (sam, "logout", "user:2", {}),
         (alex, "user.created", "user:3", {"username": "kim", "role": "resident"}),
         (alex, "user.changed", "user:3",
-         {"username": "kim", "role": ["resident", "admin"], "active": [True, False]}),
+         {"username": "kim", "changes": {"role": ["resident", "admin"], "active": [True, False]}}),
         (alex, "password.reset", "user:2", {}),
         (alex, "password.changed", "user:1", {}),
     ]  # fmt: skip

@@ -226,6 +226,7 @@ export const en = {
       "ticket.changed": "changed a ticket",
       "ticket.commented": "commented on a ticket",
       "ticket.closed": "closed a ticket",
+      "demo.created": "created the data of this demo",
     },
     details: {
       username: "User name",

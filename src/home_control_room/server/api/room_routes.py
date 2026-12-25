@@ -30,16 +30,11 @@ def get_rooms(current: Resident, pool: Database) -> RoomList:
 
 
 def _room(row: dict) -> Room:
-    if row["measured_at"] is None:
-        status, latest = "no_data", None
-    else:
-        status = "silent" if row["silent"] else "ok"
-        latest = Reading.model_validate(row)
     return Room(
         id=row["id"],
         name=row["name"],
-        status=status,
-        latest=latest,
+        status=rooms.status(row),
+        latest=None if row["measured_at"] is None else Reading.model_validate(row),
         limits=DEFAULT_LIMITS,
         open_ticket=None,
     )
