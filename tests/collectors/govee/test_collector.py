@@ -1,6 +1,8 @@
+import inspect
 import itertools
 import json
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -83,14 +85,55 @@ def test_no_line_without_a_new_advertisement(harness):
     assert len(harness.lines) == 1
 
 
-def test_one_line_per_sensor_with_the_latest_values():
+def test_each_room_reports_its_own_latest_values():
     harness = Harness({BEDROOM: "bedroom", BATHROOM: "bathroom"})
-    harness.collector.handle(BEDROOM, bytes.fromhex("0080D0EC4B00"), -50)
-    harness.advance(60, sending=[BEDROOM, BATHROOM])
-    assert [(line["room"], line["temperature"]) for line in harness.lines] == [
-        ("bedroom", 20.5),
-        ("bathroom", 20.5),
+    harness.advance(10, sending=[BEDROOM, BATHROOM])
+    harness.collector.handle(BATHROOM, bytes.fromhex("0080D0EC4B00"), -80)
+    harness.advance(10)
+    harness.collector.handle(BEDROOM, VALID, -50)
+    harness.advance(40)
+    assert harness.lines == [
+        {
+            "time": "2030-01-01T00:00:20Z",
+            "room": "bedroom",
+            "temperature": 20.5,
+            "humidity": 14.9,
+            "battery": 100,
+            "rssi": -50,
+        },
+        {
+            "time": "2030-01-01T00:00:10Z",
+            "room": "bathroom",
+            "temperature": -5.3,
+            "humidity": 48.4,
+            "battery": 75,
+            "rssi": -80,
+        },
     ]
+
+
+def test_invalid_data_does_not_discard_an_earlier_valid_reading(harness):
+    harness.advance(30, sending=[BEDROOM])
+    harness.advance(30, sending=[BEDROOM], payload=SENSOR_ERROR)
+    assert [line["time"] for line in harness.lines] == ["2030-01-01T00:00:30Z"]
+
+
+def test_defaults_print_utc_time_to_stdout(capsys):
+    collector = Collector({BEDROOM: "bedroom"}, report_interval=1e-9)
+    before = datetime.now(UTC).replace(microsecond=0)
+    collector.handle(BEDROOM, VALID, -60)
+    after = datetime.now(UTC)
+    collector.tick()
+
+    captured = capsys.readouterr()
+    assert captured.out.endswith("}\n")
+    line = json.loads(captured.out)
+    assert line["time"].endswith("Z")
+    assert before <= datetime.fromisoformat(line["time"]) <= after
+
+
+def test_default_clock_ignores_changes_of_the_wall_clock():
+    assert inspect.signature(Collector).parameters["monotonic"].default is time.monotonic
 
 
 def test_rhythm_recovers_after_a_long_pause(harness):
@@ -153,6 +196,36 @@ def test_sensor_never_seen_warns_once_and_logs_the_first_contact(harness, caplog
     harness.advance(60, sending=[BEDROOM])
     assert caplog.messages[1:] == ["bedroom: sensor is back"]
     assert len(harness.lines) == 1
+
+
+def test_warning_does_not_need_a_tick_at_the_exact_second(harness, caplog):
+    harness.elapsed = 599.9
+    harness.collector.tick()
+    assert caplog.messages == []
+    harness.elapsed = 604.2
+    harness.collector.tick()
+    assert caplog.messages == ["bedroom: sensor has not been seen since the start 10 minutes ago"]
+
+
+@pytest.mark.parametrize(
+    ("seen", "warning"),
+    [
+        (True, "bedroom: sensor has been silent for 10 minutes"),
+        (False, "bedroom: sensor has not been seen since the start 10 minutes ago"),
+    ],
+)
+def test_return_before_the_next_tick_still_warns(harness, caplog, seen, warning):
+    if seen:
+        harness.collector.handle(BEDROOM, VALID, -60)
+    harness.elapsed = 599.99
+    harness.collector.tick()
+    assert caplog.messages == []
+
+    harness.elapsed = 600.5
+    harness.collector.handle(BEDROOM, VALID, -60)
+    harness.elapsed = 600.99
+    harness.collector.tick()
+    assert caplog.messages == [warning, "bedroom: sensor is back"]
 
 
 def test_only_the_silent_sensor_warns(caplog):

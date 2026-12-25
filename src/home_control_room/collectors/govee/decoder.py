@@ -14,7 +14,7 @@ from dataclasses import dataclass
 GOVEE_COMPANY_ID = 0xEC88
 
 PAYLOAD_LENGTH = 6
-# Measuring range of the H5075.
+# Our own plausibility limits for a home, not the measuring range of the sensor.
 MIN_TEMPERATURE = -20.0
 MAX_TEMPERATURE = 60.0
 

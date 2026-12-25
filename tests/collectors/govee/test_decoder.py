@@ -30,6 +30,11 @@ def test_temperature_limits(tenths, valid):
             decode(payload)
 
 
+@pytest.mark.parametrize("battery", [0, 1, 100])
+def test_battery_limits(battery):
+    assert decode(bytes([0, 0x03, 0x21, 0x5D, battery, 0])).battery == battery
+
+
 @pytest.mark.parametrize(
     ("payload", "message"),
     [

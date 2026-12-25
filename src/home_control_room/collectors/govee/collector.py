@@ -74,8 +74,11 @@ class Collector:
         if sensor is None:
             return
 
+        now = self._monotonic()
+        # The limit may have passed since the last tick, so check before resetting the time.
+        self._check_silence(sensor, now)
         # Every advertisement counts as a sign of life, even if the values are unchanged.
-        sensor.last_seen = self._monotonic()
+        sensor.last_seen = now
         sensor.seen = True
         if sensor.silent:
             sensor.silent = False
@@ -101,7 +104,8 @@ class Collector:
             # Keep a steady rhythm, but skip intervals that were missed completely.
             missed = (now - self._next_report) // self._report_interval
             self._next_report += (missed + 1) * self._report_interval
-        self._check_silence(now)
+        for sensor in self._sensors:
+            self._check_silence(sensor, now)
 
     def _report(self) -> None:
         for sensor in self._sensors:
@@ -123,20 +127,17 @@ class Collector:
                 )
             )
 
-    def _check_silence(self, now: float) -> None:
-        for sensor in self._sensors:
-            if sensor.silent or now - sensor.last_seen < self._silence_limit:
-                continue
-            sensor.silent = True
-            minutes = self._silence_limit / 60
-            if sensor.seen:
-                logger.warning("%s: sensor has been silent for %g minutes", sensor.room, minutes)
-            else:
-                logger.warning(
-                    "%s: sensor has not been seen since the start %g minutes ago",
-                    sensor.room,
-                    minutes,
-                )
+    def _check_silence(self, sensor: _Sensor, now: float) -> None:
+        if sensor.silent or now - sensor.last_seen < self._silence_limit:
+            return
+        sensor.silent = True
+        minutes = self._silence_limit / 60
+        if sensor.seen:
+            logger.warning("%s: sensor has been silent for %g minutes", sensor.room, minutes)
+        else:
+            logger.warning(
+                "%s: sensor has not been seen since the start %g minutes ago", sensor.room, minutes
+            )
 
 
 async def run(collector: Collector, source: Source, *, tick_interval: float = 1.0) -> None:
