@@ -1,8 +1,15 @@
 /* Phone first: the menu is at the bottom, where the thumb is. All widths are in em, so that a
    larger text size gets the layout for less space. */
+:root {
+  --menu: calc(4.25rem + env(safe-area-inset-bottom)); /* what the fixed menu covers */
+
+  /* The browser scrolls to the focused element, and it must not stop behind the menu. */
+  scroll-padding-bottom: calc(var(--menu) + 0.5rem);
+}
+
 .shell {
   min-height: 100dvh;
-  padding-bottom: calc(4.25rem + env(safe-area-inset-bottom));
+  padding-bottom: var(--menu);
 }
 
 main {
@@ -288,10 +295,6 @@ nav a:active .icon {
 /* Very large text on a small phone: a fixed menu would cover too much of the page, so it stands
    at the top and scrolls away. */
 @media (max-width: 17em) {
-  .shell {
-    padding-bottom: 0;
-  }
-
   nav {
     position: static;
     padding-top: env(safe-area-inset-top);
@@ -321,17 +324,26 @@ nav a:active .icon {
     width: 2.25rem;
   }
 
-  .shell {
-    padding-bottom: calc(3rem + env(safe-area-inset-bottom));
+  :root {
+    --menu: calc(3rem + env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 17em) {
+  :root {
+    --menu: 0rem;
   }
 }
 
 /* Tablet: the menu moves to the side. */
 @media (min-width: 48em) {
+  :root {
+    --menu: 0rem;
+  }
+
   .shell {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
-    padding-bottom: 0;
   }
 
   nav {

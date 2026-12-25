@@ -1,11 +1,19 @@
 import AxeBuilder from "@axe-core/playwright";
-import { POLICY } from "../../mock/server.ts";
 import { expect, LOGIN, logIn, test } from "./fixtures.ts";
 
 /**
  * These tests also run against the real backend, with any number of rooms. They must not change
  * anything there, except for sessions.
  */
+
+/**
+ * Written down again on purpose. If someone makes the policy of a server weaker, this test must
+ * notice it, and so it cannot take the text from there.
+ */
+const POLICY =
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+  "connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; " +
+  "base-uri 'none'; form-action 'self'; object-src 'none'";
 
 test.beforeEach(async ({ page, server }) => {
   if (server.running) server.api.reset();

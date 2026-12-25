@@ -71,6 +71,8 @@ export function createFormat(locale: string) {
     weekday: (at: number) => weekday.format(at),
     /** "Sat 15", without the comma and the dots of Intl, because the axis has little space. */
     weekdayAndDay: (at: number) => `${weekday.format(at)} ${new Date(at).getDate()}`,
+    /** "Sat 14:00". The last 24 hours have the same time twice, but never the same day. */
+    weekdayAndTime: (at: number) => `${weekday.format(at)} ${timeText(at)}`,
     shortDate: (at: number) => shortDate.format(at),
     day: (at: number) => day.format(at),
     longDay: (at: number) => longDay.format(at),

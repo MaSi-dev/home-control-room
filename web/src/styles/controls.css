@@ -279,6 +279,12 @@ body:has(dialog[open]) {
   overflow: hidden;
 }
 
+@media (max-width: 17em) {
+  .dialog {
+    padding: 1rem 0.875rem;
+  }
+}
+
 @media (min-width: 48em) {
   .dialog {
     padding: 1.75rem;

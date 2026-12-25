@@ -2,7 +2,8 @@ import { useEffect, useRef } from "preact/hooks";
 
 /**
  * Calls `load` now, then every `interval` milliseconds while the app is visible, and at once
- * when it comes back to the front or gets its connection back.
+ * when it comes back to the front or gets its connection back. `load` can answer with another
+ * number of milliseconds for the next time.
  */
 export function startPolling(load: () => Promise<unknown>, interval: number): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -13,12 +14,13 @@ export function startPolling(load: () => Promise<unknown>, interval: number): ()
     clearTimeout(timer);
     if (running || stopped || document.hidden) return;
     running = true;
+    let next: unknown;
     try {
-      await load();
+      next = await load();
     } finally {
       running = false;
       // Only after the answer, so a slow server is never asked twice at the same time.
-      if (!stopped) timer = setTimeout(run, interval);
+      if (!stopped) timer = setTimeout(run, typeof next === "number" ? next : interval);
     }
   }
 

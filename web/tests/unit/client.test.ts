@@ -139,7 +139,39 @@ describe("a lost session", () => {
     await client.login({ username: "alex", password: "invented" });
     answerLate(refusal(401, "not_logged_in"));
     await old;
-    expect(onSession).toHaveBeenLastCalledWith(session(1, "invented-b"), "answer");
+    expect(onSession).toHaveBeenLastCalledWith(session(1, "invented-b"), "login");
+  });
+
+  it("does not come back with a late answer from before the logout", async () => {
+    let answerLate = (_: Response) => {};
+    const late = new Promise<Response>((resolve) => {
+      answerLate = resolve;
+    });
+    const { client, onSession } = setUp(
+      json(session()),
+      () => late,
+      new Response(null, { status: 204 }),
+    );
+    await client.loadSession();
+    const old = client.loadSession();
+    await client.logout();
+    answerLate(json(session()));
+    expect(await old).toBeNull();
+    expect(onSession).toHaveBeenLastCalledWith(null, "logout");
+  });
+
+  it("believes the newest answer, in whatever order they arrive", async () => {
+    let answerLate = (_: Response) => {};
+    const late = new Promise<Response>((resolve) => {
+      answerLate = resolve;
+    });
+    const { client, onSession } = setUp(json(session(1)), () => late, json(session(2)));
+    await client.loadSession();
+    const old = client.loadSession();
+    await client.loadSession();
+    answerLate(json(session(1)));
+    expect((await old)?.user.id).toBe(2);
+    expect(onSession).toHaveBeenLastCalledWith(session(2), "answer");
   });
 
   it("is not the same as a wrong password in the account", async () => {
@@ -156,11 +188,22 @@ describe("a lost session", () => {
     const { client, onSession } = setUp(json(session()), refusal(401, "not_logged_in"));
     await client.loadSession();
     await client.logout();
-    expect(onSession).toHaveBeenLastCalledWith(null, "answer");
+    expect(onSession).toHaveBeenLastCalledWith(null, "logout");
   });
 });
 
 describe("errors", () => {
+  it("asks who we are if something is suddenly forbidden", async () => {
+    const { client, onSession } = setUp(
+      json(session(1)),
+      refusal(403, "forbidden"),
+      json(session(2, "invented-b")),
+    );
+    await client.loadSession();
+    expect((await failure(client.users())).code).toBe("forbidden");
+    expect(onSession).toHaveBeenLastCalledWith(session(2, "invented-b"), "answer");
+  });
+
   it("asks for the session again if the password became temporary", async () => {
     const { client, calls } = setUp(
       json(session()),

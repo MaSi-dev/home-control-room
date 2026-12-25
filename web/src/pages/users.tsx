@@ -2,18 +2,10 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { ApiError } from "../api/client.ts";
 import type { Role, SessionUser, User, UserChangeRequest } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
-import { checkPassword, generatePassword } from "../lib/password.ts";
+import { generatePassword } from "../lib/password.ts";
 import { api } from "../state/session.ts";
 import { Dialog } from "../ui/dialog.tsx";
-import {
-  Choices,
-  Field,
-  type FieldErrors,
-  Form,
-  fieldText,
-  SubmitButton,
-  useAction,
-} from "../ui/form.tsx";
+import { Choices, checkText, Field, Form, SubmitButton, useAction } from "../ui/form.tsx";
 import { PlusIcon } from "../ui/icons.tsx";
 import { LoadError, Loading, PageTitle } from "../ui/page.tsx";
 
@@ -21,7 +13,7 @@ type Open =
   | { dialog: "add" }
   | { dialog: "edit"; user: User }
   | { dialog: "reset"; user: User }
-  | { dialog: "hand-over"; name: string; username: string; password: string }
+  | { dialog: "hand-over"; user: User; password: string }
   | null;
 
 export function UsersPage({ me }: { me: SessionUser }) {
@@ -104,12 +96,7 @@ export function UsersPage({ me }: { me: SessionUser }) {
         <AddDialog
           onClose={close}
           onDone={(user, password) => {
-            setOpen({
-              dialog: "hand-over",
-              name: user.display_name,
-              username: user.username,
-              password,
-            });
+            setOpen({ dialog: "hand-over", user, password });
             void load();
           }}
         />
@@ -132,17 +119,19 @@ export function UsersPage({ me }: { me: SessionUser }) {
           user={open.user}
           onClose={close}
           onDone={(password) => {
-            setOpen({
-              dialog: "hand-over",
-              name: open.user.display_name,
-              username: open.user.username,
-              password,
-            });
+            setOpen({ dialog: "hand-over", user: open.user, password });
             void load();
           }}
         />
       )}
-      {open?.dialog === "hand-over" && <HandOverDialog {...open} onClose={close} />}
+      {open?.dialog === "hand-over" && (
+        <HandOverDialog
+          user={open.user}
+          password={open.password}
+          onClose={close}
+          onActivated={load}
+        />
+      )}
     </>
   );
 }
@@ -156,14 +145,11 @@ function AddDialog(props: { onClose: () => void; onDone: (user: User, password: 
   const action = useAction();
   const created = useRef<User | null>(null);
 
-  function check(): FieldErrors {
-    const problem = checkPassword(password);
-    return {
-      ...checkName(name, t.fields.display_name),
-      ...(!/^[a-z0-9._-]{3,32}$/.test(username) && { username: t.fields.username }),
-      ...(problem && { password: fieldText(t, "password", problem) }),
-    };
-  }
+  const check = () => ({
+    ...checkText(t, "display_name", name.trim()),
+    ...checkText(t, "username", username),
+    ...checkText(t, "password", password),
+  });
 
   return (
     <Dialog title={t.users.addTitle} onClose={props.onClose}>
@@ -234,7 +220,7 @@ function EditDialog(props: {
     <Dialog title={t.users.editTitle(user.display_name)} onClose={props.onClose}>
       <Form
         action={action}
-        check={() => checkName(name, t.fields.display_name)}
+        check={() => checkText(t, "display_name", name.trim())}
         send={send}
         onDone={() => props.onDone(saved.current)}
       >
@@ -285,10 +271,7 @@ function ResetDialog(props: {
       <p class="lead">{t.users.resetText}</p>
       <Form
         action={action}
-        check={(): FieldErrors => {
-          const problem = checkPassword(password);
-          return problem ? { password: fieldText(t, "password", problem) } : {};
-        }}
+        check={() => checkText(t, "password", password)}
         send={() => api.resetPassword(props.user.id, { password })}
         onDone={() => props.onDone(password)}
       >
@@ -309,20 +292,49 @@ function ResetDialog(props: {
 
 /** The only moment in which the password can still be read. */
 function HandOverDialog(props: {
-  name: string;
-  username: string;
+  user: User;
   password: string;
   onClose: () => void;
+  onActivated: () => void;
 }) {
   const { t } = useLanguage();
+  const { id, username, display_name: name } = props.user;
+  // The password of an inactive user can be reset too, but this alone does not let them in.
+  const [active, setActive] = useState(props.user.active);
+  const action = useAction();
   const [copied, setCopied] = useState(false);
+  const done = useRef<HTMLButtonElement>(null);
   return (
-    <Dialog title={t.users.handOver(props.name)} onClose={props.onClose}>
+    <Dialog
+      title={active ? t.users.handOver(name) : t.users.inactiveTitle(name)}
+      onClose={props.onClose}
+    >
+      {!props.user.active && (
+        <div class="activate">
+          <p role="status">{active ? `${t.users.handOver(name)}.` : t.users.inactiveText(name)}</p>
+          {!active && (
+            <button
+              type="button"
+              class="button"
+              aria-disabled={action.busy}
+              onClick={async () => {
+                if (!(await action.run(() => api.changeUser(id, { active: true })))) return;
+                setActive(true);
+                done.current?.focus(); // this button is gone now
+                props.onActivated();
+              }}
+            >
+              {action.busy ? t.saving : t.users.activate}
+            </button>
+          )}
+        </div>
+      )}
+      <div role="alert">{action.message && <p class="form-error">{action.message}</p>}</div>
       <p class="lead">{t.users.handOverText}</p>
       <dl class="credentials">
         <div>
           <dt>{t.users.username}</dt>
-          <dd>{props.username}</dd>
+          <dd>{username}</dd>
         </div>
         <div>
           <dt>{t.users.tempPasswordLabel}</dt>
@@ -342,17 +354,12 @@ function HandOverDialog(props: {
             <span role="status">{copied ? t.users.copied : t.users.copy}</span>
           </button>
         )}
-        <button type="button" class="button primary" onClick={props.onClose}>
+        <button ref={done} type="button" class="button primary" onClick={props.onClose}>
           {t.users.done}
         </button>
       </div>
     </Dialog>
   );
-}
-
-function checkName(name: string, text: string): FieldErrors {
-  const length = [...name.trim()].length;
-  return length < 1 || length > 60 ? { display_name: text } : {};
 }
 
 interface InputProps<Value> {

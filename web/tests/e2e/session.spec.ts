@@ -29,7 +29,7 @@ test("a temporary password must be changed before anything else", async ({
 
   await page.getByLabel("Repeat new password").fill(next);
   await save.click();
-  await expect(page.getByRole("alert")).toHaveText("This is not your current password.");
+  await expect(page.getByText("This is not your current password.")).toBeVisible();
   expect(mock.requests.filter((one) => one === "GET /api/rooms")).toEqual([]);
 
   await page.getByLabel("Temporary password").fill(LOGINS.temporary.password);
@@ -129,4 +129,20 @@ test("an unknown page and an unknown room say so", async ({ page, openAs }) => {
   await expect(page.getByRole("heading", { name: "This page does not exist" })).toBeVisible();
   await page.goto("/#/rooms/99");
   await expect(page.getByRole("heading", { name: "This room does not exist" })).toBeVisible();
+});
+
+test("a failed logout is not silent, also with a temporary password", async ({
+  page,
+  mock,
+  openAs,
+  expectProblem,
+}) => {
+  expectProblem(/503 .*\/api\/session/);
+  await openAs("temporary");
+  mock.failure = "unavailable";
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "problem right now" })).toBeVisible();
+  mock.failure = null;
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect(page.getByRole("heading", { name: "Log in" })).toBeVisible();
 });

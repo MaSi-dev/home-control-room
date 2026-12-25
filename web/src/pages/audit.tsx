@@ -106,7 +106,7 @@ function Entry({ entry, target }: { entry: AuditEntry; target: string }) {
   const known = Object.hasOwn(t.audit.actions, action);
   const text = known ? t.audit.actions[action as keyof typeof t.audit.actions] : action;
   const own = actor !== null && entry.target === `user:${actor.id}`;
-  const details = Object.entries(entry.details).map(
+  const details = flatDetails(entry.details).map(
     ([key, value]) => `${detailName(t, key)}: ${detailText(t, key, value)}`,
   );
   return (
@@ -124,6 +124,15 @@ function Entry({ entry, target }: { entry: AuditEntry; target: string }) {
         {details.length > 0 && <p class="quiet">{details.join(", ")}</p>}
       </div>
     </li>
+  );
+}
+
+/** A change has its fields one level deeper: `{"username": "sam", "changes": {"role": [..]}}`. */
+function flatDetails(details: AuditEntry["details"]): [string, unknown][] {
+  return Object.entries(details).flatMap(([key, value]) =>
+    key === "changes" && typeof value === "object" && value !== null && !Array.isArray(value)
+      ? Object.entries(value)
+      : [[key, value] as [string, unknown]],
   );
 }
 

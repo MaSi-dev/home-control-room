@@ -51,6 +51,9 @@ describe("dictionaries", () => {
     expect(en.overview.rooms(1)).toBe("1 room");
     expect(en.overview.rooms(2)).toBe("2 rooms");
     expect(de.overview.rooms(1)).toBe("1 Raum");
+    expect(en.overview.attention(1)).toBe("1 room needs a look");
+    expect(de.overview.attention(1)).toBe("1 Raum braucht Aufmerksamkeit");
+    expect(de.overview.attention(5)).toBe("5 Räume brauchen Aufmerksamkeit");
     expect(de.tooManyAttempts(1)).toContain("1 Minute ");
     expect(de.tooManyAttempts(2)).toContain("2 Minuten ");
   });

@@ -15,7 +15,7 @@ import { FirstPasswordPage } from "./pages/password.tsx";
 import { RoomPage } from "./pages/room.tsx";
 import { UsersPage } from "./pages/users.tsx";
 import { isOld, loadRooms, REFRESH, roomsState } from "./state/rooms.ts";
-import { checkSession, sessionState } from "./state/session.ts";
+import { checkSession, personOf, sessionState } from "./state/session.ts";
 import { AccountIcon, LogIcon, Mark, OfflineIcon, RoomsIcon, UsersIcon } from "./ui/icons.tsx";
 import { Loading, PageTitle } from "./ui/page.tsx";
 
@@ -37,12 +37,15 @@ export function App() {
           <LoginPage expired={state.expired} />
         </>
       );
-    case "active":
-      return state.session.user.must_change_password ? (
-        <FirstPasswordPage user={state.session.user} />
+    case "active": {
+      const { user } = state.session;
+      // With the key, nothing of one person stays for the next: no list, dialog or typed text.
+      return user.must_change_password ? (
+        <FirstPasswordPage key={personOf(user)} user={user} />
       ) : (
-        <Shell session={state.session} />
+        <Shell key={personOf(user)} session={state.session} />
       );
+    }
   }
 }
 

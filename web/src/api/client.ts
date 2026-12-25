@@ -38,10 +38,16 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Why the session is reported. `login`, `logout` and `password` happened in this tab, so other
+ * tabs must hear of them. `answer` is only what the server said.
+ */
+export type SessionReason = "login" | "logout" | "password" | "answer" | "expired";
+
 interface Options {
   fetch: typeof fetch;
-  /** The session changed (login, new password, fresh CSRF token) or is gone. */
-  onSession: (session: Session | null, reason: "answer" | "expired") => void;
+  /** The server told us who we are, or that nobody is logged in any more. */
+  onSession: (session: Session | null, reason: SessionReason) => void;
 }
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -52,10 +58,19 @@ const TIMEOUT = 15_000;
 export function createClient({ fetch, onSession }: Options) {
   // Only in memory: the token must not be readable after the page is closed.
   let session: Session | null = null;
+  /** The newest question who we are, or what a login or logout has answered since. */
+  let newest: Promise<Session | null> = Promise.resolve(null);
 
-  function setSession(next: Session | null, reason: "answer" | "expired" = "answer") {
-    session = next;
-    onSession(next, reason);
+  function setSession(next: Session | null, reason: SessionReason) {
+    // The same object as long as nothing changed, because `request` compares it.
+    if (JSON.stringify(next) !== JSON.stringify(session)) session = next;
+    onSession(session, reason);
+  }
+
+  /** A login, logout or new password. Older questions who we are do not count any more. */
+  function decide(next: Session | null, reason: SessionReason) {
+    newest = Promise.resolve(next);
+    setSession(next, reason);
   }
 
   async function send<Answer>(method: Method, path: string, body?: unknown): Promise<Answer> {
@@ -97,8 +112,10 @@ export function createClient({ fetch, onSession }: Options) {
       if (!(error instanceof ApiError)) throw error;
       // A late answer to an old request must not end a session that is newer than the request.
       const current = before === session;
-      if (error.code === "not_logged_in" && current) setSession(null, "expired");
-      if (error.code === "password_change_required" && current) await loadSession();
+      if (error.code === "not_logged_in" && current) decide(null, "expired");
+      // Then the session is not the one we know: another role, or even another person.
+      const surprise = error.code === "password_change_required" || error.code === "forbidden";
+      if (surprise && current) await loadSession();
       if (error.code === "csrf" && before) {
         // Another tab logged in again and got a new token. The server refused the request
         // before doing anything, so it is safe to send it once more, but only as the same user.
@@ -109,22 +126,36 @@ export function createClient({ fetch, onSession }: Options) {
     }
   }
 
-  async function loadSession(): Promise<Session | null> {
+  function loadSession(): Promise<Session | null> {
+    const mine: Promise<Session | null> = askWhoWeAre().then(
+      (answer) => {
+        // A late answer must not bring back a person who has logged out in the meantime.
+        if (newest !== mine) return newest;
+        setSession(answer, answer === null && session ? "expired" : "answer");
+        return session;
+      },
+      (error) => {
+        if (newest !== mine) return newest;
+        throw error;
+      },
+    );
+    newest = mine;
+    return mine;
+  }
+
+  async function askWhoWeAre(): Promise<Session | null> {
     try {
-      const answer = await send<Session>("GET", "/session");
-      setSession(answer);
-      return answer;
+      return await send<Session>("GET", "/session");
     } catch (error) {
-      if (!(error instanceof ApiError) || error.code !== "not_logged_in") throw error;
-      setSession(null, session ? "expired" : "answer");
-      return null;
+      if (error instanceof ApiError && error.code === "not_logged_in") return null;
+      throw error;
     }
   }
 
   return {
     loadSession,
     async login(body: LoginRequest) {
-      setSession(await send<Session>("POST", "/session", body));
+      decide(await send<Session>("POST", "/session", body), "login");
     },
     async logout() {
       try {
@@ -133,10 +164,10 @@ export function createClient({ fetch, onSession }: Options) {
         // Without a session we already are where we wanted to be.
         if (!(error instanceof ApiError) || error.code !== "not_logged_in") throw error;
       }
-      setSession(null);
+      decide(null, "logout");
     },
     async changePassword(body: PasswordChangeRequest) {
-      setSession(await request<Session>("PUT", "/me/password", body));
+      decide(await request<Session>("PUT", "/me/password", body), "password");
     },
     rooms: () => request<RoomList>("GET", "/rooms"),
     history: (room: number, range: HistoryRange) =>

@@ -19,21 +19,21 @@ const DAY = 24 * HOUR;
 /** "Now" when the mock starts. Invented readings use the years from 2029 to 2039. */
 export const START = Date.UTC(2030, 5, 15, 12, 0, 30);
 
-interface SimulatedRoom {
+export interface SimulatedRoom {
   id: number;
   name: string;
   temperature: number;
   humidity: number;
   battery: number;
   rssi: number;
-  /** Time without readings, in milliseconds before "now". */
+  /** Time without readings, in milliseconds before `START`. `to: 0` means until today. */
   gaps: { from: number; to: number }[];
   suspicious?: boolean;
   empty?: boolean;
   shower?: boolean;
 }
 
-const ROOMS: SimulatedRoom[] = [
+export const ROOMS: readonly SimulatedRoom[] = [
   {
     id: 3,
     name: "bathroom",
@@ -173,7 +173,7 @@ function hasReading(room: SimulatedRoom, time: number): boolean {
 
 function latestReading(room: SimulatedRoom, now: number): Reading | null {
   let time = Math.floor(now / MINUTE) * MINUTE;
-  const oldest = time - DAY;
+  const oldest = time - 40 * DAY;
   while (time > oldest && !hasReading(room, time)) time -= MINUTE;
   if (time <= oldest) return null;
   const { temperature, humidity } = valuesAt(room, time);
@@ -196,8 +196,8 @@ export function iso(time: number): string {
   return new Date(time).toISOString().replace(/\.\d+Z$/, "Z");
 }
 
-export function simulatedRooms(now: number): Room[] {
-  return ROOMS.map((room) => {
+export function simulatedRooms(rooms: readonly SimulatedRoom[], now: number): Room[] {
+  return rooms.map((room) => {
     const latest = latestReading(room, now);
     return {
       id: room.id,
@@ -210,12 +210,11 @@ export function simulatedRooms(now: number): Room[] {
   });
 }
 
-export function simulatedHistory(id: number, range: HistoryRange, now: number): History | null {
-  const room = ROOMS.find((one) => one.id === id);
-  if (!room) return null;
+export function simulatedHistory(room: SimulatedRoom, range: HistoryRange, now: number): History {
   const { days, seconds } = STEPS[range];
   const step = seconds * 1000;
-  const to = Math.ceil(now / step) * step;
+  // Full steps in UTC, and the last one is the step that is running now.
+  const to = (Math.floor(now / step) + 1) * step;
   const from = to - days * DAY;
   const points: HistoryPoint[] = [];
   for (let start = from; start < to; start += step) {

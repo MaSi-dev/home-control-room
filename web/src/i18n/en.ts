@@ -57,7 +57,8 @@ export const en = {
   overview: {
     title: "Rooms",
     allFine: "All rooms are fine",
-    attention: (count: number) => `${count} rooms need a look`,
+    attention: (count: number) =>
+      count === 1 ? "1 room needs a look" : `${count} rooms need a look`,
     oneIssue: (room: string, issue: string) => `${room}: ${issue}`,
     notCurrent: "No current values",
     rooms: (count: number) => (count === 1 ? "1 room" : `${count} rooms`),
@@ -131,7 +132,7 @@ export const en = {
     averageOf: (value: string) => `Average ${value}`,
     fromTo: (from: string, to: string) => `${from} to ${to}`,
     now: "Now",
-    last: "Last",
+    averageIn: (step: string) => `Average, ${step}`,
     noReading: "No reading",
     empty: "No readings in this time",
     summary: (name: string, average: string, min: string, max: string) =>
@@ -182,6 +183,10 @@ export const en = {
     ownRoleNote: "If you change your own role, you have to log in again.",
     handOver: (name: string) => `${name} can log in now`,
     handOverText: "Pass this on in person. You will not see the password again.",
+    inactiveTitle: (name: string) => `${name} has a new password`,
+    inactiveText: (name: string) =>
+      `But ${name} is inactive and cannot log in. Activate the user if this should change.`,
+    activate: "Activate user",
     copy: "Copy password",
     copied: "Copied",
     done: "Done",
@@ -270,11 +275,10 @@ export const en = {
     required: "This is missing.",
     too_short: "This is too short.",
     too_long: "This is too long.",
-    password_too_short: "Use at least 12 characters.",
-    password_too_long: "Use at most 128 characters.",
-    username: "Use 3 to 32 characters: a to z, 0 to 9, dot, dash or underscore.",
-    display_name: "Use 1 to 60 characters.",
-    other: "Please check this.",
+    invalid: "This is not valid.",
+    at_least: (count: number) => `Use at least ${count} characters.`,
+    at_most: (count: number) => `Use at most ${count} characters.`,
+    username: "Use only a to z, 0 to 9, dot, dash and underscore.",
   },
 
   roomNames: {

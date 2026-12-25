@@ -1,12 +1,12 @@
-import type { Reading, Room } from "../api/types.ts";
+import type { Reading, RoomStatus } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
-import { isTooHumid, LOW_BATTERY } from "../lib/rooms.ts";
+import { LOW_BATTERY } from "../lib/rooms.ts";
 import { BatteryIcon, CheckIcon, NoDataIcon, SilentIcon, WarningIcon } from "./icons.tsx";
 
 /** Always a sign and a word, never only a colour. */
-export function SensorStatus({ room, old }: { room: Room; old: boolean }) {
+export function SensorStatus({ status, old }: { status: RoomStatus; old: boolean }) {
   const { t } = useLanguage();
-  if (old && room.status === "ok") {
+  if (old && status === "ok") {
     return (
       <span class="status off">
         <NoDataIcon />
@@ -19,13 +19,13 @@ export function SensorStatus({ room, old }: { room: Room; old: boolean }) {
     silent: SilentIcon,
     suspicious: WarningIcon,
     no_data: NoDataIcon,
-  }[room.status];
+  }[status];
   return (
     <span
-      class={`status ${{ ok: "good", silent: "alert", suspicious: "alert", no_data: "off" }[room.status]}`}
+      class={`status ${{ ok: "good", silent: "alert", suspicious: "alert", no_data: "off" }[status]}`}
     >
       <Sign />
-      {t.status[room.status]}
+      {t.status[status]}
     </span>
   );
 }
@@ -56,12 +56,10 @@ export function Age({ reading, now }: { reading: Reading; now: number }) {
 }
 
 /** A scale from 0 to 100 % with the humidity as a pointer. The area over the limit is marked. */
-export function HumidityScale({ room }: { room: Room }) {
-  if (!room.latest) return null;
-  const { humidity } = room.latest;
-  const limit = room.limits.open_above;
+export function HumidityScale(props: { humidity: number; limit: number; over: boolean }) {
+  const { humidity, limit, over } = props;
   return (
-    <svg class={`scale ${isTooHumid(room) ? "over" : ""}`} aria-hidden="true" focusable="false">
+    <svg class={`scale ${over ? "over" : ""}`} aria-hidden="true" focusable="false">
       <rect class="scale-track" x="0" y="11" width="100%" height="4" rx="2" />
       <rect class="scale-over" x={`${limit}%`} y="11" width={`${100 - limit}%`} height="4" rx="2" />
       <line class="scale-limit" x1={`${limit}%`} x2={`${limit}%`} y1="8" y2="18" />

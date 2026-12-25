@@ -36,9 +36,19 @@ test("a taken user name and wrong fields are explained at the field", async ({
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Add user" }).click();
   await expect(dialog.getByLabel("Name", { exact: true })).toBeFocused();
-  await expect(dialog.getByText("Use 1 to 60 characters.")).toBeVisible();
+  await expect(dialog.getByText("This is missing.").first()).toBeVisible();
   await dialog.getByLabel("Name", { exact: true }).fill("Another Sam");
-  await dialog.getByLabel("User name").fill("sam");
+  // Every problem has its own text.
+  const name = dialog.getByLabel("User name");
+  for (const [typed, text] of [
+    ["sa", "Use at least 3 characters."],
+    ["s".repeat(33), "Use at most 32 characters."],
+    ["säm", "Use only a to z, 0 to 9, dot, dash and underscore."],
+  ] as const) {
+    await name.fill(typed);
+    await expect(name).toHaveAccessibleDescription(new RegExp(`${text}$`));
+  }
+  await name.fill("sam");
   await dialog.getByLabel("Temporary password").fill("invented-other-word");
   await dialog.getByRole("button", { name: "Add user" }).click();
   await expect(dialog.getByRole("alert")).toHaveText("This user name is already taken.");
@@ -114,6 +124,12 @@ test("the log is readable and loads more", async ({ page, openAs }) => {
   await expect(entries.filter({ hasText: "changed a user: Robin" }).first()).toContainText(
     "Can log in: yes → no",
   );
+  await expect(entries.filter({ hasText: "changed a user: Robin" }).first()).toContainText(
+    "User name: robin",
+  );
+  await expect(entries.filter({ hasText: "Failed login: Sam" }).first()).toContainText(
+    "User name: sam",
+  );
   await expect(entries.filter({ hasText: "System reset a password: Alex" }).first()).toBeVisible();
   await page.getByRole("button", { name: "Load more" }).click();
   await expect(entries).toHaveCount(64);
@@ -137,4 +153,40 @@ test("the own password can be changed in the account", async ({ page, openAs }) 
   await page.getByRole("button", { name: "Log out" }).click();
   await logIn(page, { username: "sam", password: next });
   await expect(page.getByRole("navigation")).toBeVisible();
+});
+
+test("an inactive user still cannot log in after a reset, but can be activated", async ({
+  page,
+  mock,
+  openAs,
+  expectProblem,
+}) => {
+  expectProblem(/503 .*\/api\/users\/4/);
+  const password = "invented-reset-word";
+  await openAs("admin", "/#/users");
+  await page.getByRole("button", { name: "Edit Robin" }).click();
+  await page.getByRole("button", { name: "Reset password" }).click();
+  await page.getByLabel("Temporary password").fill(password);
+  await page.getByRole("button", { name: "Set password" }).click();
+  const dialog = page.getByRole("dialog", { name: "Robin has a new password" });
+  await expect(dialog).toContainText("Robin is inactive and cannot log in.");
+  await expect(dialog).toContainText(password);
+  await expect(page.getByText("can log in now")).toHaveCount(0);
+
+  const activate = page.getByRole("button", { name: "Activate user" });
+  mock.failure = "unavailable";
+  await activate.click();
+  await expect(page.getByRole("alert").filter({ hasText: "problem right now" })).toBeVisible();
+  mock.failure = null;
+  await activate.click();
+  await expect(page.getByRole("dialog", { name: "Robin can log in now" })).toContainText(password);
+  await expect(page.getByRole("button", { name: "Done" })).toBeFocused();
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "Robin" })).not.toContainText(
+    "Inactive",
+  );
+  await page.goto("/#/account");
+  await page.getByRole("button", { name: "Log out" }).click();
+  await logIn(page, { username: "robin", password });
+  await expect(page.getByRole("heading", { name: "Choose your own password" })).toBeVisible();
 });

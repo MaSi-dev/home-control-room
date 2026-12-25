@@ -52,7 +52,8 @@ export const de: Dictionary = {
   overview: {
     title: "Räume",
     allFine: "In allen Räumen ist alles gut",
-    attention: (count) => `${count} Räume brauchen einen Blick`,
+    attention: (count) =>
+      count === 1 ? "1 Raum braucht Aufmerksamkeit" : `${count} Räume brauchen Aufmerksamkeit`,
     oneIssue: (room, issue) => `${room}: ${issue}`,
     notCurrent: "Keine aktuellen Werte",
     rooms: (count) => (count === 1 ? "1 Raum" : `${count} Räume`),
@@ -126,7 +127,7 @@ export const de: Dictionary = {
     averageOf: (value) => `Durchschnitt ${value}`,
     fromTo: (from, to) => `${from} bis ${to}`,
     now: "Jetzt",
-    last: "Zuletzt",
+    averageIn: (step) => `Durchschnitt, ${step}`,
     noReading: "Keine Messung",
     empty: "Keine Messungen in dieser Zeit",
     summary: (name, average, min, max) =>
@@ -177,6 +178,10 @@ export const de: Dictionary = {
     ownRoleNote: "Wenn du deine eigene Rolle änderst, musst du dich neu anmelden.",
     handOver: (name) => `${name} kann sich jetzt anmelden`,
     handOverText: "Gib das persönlich weiter. Das Passwort siehst du hier nur einmal.",
+    inactiveTitle: (name) => `${name} hat ein neues Passwort`,
+    inactiveText: (name) =>
+      `Aber ${name} ist inaktiv und kann sich nicht anmelden. Aktiviere den Nutzer, wenn sich das ändern soll.`,
+    activate: "Nutzer aktivieren",
     copy: "Passwort kopieren",
     copied: "Kopiert",
     done: "Fertig",
@@ -265,11 +270,10 @@ export const de: Dictionary = {
     required: "Das fehlt noch.",
     too_short: "Das ist zu kurz.",
     too_long: "Das ist zu lang.",
-    password_too_short: "Nimm mindestens 12 Zeichen.",
-    password_too_long: "Nimm höchstens 128 Zeichen.",
-    username: "Nimm 3 bis 32 Zeichen: a bis z, 0 bis 9, Punkt, Binde- oder Unterstrich.",
-    display_name: "Nimm 1 bis 60 Zeichen.",
-    other: "Bitte prüfe das.",
+    invalid: "Das ist nicht gültig.",
+    at_least: (count) => `Nimm mindestens ${count} Zeichen.`,
+    at_most: (count) => `Nimm höchstens ${count} Zeichen.`,
+    username: "Nimm nur a bis z, 0 bis 9, Punkt, Binde- und Unterstrich.",
   },
 
   roomNames: {

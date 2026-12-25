@@ -26,7 +26,9 @@ test("shows every room with its values and its state", async ({ page, openAs }) 
 test("speaks German", async ({ page, openAs }) => {
   await page.addInitScript(() => localStorage.setItem("hcr.language", "de"));
   await openAs("resident");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("5 Räume brauchen einen Blick");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "5 Räume brauchen Aufmerksamkeit",
+  );
   await expect(page.getByText("Schlafzimmer")).toBeVisible();
   await expect(page.getByText(/\d\d,\d/).first()).toBeVisible();
   await expect(page).toHaveTitle("Räume – Home Control Room");
@@ -128,4 +130,22 @@ test("keeps the place on the page when a room was open", async ({ page, openAs, 
   expect(await page.evaluate(() => scrollY)).toBe(0);
   await page.goBack();
   await expect(last).toBeInViewport();
+});
+
+test("a suspicious sensor with an old reading says nothing about now", async ({
+  page,
+  mock,
+  openAs,
+}) => {
+  const cellar = mock.room("wine_cellar"); // suspicious
+  cellar.humidity = 85;
+  const plate = page.getByRole("listitem").filter({ hasText: "Wine cellar" });
+  await openAs("resident");
+  await expect(plate).toContainText(/Suspicious.*Too humid.*just now/s);
+  cellar.gaps = [{ from: 3 * 3_600_000, to: 0 }];
+  await page.reload();
+  await expect(plate).toContainText(/Suspicious.*Humidity.*[23] hr ago/s);
+  await expect(plate).not.toContainText("Too humid");
+  await expect(plate).toHaveClass(/faded/);
+  await expect(plate).not.toHaveClass(/humid/);
 });

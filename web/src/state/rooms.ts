@@ -21,8 +21,14 @@ const NOTHING: RoomsState = { rooms: null, serverTime: 0, receivedAt: 0, problem
 
 export const roomsState = createStore<RoomsState>(NOTHING);
 
+export interface LoadedHistory {
+  history: History;
+  /** The time of the server when it was loaded. */
+  at: number;
+}
+
 /** Charts that were already seen, so that changing the range back and forth does not flicker. */
-const histories = new Map<string, History>();
+const histories = new Map<string, LoadedHistory>();
 
 let generation = 0;
 
@@ -50,15 +56,16 @@ export async function loadRooms() {
   }
 }
 
-export function knownHistory(room: number, range: HistoryRange): History | null {
+export function knownHistory(room: number, range: HistoryRange): LoadedHistory | null {
   return histories.get(`${room} ${range}`) ?? null;
 }
 
-export async function loadHistory(room: number, range: HistoryRange): Promise<History> {
+export async function loadHistory(room: number, range: HistoryRange): Promise<LoadedHistory> {
   const started = generation;
   const history = await api.history(room, range);
-  if (started === generation) histories.set(`${room} ${range}`, history);
-  return history;
+  const loaded = { history, at: serverNow(roomsState.get(), Date.now()) };
+  if (started === generation) histories.set(`${room} ${range}`, loaded);
+  return loaded;
 }
 
 /** The time of the server now. The clock of the phone can be wrong, but not its seconds. */

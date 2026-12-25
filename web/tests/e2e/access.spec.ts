@@ -48,7 +48,7 @@ test("axe finds nothing in dialogs and errors", async ({ page, openAs, mock, exp
     await page.emulateMedia({ colorScheme });
     await page.getByRole("button", { name: "Add user" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Add user" }).click();
-    await expect(page.getByText("Use 1 to 60 characters.")).toBeVisible();
+    await expect(page.getByText("This is missing.").first()).toBeVisible();
     expect(await violations(page), colorScheme).toEqual([]);
     await page.keyboard.press("Escape");
   }
@@ -128,3 +128,39 @@ test("calm for people who want less movement", async ({ page, openAs }) => {
     .evaluate((one) => getComputedStyle(one).transitionDuration);
   expect(Number.parseFloat(duration)).toBeLessThan(0.001);
 });
+
+for (const path of ["/#/", "/#/rooms/3", "/#/users", "/#/audit", "/#/account"]) {
+  test(`the menu never covers the element with the focus: ${path}`, async ({
+    page,
+    openAs,
+    isMobile,
+  }) => {
+    test.skip(!isMobile, "On a large screen, the menu stands at the side.");
+    // A keyboard can be connected to a phone too.
+    await page.setViewportSize({ width: 320, height: 620 });
+    await openAs("admin", path);
+    await expect(page.locator(".board, .plot, .list, .log, .person").first()).toBeVisible();
+    for (const key of ["Tab", "Shift+Tab"]) {
+      const seen = new Set<string>();
+      for (let step = 0; step < 30; step++) {
+        await page.keyboard.press(key);
+        const { name, problem } = await page.evaluate(() => {
+          const element = document.activeElement as HTMLElement;
+          const menu = document.querySelector("nav") as HTMLElement;
+          const box = element.getBoundingClientRect();
+          const label = element.getAttribute("aria-label") ?? element.textContent;
+          const inside = element === document.body || menu.contains(element);
+          // With 5 pixels for the outline.
+          const covered = box.bottom + 5 > menu.getBoundingClientRect().top;
+          return {
+            name: `${element.tagName} ${label} ${element.getAttribute("name") ?? ""}`,
+            problem: !inside && (covered || box.top < 0) ? [box.top, box.bottom] : null,
+          };
+        });
+        expect(problem, name).toBeNull();
+        seen.add(name);
+      }
+      expect(seen.size).toBeGreaterThan(5);
+    }
+  });
+}

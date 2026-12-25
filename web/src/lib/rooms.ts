@@ -1,4 +1,4 @@
-import type { Room } from "../api/types.ts";
+import type { Reading, Room, RoomStatus } from "../api/types.ts";
 import type { Dictionary } from "../i18n/en.ts";
 
 /** Below this, the battery should be changed soon. */
@@ -22,19 +22,35 @@ export function roomName(name: string, known: Dictionary["roomNames"]): string {
 
 export type Issue = "suspicious" | "no_data" | "silent" | "too_humid" | "low_battery";
 
-/** Everything that needs a look, the most important first. */
-export function issuesOf(room: Room): Issue[] {
+/** Like in the contract: from this age on, a reading says nothing about now. */
+const SILENT_AFTER = 10 * 60_000;
+
+/** `now` is always the time of the server. */
+export function isFresh(reading: Reading | null, now: number): boolean {
+  return reading !== null && now - Date.parse(reading.measured_at) < SILENT_AFTER;
+}
+
+/** A reading can become too old between two answers of the server. */
+export function statusOf(room: Room, now: number): RoomStatus {
+  return room.status === "ok" && !isFresh(room.latest, now) ? "silent" : room.status;
+}
+
+/** Everything that needs attention, the most important first. */
+export function issuesOf(room: Room, now: number): Issue[] {
   const issues: Issue[] = [];
-  if (room.status !== "ok") issues.push(room.status);
-  if (isTooHumid(room)) issues.push("too_humid");
+  const status = statusOf(room, now);
+  if (status !== "ok") issues.push(status);
+  if (isTooHumid(room, now)) issues.push("too_humid");
   if (room.latest && room.latest.battery <= LOW_BATTERY) issues.push("low_battery");
   return issues;
 }
 
-/** Only with a fresh value: nobody knows how humid the room of a silent sensor is now. */
-export function isTooHumid(room: Room): boolean {
-  if (!room.latest || room.status === "silent" || room.status === "no_data") return false;
-  return room.latest.humidity > room.limits.open_above;
+/**
+ * Only with a fresh value, and not only for a silent sensor: a suspicious one can also have a
+ * `latest` that is hours old.
+ */
+export function isTooHumid({ latest, limits }: Room, now: number): boolean {
+  return latest !== null && isFresh(latest, now) && latest.humidity > limits.open_above;
 }
 
 export type Signal = "good" | "medium" | "weak";

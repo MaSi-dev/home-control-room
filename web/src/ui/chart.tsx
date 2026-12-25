@@ -1,5 +1,5 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { History, HumidityLimits } from "../api/types.ts";
+import { useId, useLayoutEffect, useMemo, useState } from "preact/hooks";
+import type { History, HumidityLimits, Reading } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
 import {
   bandPath,
@@ -22,6 +22,8 @@ import { type Tick, timeTicks } from "../lib/time.ts";
 interface ChartProps {
   history: History;
   quantity: Quantity;
+  /** The value of now. `null` if nobody knows it. */
+  latest: Reading | null;
   /** Only for humidity. */
   limits?: HumidityLimits;
   /** While another range loads, the old chart stays, but paler. */
@@ -33,7 +35,7 @@ const RULES = {
   humidity: { minSpan: 20, floor: 0, ceiling: 100 },
 };
 
-export function Chart({ history, quantity, limits, waiting }: ChartProps) {
+export function Chart({ history, quantity, latest, limits, waiting }: ChartProps) {
   const { t, format } = useLanguage();
   const heading = useId();
   const [frame, size] = useSize();
@@ -111,17 +113,17 @@ export function Chart({ history, quantity, limits, waiting }: ChartProps) {
     setSlot(move());
   }
 
-  const when =
-    active === null
-      ? last
-        ? last.slot >= line.slots - 2
-          ? t.chart.now
-          : `${t.chart.last}: ${stepText(format, line.step, slotStart(line, last.slot))}`
-        : ""
-      : stepText(format, line.step, slotStart(line, active));
-  const readout = sample
-    ? `${when}: ${show(sample.average).text}`
-    : `${when}: ${t.chart.noReading}`;
+  // Every point of the chart is the average of a step. Only the latest reading is "now".
+  const now = active === null && latest ? latest[quantity] : null;
+  const slotShown = active ?? last?.slot;
+  let when = "";
+  if (now !== null) when = t.chart.now;
+  else if (slotShown !== undefined) {
+    const step = stepText(format, line.step, slotStart(line, slotShown));
+    when = sample ? t.chart.averageIn(step) : step;
+  }
+  const value = now ?? sample?.average;
+  const valueText = value === undefined ? t.chart.noReading : show(value).text;
 
   return (
     <section class={`panel chart ${quantity}`} aria-labelledby={heading}>
@@ -131,14 +133,15 @@ export function Chart({ history, quantity, limits, waiting }: ChartProps) {
           <p class="chart-when">{when}</p>
         </div>
         <div class="chart-value">
-          {sample ? <Value measure={show(sample.average)} /> : <span>{t.chart.noReading}</span>}
-          {/* A space keeps the height, so the page does not jump. */}
+          {value === undefined ? <span>{valueText}</span> : <Value measure={show(value)} />}
           <p>
-            {sample && (active !== null || total === null)
-              ? t.chart.fromTo(show(sample.min).text, show(sample.max).text)
-              : total && active === null
-                ? t.chart.averageOf(show(total.average).text)
-                : "\u00a0"}
+            {
+              now !== null
+                ? total && t.chart.averageOf(show(total.average).text)
+                : sample
+                  ? t.chart.fromTo(show(sample.min).text, show(sample.max).text)
+                  : "\u00a0" /* A space keeps the height, so the page does not jump. */
+            }
           </p>
         </div>
       </div>
@@ -167,7 +170,7 @@ export function Chart({ history, quantity, limits, waiting }: ChartProps) {
             aria-valuemin={0}
             aria-valuemax={line.slots - 1}
             aria-valuenow={active ?? last?.slot ?? 0}
-            aria-valuetext={readout}
+            aria-valuetext={`${when}: ${valueText}`}
             onKeyDown={onKeyDown}
             onBlur={() => setSlot(null)}
             onPointerDown={(event) => setSlot(slotAt(event.clientX, event.currentTarget))}
@@ -351,10 +354,10 @@ function stepText(format: Format, step: number, start: number): string {
 
 /** The width of the element and the size of the text, both in pixels. */
 function useSize() {
-  const element = useRef<HTMLDivElement>(null);
+  // Not a ref: the element is missing while there are no readings, and appears later.
+  const [node, setNode] = useState<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, em: 16 });
   useLayoutEffect(() => {
-    const node = element.current;
     if (!node) return;
     const update = () => {
       const em = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
@@ -364,6 +367,6 @@ function useSize() {
     const observer = new ResizeObserver(update);
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
-  return [element, size] as const;
+  }, [node]);
+  return [setNode, size] as const;
 }

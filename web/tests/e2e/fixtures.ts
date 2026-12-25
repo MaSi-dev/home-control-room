@@ -20,6 +20,8 @@ interface Fixtures {
   /** Every test fails if the browser reports a problem that it did not expect. */
   expectProblem: (pattern: RegExp) => void;
   mock: MockApi;
+  /** Changes the cookie of all tabs, as if this person had logged in somewhere. */
+  become: (person: Person) => Promise<void>;
   /** Opens a page of the app as this person, without the login form. */
   openAs: (person: Person, path?: string) => Promise<void>;
 }
@@ -67,8 +69,8 @@ export const test = base.extend<Fixtures, { server: AppServer }>({
     { auto: true },
   ],
 
-  openAs: async ({ page, context, mock, baseURL }, use) => {
-    await use(async (person, path = "/#/") => {
+  become: async ({ context, mock, baseURL }, use) => {
+    await use(async (person) => {
       await context.addCookies([
         {
           name: COOKIE,
@@ -80,6 +82,12 @@ export const test = base.extend<Fixtures, { server: AppServer }>({
           sameSite: "Strict",
         },
       ]);
+    });
+  },
+
+  openAs: async ({ page, become }, use) => {
+    await use(async (person, path = "/#/") => {
+      await become(person);
       await page.goto(path);
       await expect(page.locator("h1").first()).toBeVisible();
     });

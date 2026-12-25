@@ -67,11 +67,20 @@ export function Notice(props: {
   );
 }
 
-export function LoadError({ error, onRetry }: { error: ApiError; onRetry: () => void }) {
+interface LoadErrorProps {
+  error: ApiError;
+  onRetry: () => void;
+  /** What the page shows in the meantime. */
+  children?: ComponentChildren;
+}
+
+export function LoadError({ error, onRetry, children }: LoadErrorProps) {
   const { t } = useLanguage();
   return (
     <div class="load-error" role="alert">
-      <p>{errorText(t, error)}</p>
+      <p>
+        {errorText(t, error)} {children}
+      </p>
       <button type="button" class="button" onClick={onRetry}>
         {t.retry}
       </button>

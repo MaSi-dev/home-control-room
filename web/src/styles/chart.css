@@ -190,9 +190,21 @@ summary {
   font-weight: 560;
 }
 
+.table {
+  overflow-x: auto;
+  /* It can move sideways, so no number has to break. */
+  hyphens: manual;
+  overflow-wrap: normal;
+  white-space: nowrap;
+  margin-bottom: 1rem;
+}
+
+.table:focus-visible {
+  outline-offset: -3px;
+}
+
 details table {
   width: 100%;
-  margin-bottom: 1rem;
   font-variant-numeric: tabular-nums;
 }
 

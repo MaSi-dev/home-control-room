@@ -3,6 +3,7 @@ import { useId, useRef, useState } from "preact/hooks";
 import { ApiError, type FailureCode } from "../api/client.ts";
 import type { Dictionary } from "../i18n/en.ts";
 import { useLanguage } from "../i18n/index.ts";
+import { checkField, kindOf, LENGTHS } from "../lib/fields.ts";
 
 /** The problem of each field, as a finished text. */
 export type FieldErrors = Record<string, string>;
@@ -17,15 +18,26 @@ export function errorText(t: Dictionary, error: ApiError): string {
     : t.errors.unexpected;
 }
 
-/** The API only names a code for each field. Some fields have a more helpful text for it. */
+/** The API only names a code for each field. Where we know the rule, the text says it. */
 export function fieldText(t: Dictionary, field: string, code: string): string {
-  if (field === "username" || field === "display_name") return t.fields[field];
-  if (field.endsWith("password")) {
-    if (code === "too_short") return t.fields.password_too_short;
-    if (code === "too_long") return t.fields.password_too_long;
+  const kind = kindOf(field);
+  switch (code) {
+    case "required":
+      return t.fields.required;
+    case "too_short":
+      return kind ? t.fields.at_least(LENGTHS[kind].min) : t.fields.too_short;
+    case "too_long":
+      return kind ? t.fields.at_most(LENGTHS[kind].max) : t.fields.too_long;
+    default:
+      return kind === "username" ? t.fields.username : t.fields.invalid;
   }
-  if (code === "required" || code === "too_short" || code === "too_long") return t.fields[code];
-  return t.fields.other;
+}
+
+/** Checks a field before anything is sent, with the same texts as for an answer of the API. */
+export function checkText(t: Dictionary, field: string, value: string): FieldErrors {
+  const kind = kindOf(field);
+  const code = kind && checkField(kind, value);
+  return code ? { [field]: fieldText(t, field, code) } : {};
 }
 
 /** Runs one action at a time and keeps its error. */

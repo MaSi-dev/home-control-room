@@ -13,6 +13,8 @@ Preact, Vite and our own charts were already chosen in [0002](0002-web-api.md).
 | The service worker stores only the files of the app, never answers of `/api` | A lost phone has no readings on it | Showing old values offline |
 | The page itself comes from the network first, and an open app loads a new version by itself. If someone is typing, it asks first | Nobody stays on an old version | Waiting until all windows are closed |
 | Only language and appearance are stored on the device | Nothing private is left behind | Remembering the user |
+| Tabs tell each other about a login, a logout and a new password, but not whose. Every tab also asks the server who is logged in, with each refresh and when it comes to the front. If it is another person or role, everything is thrown away | All tabs share one cookie. Nobody sees the data of the person before | Only reacting to errors |
+| "Now" is only the latest reading, and only while it is younger than 10 minutes. Points of a chart are called averages | An old value must not look current | The last point of the chart as "now" |
 | The mock is a small server in Node.js, used for development and tests | It cannot get into the app by accident. Cookies, headers and the policy are real | A mock inside of the browser |
 | Tests use the installed Chrome | No download of browsers | The browsers of Playwright |
 
@@ -26,4 +28,6 @@ always in the same order, so that a room is always found at the same place.
 
 - The charts show the time zone of the device, not the one of the home.
 - The browser tests use only Chrome. Safari on an iPhone must be tried by hand.
+- After a login or logout in another tab, a tab hides everything before it asks the server. If the
+  browser puts a tab to sleep, this happens when it wakes up.
 - Installing and working offline need HTTPS, see [0002](0002-web-api.md#open-https-in-the-home-network).

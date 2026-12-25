@@ -145,7 +145,7 @@ describe("users", () => {
       code: "invalid",
       fields: { username: "too_short", password: "too_short" },
     });
-    expect((await post({ admin: true })).body.error.fields).toEqual({ admin: "unknown" });
+    expect((await post({ admin: true })).body.error.fields).toEqual({ admin: "invalid" });
     for (const change of [{ role: "resident" }, { active: false }]) {
       expect(await call("PATCH", "/users/1", change, access)).toMatchObject(
         refused(409, "last_admin"),
@@ -198,6 +198,22 @@ describe("rooms", () => {
     }
   });
 
+  it("have full steps in UTC, with the step that is running now", async () => {
+    const access = await openAs("resident");
+    // Exactly at the start of a step, and in the middle of one.
+    for (const [now, to] of [
+      ["2030-06-16T14:00:00Z", "2030-06-16T16:00:00Z"],
+      ["2030-06-16T15:17:00Z", "2030-06-16T16:00:00Z"],
+    ] as const) {
+      api.advance(Date.parse(now) - api.now());
+      const history = (await call("GET", "/rooms/5/history?range=30d", undefined, access))
+        .body as History;
+      expect(history.to).toBe(to);
+      expect(history.from).toBe("2030-05-17T16:00:00Z");
+      expect(history.points.at(-1)?.time).toBe("2030-06-16T14:00:00Z");
+    }
+  });
+
   it("refuse an unknown room or range", async () => {
     const access = await openAs("resident");
     const get = (path: string) => call("GET", path, undefined, access);
@@ -215,5 +231,22 @@ describe("audit log", () => {
     expect(second.next).toBeNull();
     const ids = [...first.items, ...second.items].map((entry) => entry.id);
     expect(ids).toEqual(Array.from({ length: ids.length }, (_, index) => ids.length - index));
+  });
+
+  it("names a user in a failed login only if there is one", async () => {
+    const access = await openAs("admin");
+    await call("POST", "/session", { username: "sam", password: "wrong" });
+    await call("POST", "/session", { username: "nobody", password: "wrong" });
+    await call("PATCH", "/users/2", { role: "admin" }, access);
+    const { items } = (await call("GET", "/audit-log?limit=3", undefined, access)).body;
+    expect(items).toMatchObject([
+      {
+        action: "user.changed",
+        target: "user:2",
+        details: { username: "sam", changes: { role: ["resident", "admin"] } },
+      },
+      { action: "login.failed", actor: null, target: null, details: {} },
+      { action: "login.failed", actor: null, target: "user:2", details: { username: "sam" } },
+    ]);
   });
 });

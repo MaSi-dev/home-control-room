@@ -1,6 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { AuditEntry, ErrorCode, Role, Session, User } from "../src/api/types.ts";
-import { iso, isRange, START, simulatedHistory, simulatedRooms } from "./simulation.ts";
+import type { FieldCode } from "../src/lib/fields.ts";
+import {
+  iso,
+  isRange,
+  ROOMS,
+  type SimulatedRoom,
+  START,
+  simulatedHistory,
+  simulatedRooms,
+} from "./simulation.ts";
 
 /**
  * The API of docs/api.md in memory, for development and tests. It never becomes part of the app:
@@ -40,7 +49,7 @@ class Refusal extends Error {
   constructor(
     status: number,
     code: ErrorCode,
-    fields?: Record<string, string>,
+    fields?: Record<string, FieldCode>,
     headers: Record<string, string> = {},
   ) {
     super(code);
@@ -51,31 +60,33 @@ class Refusal extends Error {
   }
 }
 
-const invalid = (fields: Record<string, string>) => new Refusal(422, "invalid", fields);
+const invalid = (fields: Record<string, FieldCode>) => new Refusal(422, "invalid", fields);
 
-type Rule = (value: unknown) => string | null;
+type Rule = (value: unknown) => FieldCode | null;
 
 const text =
   (min: number, max: number): Rule =>
   (value) => {
-    if (typeof value !== "string") return "wrong_type";
+    if (typeof value !== "string") return "invalid";
     const length = [...value].length;
     if (length < min) return "too_short";
     return length > max ? "too_long" : null;
   };
 const password = text(12, 128);
 const displayName: Rule = (value) => text(1, 60)(typeof value === "string" ? value.trim() : value);
-const role: Rule = (value) => (value === "admin" || value === "resident" ? null : "wrong_value");
-const flag: Rule = (value) => (typeof value === "boolean" ? null : "wrong_type");
+const role: Rule = (value) => (value === "admin" || value === "resident" ? null : "invalid");
+const flag: Rule = (value) => (typeof value === "boolean" ? null : "invalid");
 const anyText = text(0, 1000);
 const username: Rule = (value) =>
-  text(3, 32)(value) ?? (/^[a-z0-9._-]+$/i.test(value as string) ? null : "wrong_characters");
+  text(3, 32)(value) ?? (/^[a-z0-9._-]+$/i.test(value as string) ? null : "invalid");
 
 export class MockApi {
   /** Set this in a test, and every request gets this answer: 503, or no answer at all. */
   failure: "unavailable" | null = null;
   /** For example `GET /api/rooms`, in the order of the requests. */
   readonly requests: string[] = [];
+  /** A test can change these rooms, for example make a sensor silent. */
+  rooms: SimulatedRoom[] = [];
 
   #shift = START - Date.now();
   #users: Account[] = [];
@@ -91,6 +102,7 @@ export class MockApi {
   reset() {
     this.failure = null;
     this.requests.length = 0;
+    this.rooms = structuredClone([...ROOMS]);
     this.#shift = START - Date.now();
     this.#sessions.clear();
     this.#failedLogins = [];
@@ -112,6 +124,10 @@ export class MockApi {
       user(4, "inactive", "Robin", { active: false, last_login_at: iso(START - 21 * DAY) }),
     ];
     this.#audit = inventedAudit();
+  }
+
+  room(name: string): SimulatedRoom {
+    return this.rooms.find((one) => one.name === name) as SimulatedRoom;
   }
 
   now() {
@@ -196,7 +212,7 @@ export class MockApi {
 
     if (route === "GET /rooms") {
       const now = this.now();
-      return { body: { items: simulatedRooms(now), server_time: iso(now) } };
+      return { body: { items: simulatedRooms(this.rooms, now), server_time: iso(now) } };
     }
     if (route === "GET /people") {
       const active = this.#users.filter((one) => one.active);
@@ -205,10 +221,10 @@ export class MockApi {
     const historyOf = /^GET \/rooms\/(\d+)\/history$/.exec(route)?.[1];
     if (historyOf) {
       const range = url.searchParams.get("range");
-      if (!isRange(range)) throw invalid({ range: "wrong_value" });
-      const history = simulatedHistory(Number(historyOf), range, this.now());
-      if (!history) throw new Refusal(404, "not_found");
-      return { body: history };
+      if (!isRange(range)) throw invalid({ range: "invalid" });
+      const room = this.rooms.find((one) => one.id === Number(historyOf));
+      if (!room) throw new Refusal(404, "not_found");
+      return { body: simulatedHistory(room, range, this.now()) };
     }
 
     if (!/^\/(users|audit-log)(\/|$)/.test(path)) throw new Refusal(404, "not_found");
@@ -247,7 +263,9 @@ export class MockApi {
     const user = this.#users.find((one) => one.username === name);
     if (!user?.active || user.password !== body.password) {
       this.#failedLogins.push({ name, time });
-      this.#log(null, "login.failed", null, user ? { username: name } : {});
+      // What was typed is only stored if it is a user. It could be a password in the wrong field.
+      if (user) this.#log(null, "login.failed", `user:${user.id}`, { username: name });
+      else this.#log(null, "login.failed", null);
       throw new Refusal(401, "wrong_login");
     }
     const token = randomUUID();
@@ -297,20 +315,22 @@ export class MockApi {
     const admins = this.#users.filter((one) => one.active && one.role === "admin");
     const stays = next.active && next.role === "admin";
     if (admins.length === 1 && admins[0] === user && !stays) throw new Refusal(409, "last_admin");
-    const details: Record<string, unknown> = {};
+    const changes: Record<string, unknown> = {};
     for (const key of ["display_name", "role", "active"] as const) {
-      if (user[key] !== next[key]) details[key] = [user[key], next[key]];
+      if (user[key] !== next[key]) changes[key] = [user[key], next[key]];
     }
     if (next.role !== user.role || !next.active) this.#endSessions(user.id);
     Object.assign(user, next);
-    if (Object.keys(details).length) this.#log(admin, "user.changed", `user:${user.id}`, details);
+    if (Object.keys(changes).length) {
+      const details = { username: user.username, changes };
+      this.#log(admin, "user.changed", `user:${user.id}`, details);
+    }
     return { body: publicUser(user) };
   }
 
   #auditPage(query: URLSearchParams) {
     const limit = Number(query.get("limit") ?? 50);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 200)
-      throw invalid({ limit: "wrong_value" });
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw invalid({ limit: "invalid" });
     const before = query.get("before");
     const older = this.#audit.filter((entry) => before === null || entry.id < Number(before));
     const items = older.slice(0, limit);
@@ -388,8 +408,8 @@ async function readBody<Body>(request: Request, shape: Shape<Body>, partial = fa
     throw new Refusal(400, "bad_request");
   }
   const rules = shape as Record<string, Rule>;
-  const problems: Record<string, string> = {};
-  for (const key of Object.keys(body)) if (!rules[key]) problems[key] = "unknown";
+  const problems: Record<string, FieldCode> = {};
+  for (const key of Object.keys(body)) if (!rules[key]) problems[key] = "invalid";
   for (const [key, rule] of Object.entries(rules)) {
     if (partial && !(key in body)) continue;
     const problem = key in body ? rule(body[key]) : "required";
@@ -417,14 +437,19 @@ function inventedAudit(): AuditEntry[] {
   const sam = { id: 2, display_name: "Sam" };
   const story: Omit<AuditEntry, "id" | "time">[] = [
     { actor: sam, action: "login.succeeded", target: "user:2", details: {} },
-    { actor: null, action: "login.failed", target: null, details: { username: "sam" } },
+    { actor: null, action: "login.failed", target: "user:2", details: { username: "sam" } },
     {
       actor: alex,
       action: "user.created",
       target: "user:3",
       details: { username: "kim", role: "resident" },
     },
-    { actor: alex, action: "user.changed", target: "user:4", details: { active: [true, false] } },
+    {
+      actor: alex,
+      action: "user.changed",
+      target: "user:4",
+      details: { username: "robin", changes: { active: [true, false] } },
+    },
     { actor: alex, action: "login.succeeded", target: "user:1", details: {} },
     { actor: sam, action: "logout", target: "user:2", details: {} },
     { actor: null, action: "password.reset", target: "user:1", details: {} },

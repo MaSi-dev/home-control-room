@@ -1,7 +1,7 @@
 import type { Room } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
 import { useNow } from "../lib/clock.ts";
-import { type Issue, issuesOf, isTooHumid, roomName } from "../lib/rooms.ts";
+import { type Issue, isFresh, issuesOf, isTooHumid, roomName, statusOf } from "../lib/rooms.ts";
 import { href } from "../lib/router.ts";
 import { useStore } from "../lib/store.ts";
 import { isOld, roomsState, serverNow } from "../state/rooms.ts";
@@ -13,9 +13,11 @@ import { Age, Battery, HumidityScale, SensorStatus } from "../ui/status.tsx";
 export function Overview() {
   const { t, format } = useLanguage();
   const state = useStore(roomsState);
-  const now = useNow();
+  const clock = useNow();
   const { rooms } = state;
-  const old = isOld(state, now);
+  // The clock on the screen moves in steps, so it can be behind the last answer.
+  const now = serverNow(state, Math.max(clock, state.receivedAt));
+  const old = isOld(state, clock);
 
   if (!rooms) {
     return (
@@ -27,7 +29,7 @@ export function Overview() {
   }
 
   const named = rooms
-    .map((room) => ({ room, name: roomName(room.name, t.roomNames), issues: issuesOf(room) }))
+    .map((room) => ({ room, name: roomName(room.name, t.roomNames), issues: issuesOf(room, now) }))
     .sort((a, b) => a.name.localeCompare(b.name, format.locale));
   const troubled = named.filter((one) => one.issues.length > 0);
   const first = troubled[0];
@@ -57,13 +59,7 @@ export function Overview() {
       ) : (
         <ul class="board">
           {named.map(({ room, name }) => (
-            <RoomPlate
-              key={room.id}
-              room={room}
-              name={name}
-              old={old}
-              now={serverNow(state, Math.max(now, state.receivedAt))}
-            />
+            <RoomPlate key={room.id} room={room} name={name} old={old} now={now} />
           ))}
         </ul>
       )}
@@ -84,16 +80,16 @@ function RoomPlate({
 }) {
   const { t, format } = useLanguage();
   const { latest } = room;
-  const tooHumid = isTooHumid(room);
-  const faded = old || room.status === "silent" || room.status === "no_data";
+  const tooHumid = !old && isTooHumid(room, now);
+  const faded = old || !isFresh(latest, now);
   return (
-    <li class={`plate ${tooHumid && !old ? "humid" : ""} ${faded ? "faded" : ""}`}>
+    <li class={`plate ${tooHumid ? "humid" : ""} ${faded ? "faded" : ""}`}>
       <div class="plate-head">
         <h2>
           {/* The link covers the whole plate, but a screen reader reads only the name. */}
           <a href={href({ page: "room", id: room.id, range: "24h" })}>{name}</a>
         </h2>
-        <SensorStatus room={room} old={old} />
+        <SensorStatus status={statusOf(room, now)} old={old} />
       </div>
       {latest ? (
         <>
@@ -117,7 +113,11 @@ function RoomPlate({
               </dt>
               <dd>
                 <Value measure={format.humidity(latest.humidity)} />
-                <HumidityScale room={room} />
+                <HumidityScale
+                  humidity={latest.humidity}
+                  limit={room.limits.open_above}
+                  over={tooHumid}
+                />
               </dd>
             </div>
           </dl>

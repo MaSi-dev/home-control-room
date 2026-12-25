@@ -1,9 +1,8 @@
 import { useEffect, useState } from "preact/hooks";
 import type { SessionUser } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
-import { checkPassword } from "../lib/password.ts";
 import { api } from "../state/session.ts";
-import { Field, type FieldErrors, Form, fieldText, SubmitButton, useAction } from "../ui/form.tsx";
+import { checkText, Field, type FieldErrors, Form, SubmitButton, useAction } from "../ui/form.tsx";
 import { Mark } from "../ui/icons.tsx";
 import { expectNewPage } from "../ui/page.tsx";
 
@@ -16,13 +15,13 @@ export function PasswordForm({ user, onDone }: { user: SessionUser; onDone?: () 
   const action = useAction();
 
   function check(): FieldErrors {
-    const problem = checkPassword(next);
+    const problem = checkText(t, "new_password", next);
+    const valid = Object.keys(problem).length === 0;
     return {
+      ...problem,
       ...(current === "" && { current_password: t.fields.required }),
-      ...(problem
-        ? { new_password: fieldText(t, "new_password", problem) }
-        : next === current && { new_password: t.password.same }),
-      ...(!problem && repeat !== next && { repeat: t.password.different }),
+      ...(valid && next === current && { new_password: t.password.same }),
+      ...(valid && repeat !== next && { repeat: t.password.different }),
     };
   }
 
@@ -109,6 +108,7 @@ export function FirstPasswordPage({ user }: { user: SessionUser }) {
       <button type="button" class="button plain" onClick={() => logout.run(api.logout)}>
         {logout.busy ? t.login.loggingOut : t.login.logout}
       </button>
+      <div role="alert">{logout.message && <p class="form-error">{logout.message}</p>}</div>
     </main>
   );
 }
