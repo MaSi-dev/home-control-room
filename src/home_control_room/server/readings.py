@@ -1,4 +1,4 @@
-"""Check the messages with readings before they are stored."""
+"""Check the messages of the collectors before they are stored."""
 
 import json
 from dataclasses import dataclass
@@ -11,7 +11,7 @@ MAX_FUTURE = timedelta(minutes=5)
 
 
 class InvalidMessage(Exception):
-    """The message is not a valid reading. The text never quotes the message."""
+    """The message is not valid. The text never quotes the message."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,15 +24,17 @@ class Reading:
     rssi: int  # dBm
 
 
+@dataclass(frozen=True, slots=True)
+class Rejection:
+    """A collector rejected readings of this room, because they may be false."""
+
+    room: str
+    rejected_at: datetime
+
+
 def parse(payload: bytes, *, now: datetime, max_age: timedelta) -> Reading:
     """Return the reading in a message that a collector sent."""
-    try:
-        document = json.loads(payload)
-    except (ValueError, RecursionError):
-        raise InvalidMessage("not valid JSON") from None
-    if not isinstance(document, dict):
-        raise InvalidMessage("not a JSON object")
-
+    document = _document(payload)
     return Reading(
         room=_room(document),
         measured_at=_time(document, now=now, max_age=max_age),
@@ -41,6 +43,22 @@ def parse(payload: bytes, *, now: datetime, max_age: timedelta) -> Reading:
         battery=_whole_number(document, "battery", 0, 100),
         rssi=_whole_number(document, "rssi", -200, 100),
     )
+
+
+def parse_rejection(payload: bytes, *, now: datetime, max_age: timedelta) -> Rejection:
+    """Return the content of a message about rejected readings. Its reason is not stored."""
+    document = _document(payload)
+    return Rejection(room=_room(document), rejected_at=_time(document, now=now, max_age=max_age))
+
+
+def _document(payload: bytes) -> dict:
+    try:
+        document = json.loads(payload)
+    except (ValueError, RecursionError):
+        raise InvalidMessage("not valid JSON") from None
+    if not isinstance(document, dict):
+        raise InvalidMessage("not a JSON object")
+    return document
 
 
 def _room(document: dict) -> str:

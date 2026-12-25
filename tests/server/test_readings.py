@@ -3,7 +3,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from home_control_room.server.readings import InvalidMessage, Reading, parse
+from home_control_room.server.readings import (
+    InvalidMessage,
+    Reading,
+    Rejection,
+    parse,
+    parse_rejection,
+)
 
 NOW = datetime(2030, 1, 1, 12, tzinfo=UTC)
 MAX_AGE = timedelta(days=31)
@@ -31,13 +37,56 @@ def test_valid_message():
 
 def test_output_of_the_collector_is_valid():
     from home_control_room.collectors.govee.collector import Collector
+    from home_control_room.collectors.govee.config import SensorConfig
 
     lines = []
-    collector = Collector({"AB12": "Küche"}, output=lines.append, report_interval=1e-9)
-    collector.handle("AB12", bytes.fromhex("0080D0EC4B00"), -71)
+    sensor = SensorConfig("AB12", "invented address", "Küche")
+    collector = Collector([sensor], output=lines.append, report_interval=1e-9)
+    collector.handle("Küche", bytes.fromhex("0080D0EC4B00"), -71)
     collector.tick()
     reading = parse(lines[0].encode(), now=datetime.now(UTC), max_age=MAX_AGE)
     assert (reading.room, reading.temperature, reading.humidity) == ("Küche", -5.3, 48.4)
+
+
+def test_rejection():
+    def parse_text(**changes):
+        document = {"time": "2030-01-01T11:59:58Z", "room": "attic", "reason": "jump"} | changes
+        return parse_rejection(json.dumps(document).encode(), now=NOW, max_age=MAX_AGE)
+
+    expected = Rejection("attic", datetime(2030, 1, 1, 11, 59, 58, tzinfo=UTC))
+    assert parse_text() == expected
+    assert parse_text(reason="added by a newer collector") == expected
+    with pytest.raises(InvalidMessage, match="room is not a name"):
+        parse_text(room=None)
+    with pytest.raises(InvalidMessage, match="in the future"):
+        parse_text(time=LAST_DATE)
+    with pytest.raises(InvalidMessage, match="not a JSON object"):
+        parse_rejection(b"[]", now=NOW, max_age=MAX_AGE)
+
+
+@pytest.mark.parametrize("reason", ["address", "jump"])
+def test_rejections_of_the_collector_are_valid_and_contain_nothing_private(reason):
+    from home_control_room.collectors.govee.collector import Collector
+    from home_control_room.collectors.govee.config import SensorConfig
+
+    lines = []
+    sensor = SensorConfig("AB12", "invented address", "Küche")
+    collector = Collector([sensor], send_rejection=lambda line: lines.append(line) or True)
+    if reason == "address":
+        collector.identify("GVH5075_AB12", "another address")
+    else:
+        collector.handle("Küche", bytes.fromhex("0080D0EC4B00"), -71)
+        collector.handle("Küche", bytes.fromhex("0003215D6400"), -71)
+    collector.tick()
+    [line] = lines
+    now = datetime.now(UTC)
+    assert parse_rejection(line.encode(), now=now, max_age=MAX_AGE).room == "Küche"
+    document = json.loads(line)
+    assert document.keys() == {"time", "room", "reason"}
+    assert document["reason"] == reason
+    # A worker from before this message skips it, and stores nothing.
+    with pytest.raises(InvalidMessage, match="temperature is not a number"):
+        parse(line.encode(), now=now, max_age=MAX_AGE)
 
 
 @pytest.mark.parametrize(

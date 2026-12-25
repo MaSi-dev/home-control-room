@@ -27,7 +27,7 @@ class FakeBroker:
         self.refused_topics = set()
         self.refuse_subscription = False
         self.subscribed = False  # there is a lasting subscription. Without it, nothing waits
-        self.waiting = {}  # message ID: payload, for a subscriber
+        self.waiting = {}  # message ID: (topic, payload), for a subscriber
         self.confirmed = []  # payloads that the subscriber confirmed
         self._deliveries = 0
         self._lock = threading.RLock()
@@ -63,7 +63,7 @@ class FakeBroker:
         self.stop()
         shutil.rmtree(self._folder)
 
-    def deliver(self, *payloads):
+    def deliver(self, *payloads, topic="hcr/readings/test"):
         """Send these messages to the subscriber, now or as soon as it is back.
 
         Like a real broker, this forgets them if nobody has subscribed yet.
@@ -73,9 +73,9 @@ class FakeBroker:
                 return
             for payload in payloads:
                 self._deliveries += 1
-                self.waiting[self._deliveries] = payload
+                self.waiting[self._deliveries] = (topic, payload)
                 if self._subscriber:
-                    self._send_message(self._deliveries, payload)
+                    self._send_message(self._deliveries, topic, payload)
 
     def _accept(self, listener):
         while True:
@@ -102,9 +102,9 @@ class FakeBroker:
                         elif kind == PUBLISH:
                             self._receive(connection, body, version)
                         elif kind == PUBACK:
-                            payload = self.waiting.pop(body.number(), None)
-                            if payload is not None:
-                                self.confirmed.append(payload)
+                            message = self.waiting.pop(body.number(), None)
+                            if message is not None:
+                                self.confirmed.append(message[1])
                         elif kind == SUBSCRIBE:
                             self._subscribe(connection, body)
                         elif kind == PINGREQ:
@@ -157,15 +157,15 @@ class FakeBroker:
         if not self.refuse_subscription:
             self._subscriber = connection
             self.subscribed = True
-            for message_id, payload in self.waiting.items():
-                self._send_message(message_id, payload)
+            for message_id, message in self.waiting.items():
+                self._send_message(message_id, *message)
 
     def _forget_subscription(self):
         self.subscribed = False
         self.waiting.clear()
 
-    def _send_message(self, message_id, payload):
-        topic = b"hcr/readings/test"
+    def _send_message(self, message_id, topic, payload):
+        topic = topic.encode()
         body = len(topic).to_bytes(2, "big") + topic + message_id.to_bytes(2, "big") + payload
         length = bytes([len(body) & 127 | 128, len(body) >> 7])
         with_ignored_errors(self._subscriber.sendall, b"\x32" + length + body)
