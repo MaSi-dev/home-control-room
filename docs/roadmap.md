@@ -20,3 +20,11 @@ config file, one JSON line per sensor every 60 seconds, warnings for silent sens
 and a simulation.
 
 Out of scope: database, MQTT, web app and AI.
+
+### Next small task: recover from a Bluetooth restart
+
+Today the collector may stop receiving data if the Bluetooth service on the Pi restarts.
+It then only warns about silent sensors until someone restarts it.
+
+Goal: the collector must recover by itself, or exit with an error so that a system
+service can restart it.
