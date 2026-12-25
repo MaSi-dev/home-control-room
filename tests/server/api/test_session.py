@@ -1,0 +1,201 @@
+import json
+import re
+
+import pytest
+from support.browser import Browser, password_of, problem
+
+from home_control_room.server.api.access import COOKIE
+
+
+def token_of(browser):
+    return browser.client.cookies.get(COOKIE)
+
+
+def test_login_follows_the_contract(browser, add_user, owner):
+    add_user("alex", "admin")
+    answer = browser.try_login("ALEX", password_of("alex"))
+    assert answer.status_code == 200
+    body = answer.json()
+    assert body == {
+        "user": {
+            "id": 1,
+            "username": "alex",
+            "display_name": "Alex",
+            "role": "admin",
+            "must_change_password": False,
+        },
+        "csrf_token": body["csrf_token"],
+    }
+    name, *attributes = answer.headers["set-cookie"].split("; ")
+    assert re.fullmatch(rf"{COOKIE}=[\w-]{{43}}", name)  # 256 bits
+    assert {one.lower() for one in attributes} == {
+        "httponly", "max-age=2592000", "path=/", "samesite=strict", "secure",
+    }  # fmt: skip
+    assert browser.get("/api/session").json() == body
+    assert owner.execute("SELECT now() - last_login_at < '10 s' FROM users").fetchone() == (True,)
+
+
+def test_the_database_knows_no_token(admin, owner):
+    token = token_of(admin)
+    ((stored,),) = owner.execute("SELECT token_hash FROM sessions").fetchall()
+    assert len(stored) == 32
+    everything = owner.execute(
+        "SELECT (SELECT json_agg(u) FROM users u)::text || (SELECT json_agg(s) FROM sessions s) "
+        "|| (SELECT json_agg(a) FROM audit_log a)"
+    ).fetchone()[0]
+    for secret in (token, token.encode().hex(), admin.csrf_token, password_of("alex")):
+        assert secret not in everything
+
+
+@pytest.mark.parametrize(
+    ("username", "password"),
+    [
+        ("alex", "invented but wrong"),
+        ("nobody", password_of("alex")),
+        ("robin", password_of("robin")),  # inactive
+        ("a\x00b", "x"),
+        ("' OR 1=1 --", "x"),
+        ("alex ", password_of("alex")),
+        ("ale\u212a", "x"),  # becomes a k in lower case
+        ("alex", password_of("alex") + "\x00"),
+        ("", ""),
+    ],
+)
+def test_all_wrong_logins_look_the_same(browser, add_user, username, password):
+    add_user("alex", "admin")
+    add_user("robin", active=False)
+    answer = browser.post("/api/session", {"username": username, "password": password})
+    assert problem(answer) == (401, "wrong_login")
+    assert "set-cookie" not in answer.headers
+    assert answer.json()["error"]["message"] == "The user name or the password is wrong."
+
+
+def test_a_new_login_replaces_the_session_of_this_browser(api, admin, owner):
+    first = token_of(admin)
+    other = Browser(api).log_in("alex")
+    admin.log_in("alex")
+    assert token_of(admin) != first
+    assert owner.execute("SELECT count(*) FROM sessions").fetchone() == (2,)
+    assert other.get("/api/session").status_code == 200
+
+
+def test_logout_ends_the_session_on_the_server(api, admin):
+    token = token_of(admin)
+    answer = admin.delete("/api/session")
+    assert (answer.status_code, answer.content) == (204, b"")
+    assert re.search(rf'{COOKIE}="?"?;.*Max-Age=0', answer.headers["set-cookie"])
+    assert "Secure" in answer.headers["set-cookie"]  # or the browser ignores it
+    assert token_of(admin) is None
+    thief = Browser(api)
+    answer = thief.get("/api/session", headers={"Cookie": f"{COOKIE}={token}"})
+    assert problem(answer) == (401, "not_logged_in")
+
+
+@pytest.mark.parametrize(
+    ("created", "used", "alive"),
+    [
+        ("29 days 23 hours", "11 minutes", True),
+        ("30 days 1 minute", "1 minute", False),
+        ("8 days", "6 days 23 hours", True),
+        ("8 days", "7 days 1 minute", False),
+    ],
+)
+def test_sessions_end_after_30_days_or_7_days_without_use(admin, owner, created, used, alive):
+    owner.execute(
+        "UPDATE sessions SET created_at = now() - %s::interval, "
+        "last_used_at = now() - %s::interval",
+        [created, used],
+    )
+    status = admin.get("/api/session").status_code
+    assert status == (200 if alive else 401)
+    if alive:
+        # Using it starts the 7 days again, but not the 30 days.
+        assert owner.execute(
+            "SELECT now() - last_used_at < '5 s', now() - created_at > '7 days' FROM sessions"
+        ).fetchone() == (True, True)
+
+
+def test_the_last_use_is_not_written_with_every_request(admin, owner):
+    owner.execute("UPDATE sessions SET last_used_at = now() - interval '9 minutes'")
+    admin.get("/api/session")
+    (is_old,) = owner.execute("SELECT now() - last_used_at > '8 min' FROM sessions").fetchone()
+    assert is_old
+
+
+def test_new_password_ends_all_other_sessions(api, admin, owner):
+    other = Browser(api).log_in("alex")
+    old_token, old_csrf = token_of(admin), admin.csrf_token
+    new = "invented new words"
+    answer = admin.put(
+        "/api/me/password", {"current_password": password_of("alex"), "new_password": new}
+    )
+    assert answer.status_code == 200
+    assert token_of(admin) != old_token
+    assert admin.csrf_token != old_csrf
+    assert admin.get("/api/users").status_code == 200
+    assert problem(other.get("/api/session")) == (401, "not_logged_in")
+    assert owner.execute("SELECT count(*) FROM sessions").fetchone() == (1,)
+    assert problem(Browser(api).try_login("alex")) == (401, "wrong_login")
+    Browser(api).log_in("alex", new)
+
+
+def test_temporary_password_must_be_changed_first(api, add_user):
+    add_user("kim", must_change_password=True)
+    kim = Browser(api)
+    assert kim.try_login("kim").json()["user"]["must_change_password"] is True
+    assert problem(kim.get("/api/rooms")) == (403, "password_change_required")
+    answer = kim.put(
+        "/api/me/password",
+        {"current_password": password_of("kim"), "new_password": "invented new words"},
+    )
+    assert answer.json()["user"]["must_change_password"] is False
+    assert kim.get("/api/rooms").status_code == 200
+
+
+def test_wrong_current_password_changes_nothing_and_counts(admin):
+    body = {"current_password": "invented but wrong", "new_password": "invented new words"}
+    for _ in range(5):
+        assert problem(admin.put("/api/me/password", body)) == (401, "wrong_login")
+    body["current_password"] = password_of("alex")
+    assert problem(admin.put("/api/me/password", body)) == (429, "too_many_attempts")
+    assert admin.get("/api/session").status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("password", "code"),
+    [("a" * 11, "too_short"), ("ü" * 129, "too_long"), (None, "invalid"), (123456789012, "invalid"),
+     ("\ud800" * 12, "invalid")],
+)  # fmt: skip
+def test_rules_for_new_passwords(admin, password, code):
+    # As text, because the client refuses to send half of a character.
+    body = json.dumps({"current_password": password_of("alex"), "new_password": password})
+    answer = admin.request(
+        "PUT", "/api/me/password", content=body, headers={"Content-Type": "application/json"}
+    )
+    assert problem(answer) == (422, "invalid")
+    assert answer.json()["error"]["fields"] == {"new_password": code}
+
+
+@pytest.mark.parametrize("password", ["😀" * 12, "ü" * 128, " " * 11 + "x"])
+def test_allowed_passwords_work_exactly_as_typed(api, admin, password):
+    body = {"current_password": password_of("alex"), "new_password": password}
+    assert admin.put("/api/me/password", body).status_code == 200
+    Browser(api).log_in("alex", password)
+
+
+@pytest.mark.parametrize(
+    ("body", "fields"),
+    [
+        ({"username": "alex"}, [("password", "required")]),
+        ({}, [("password", "required"), ("username", "required")]),
+        ({"username": "x", "password": "x", "admin": True}, [("admin", "invalid")]),
+        (
+            {"username": 5, "password": "x" * 1001},
+            [("password", "too_long"), ("username", "invalid")],
+        ),
+    ],
+)
+def test_wrong_fields_are_named(browser, body, fields):
+    answer = browser.post("/api/session", body)
+    assert problem(answer) == (422, "invalid")
+    assert sorted(answer.json()["error"]["fields"].items()) == fields
