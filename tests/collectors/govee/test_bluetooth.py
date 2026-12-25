@@ -4,7 +4,12 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from bleak.exc import BleakError
+from bleak.exc import (
+    BleakBluetoothNotAvailableError,
+    BleakBluetoothNotAvailableReason,
+    BleakDBusError,
+    BleakError,
+)
 
 from home_control_room.collectors.govee import bluetooth
 
@@ -147,11 +152,50 @@ def test_irrelevant_events_are_ignored(irrelevant):
     assert receive(event(), event(**irrelevant)) == []
 
 
-@pytest.mark.parametrize("error", [BleakError("no adapter"), FileNotFoundError("no D-Bus")])
-def test_start_failure_is_reported_clearly(scanner, monkeypatch, error):
+PRIVATE = f"{NAME} at invented-address sent 0003215d6400"
+
+
+@pytest.mark.parametrize(
+    ("error", "kind", "next_step"),
+    [
+        (BleakError(PRIVATE), "BleakError", "bluetoothctl show"),
+        (FileNotFoundError(PRIVATE), "FileNotFoundError", "systemctl status bluetooth"),
+        (RuntimeError(PRIVATE), "RuntimeError", "bluetoothctl show"),
+        (
+            BleakBluetoothNotAvailableError(PRIVATE, BleakBluetoothNotAvailableReason.POWERED_OFF),
+            "POWERED_OFF",
+            "bluetoothctl power on",
+        ),
+        (
+            BleakDBusError("org.freedesktop.DBus.Error.AccessDenied", [PRIVATE]),
+            "org.freedesktop.DBus.Error.AccessDenied",
+            "group bluetooth",
+        ),
+        (BleakDBusError(PRIVATE, [PRIVATE]), "BleakDBusError", "bluetoothctl show"),
+    ],
+)
+def test_start_failure_gives_type_and_next_step_only(scanner, monkeypatch, error, kind, next_step):
     monkeypatch.setattr(scanner, "start_error", error)
-    with pytest.raises(bluetooth.BluetoothError, match="no "):
+    with pytest.raises(bluetooth.BluetoothError) as raised:
         receive()
+    text = str(raised.value)
+    assert text.startswith(f"{kind}. ")
+    assert next_step in text
+    assert "GVH5075" not in text
+    assert "invented-address" not in text
+    assert "0003215d" not in text
+
+
+def test_stop_failure_is_logged_without_details(scanner, monkeypatch, caplog):
+    async def stop(self):
+        self.running = False
+        raise BleakError(PRIVATE)
+
+    monkeypatch.setattr(scanner, "stop", stop)
+    assert receive() == []
+    assert len(caplog.messages) == 1
+    assert "did not stop cleanly: BleakError. If the next start fails" in caplog.text
+    assert "GVH5075" not in caplog.text
 
 
 def test_other_systems_do_not_touch_bluetooth(scanner, monkeypatch):

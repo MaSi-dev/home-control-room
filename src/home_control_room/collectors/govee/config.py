@@ -49,13 +49,21 @@ def load_sensors(path: Path) -> dict[str, str]:
         raise ConfigError(
             f"{path} not found. Copy config.example.yaml to {path}, or use --simulate."
         ) from None
-    except (OSError, UnicodeDecodeError) as error:
-        raise ConfigError(f"cannot read {path}: {error}") from error
+    except OSError as error:
+        raise ConfigError(f"cannot read {path}: {error.strerror}") from None
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path} is not a UTF-8 text file. Save it as UTF-8.") from None
     except _EntryError as error:
         raise ConfigError(f"{path}, line {_line(error)}: {error.problem}") from None
     except yaml.YAMLError as error:
         # PyYAML's own message quotes the file, which contains sensor names.
         raise ConfigError(f"{path} is not valid YAML, see line {_line(error)}") from None
+    except Exception as error:
+        # PyYAML lets errors of explicit types such as !!int through. They quote the value.
+        raise ConfigError(
+            f"{path} contains a value that cannot be read ({type(error).__name__}). "
+            "Write names and rooms as plain text, as in config.example.yaml."
+        ) from None
 
     govee = document.get("govee") if isinstance(document, Mapping) else None
     sensors = govee.get("sensors") if isinstance(govee, Mapping) else None

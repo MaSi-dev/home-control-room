@@ -113,6 +113,28 @@ def test_real_process_logs_only_our_messages(tmp_path, arguments, environment):
     assert [message for message in messages if not ours.fullmatch(message)] == []
 
 
+@pytest.mark.parametrize("environment", [{}, {"BLEAK_LOGGING": "1"}])
+def test_library_problems_are_logged_without_details(tmp_path, environment):
+    _, messages = replay_in_own_process(tmp_path, REPLAY_LIBRARY_PROBLEMS="1", **environment)
+    problems = [message for message in messages if "problem reported by" in message]
+    assert len(messages) == 3  # the start message and one line for each problem
+    assert len(problems) == 2
+    assert re.search(r"WARNING .* bleak\.backends\.bluezdbus\.manager, line \d+\. ", problems[0])
+    assert re.search(r"ERROR .* line \d+ \(OSError\)\. ", problems[1])
+    assert all("restart the collector" in problem for problem in problems)
+    log = "\n".join(messages)
+    assert "GVH5075" not in log
+    assert bluez_replay.ADDRESS not in log
+
+
+def test_config_error_exits_cleanly_without_sensor_names(tmp_path, caplog):
+    config = tmp_path / "config.yaml"
+    config.write_text(f"govee: {{sensors: {{!!int {SENSOR}: {ROOM}}}}}", encoding="utf-8")
+    assert cli.main(["--config", str(config)]) == 2
+    assert "ValueError" in caplog.text
+    assert SENSOR not in caplog.text
+
+
 def test_missing_config_gives_a_helpful_error(tmp_path, caplog):
     assert cli.main(["--config", str(tmp_path / "missing.yaml")]) == 2
     assert "config.example.yaml" in caplog.text
@@ -120,7 +142,7 @@ def test_missing_config_gives_a_helpful_error(tmp_path, caplog):
 
 def test_missing_bluetooth_gives_a_clear_error(tmp_path, monkeypatch, caplog):
     config = tmp_path / "config.yaml"
-    config.write_text("govee: {sensors: {AB12: bedroom}}", encoding="utf-8")
+    config.write_text(f"govee: {{sensors: {{{SENSOR}: {ROOM}}}}}", encoding="utf-8")
 
     def unavailable(handler):
         raise bluetooth.BluetoothError("no adapter")
@@ -128,6 +150,7 @@ def test_missing_bluetooth_gives_a_clear_error(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(bluetooth, "bluetooth_source", unavailable)
     assert cli.main(["--config", str(config)]) == 1
     assert "Bluetooth is not available: no adapter" in caplog.text
+    assert SENSOR not in caplog.text
 
 
 def test_simulation_needs_no_config(tmp_path, monkeypatch):

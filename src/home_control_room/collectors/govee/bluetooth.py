@@ -3,6 +3,8 @@
 Active scanning only: this module never connects to or pairs with a sensor.
 """
 
+import logging
+import re
 import sys
 import time
 from collections import OrderedDict
@@ -12,7 +14,7 @@ from contextlib import asynccontextmanager
 from bleak import BleakScanner
 from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData
-from bleak.exc import BleakError
+from bleak.exc import BleakBluetoothNotAvailableError, BleakDBusError
 
 from home_control_room.collectors.govee.collector import AdvertisementHandler
 from home_control_room.collectors.govee.decoder import GOVEE_COMPANY_ID
@@ -23,8 +25,30 @@ SUPPORTED = sys.platform == "linux"
 _NO_RSSI = -127
 
 
+logger = logging.getLogger(__name__)
+
+
 class BluetoothError(Exception):
     """Bluetooth is not available."""
+
+
+def _error_type(error: Exception) -> str:
+    """Name the kind of error without its details, which may contain names or addresses."""
+    if isinstance(error, BleakBluetoothNotAvailableError):
+        return error.reason.name
+    if isinstance(error, BleakDBusError) and re.fullmatch(
+        r"org\.(bluez|freedesktop\.DBus)\.Error\.[A-Za-z]+", error.dbus_error
+    ):
+        return error.dbus_error
+    return type(error).__name__
+
+
+def _next_step(error_type: str) -> str:
+    if error_type == "POWERED_OFF":
+        return "Turn it on with: bluetoothctl power on"
+    if "DENIED" in error_type.upper():
+        return "Your user needs access to Bluetooth: add it to the group bluetooth, log in again."
+    return "Check it with: bluetoothctl show, and: systemctl status bluetooth"
 
 
 class NewDataFilter:
@@ -43,8 +67,9 @@ class NewDataFilter:
     bleak does not guarantee this. Therefore pyproject.toml locks the exact bleak version,
     and tests/collectors/govee/test_bluez_replay.py checks it against the real bleak code.
 
-    A limit that we accept: BlueZ always sends the data of all manufacturers together. If
-    a sensor sends data with another company ID, its last Govee data counts as new too.
+    A limit that we accept: if BlueZ sends the data of several manufacturers together, old
+    Govee data in there counts as new too. BlueZ 5.82 should not do this with our settings:
+    its source code clears the old data first if DuplicateData is on.
     """
 
     # Limits the memory that a flood of invented device addresses can use.
@@ -95,19 +120,27 @@ async def bluetooth_source(
         new_data.mark_used(device.address, data)
         handler(name, payload, data.rssi)
 
-    scanner = BleakScanner(
-        on_change,
-        # The sensor sends its full data only in reply to a scan request.
-        scanning_mode="active",
-        # Without this, BlueZ hides advertisements whose values have not changed, and a
-        # sensor with stable values would look silent.
-        bluez={"filters": {"DuplicateData": True}},
-    )
     try:
+        scanner = BleakScanner(
+            on_change,
+            # The sensor sends its full data only in reply to a scan request.
+            scanning_mode="active",
+            # Without this, BlueZ hides advertisements whose values have not changed, and a
+            # sensor with stable values would look silent.
+            bluez={"filters": {"DuplicateData": True}},
+        )
         await scanner.start()
-    except (BleakError, OSError) as error:
-        raise BluetoothError(str(error)) from error
+    except Exception as error:
+        kind = _error_type(error)
+        raise BluetoothError(f"{kind}. {_next_step(kind)}") from None
     try:
         yield
     finally:
-        await scanner.stop()
+        try:
+            await scanner.stop()
+        except Exception as error:
+            logger.warning(
+                "the Bluetooth scan did not stop cleanly: %s. If the next start fails, "
+                "restart the Bluetooth service.",
+                _error_type(error),
+            )

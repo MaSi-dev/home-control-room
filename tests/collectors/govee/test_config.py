@@ -61,6 +61,35 @@ def test_yaml_errors_give_the_line_but_not_its_content(tmp_path, broken):
     assert "AB12" not in str(error.value).replace(str(path), "")
 
 
+@pytest.mark.parametrize(
+    ("sensors", "kind"),
+    [
+        ("{!!int AB12: bedroom}", "ValueError"),
+        ("{!!float AB12: bedroom}", "ValueError"),
+        ("{!!bool GVH5075_AB12: bedroom}", "KeyError"),
+        ("{!!timestamp AB12: bedroom}", "AttributeError"),
+    ],
+)
+def test_explicit_yaml_types_give_the_error_type_but_not_the_value(tmp_path, sensors, kind):
+    path = tmp_path / "config.yaml"
+    path.write_text(f"govee: {{sensors: {sensors}}}", encoding="utf-8")
+    with pytest.raises(ConfigError) as error:
+        load_sensors(path)
+    text = str(error.value).replace(str(path), "")
+    assert f"cannot be read ({kind})" in text
+    assert "config.example.yaml" in text  # what to do next
+    assert "AB12" not in text.upper()
+
+
+def test_unreadable_files_are_explained(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_bytes("# Küche AB12".encode("latin-1"))
+    with pytest.raises(ConfigError, match="Save it as UTF-8"):
+        load_sensors(path)
+    with pytest.raises(ConfigError, match="cannot read"):
+        load_sensors(tmp_path)
+
+
 def test_room_names_may_contain_umlauts_and_spaces(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text("govee: {sensors: {AB12: Große Küche}}", encoding="utf-8")

@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import copy
 import logging
 import sys
 from collections.abc import Sequence
@@ -12,6 +13,22 @@ from home_control_room.collectors.govee.config import ConfigError, load_sensors
 from home_control_room.collectors.govee.simulator import SIMULATED_ROOMS, simulated_source
 
 logger = logging.getLogger(__name__)
+
+
+class _HideLibraryDetails(logging.Filter):
+    """Replace messages of libraries, because they may contain sensor names or addresses."""
+
+    def filter(self, record: logging.LogRecord) -> logging.LogRecord:
+        if record.name.partition(".")[0] == "home_control_room":
+            return record
+        error = f" ({record.exc_info[0].__name__})" if record.exc_info else ""
+        safe = copy.copy(record)
+        safe.msg = (
+            f"problem reported by {record.name}, line {record.lineno}{error}. If readings stop, "
+            "restart the collector. Details are hidden because they may contain sensor names."
+        )
+        safe.args = safe.exc_info = safe.exc_text = safe.stack_info = None
+        return safe
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
@@ -38,8 +55,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
     options = parser.parse_args(arguments)
 
     # Readings go to stdout, all messages to stderr.
+    log = logging.StreamHandler(sys.stderr)
+    log.addFilter(_HideLibraryDetails())
     logging.basicConfig(
-        stream=sys.stderr, level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s"
+        handlers=[log], level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s"
     )
     # Only our own messages get more detailed.
     logging.getLogger("home_control_room").setLevel(
@@ -71,7 +90,9 @@ def _collect(config: Path, simulate: bool) -> int:
 
     # bleak's detailed logs contain names and addresses. This must come after the import:
     # bleak turns them on while it loads if the environment variable BLEAK_LOGGING is set.
+    # Without bleak's own handlers, its warnings go through our filter.
     logging.getLogger("bleak").setLevel(logging.WARNING)
+    logging.getLogger("bleak").handlers.clear()
 
     logger.info("listening for %d sensors, first output in %g s", len(sensors), REPORT_INTERVAL)
     try:

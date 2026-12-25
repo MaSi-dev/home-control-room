@@ -5,6 +5,8 @@ Usage: python replay_cli.py CONFIG [ARGUMENTS...]
 
 import asyncio
 import contextlib
+import logging
+import os
 import sys
 
 from home_control_room.collectors.govee import cli
@@ -14,7 +16,7 @@ from home_control_room.collectors.govee.collector import Collector, run
 async def short_run(collector, source):
     # Imported this late on purpose: the command itself must load bleak first, as in real
     # use, because bleak changes the log settings while it loads.
-    from bluez_replay import ReplayManager, install, manufacturer_data
+    from bluez_replay import ADDRESS, NAME, ReplayManager, install, manufacturer_data
 
     class SendingManager(ReplayManager):
         async def active_scan(self, *arguments):
@@ -22,6 +24,13 @@ async def short_run(collector, source):
             self.add_device()
             for _ in range(3):
                 self.change(ManufacturerData=manufacturer_data())
+            if "REPLAY_LIBRARY_PROBLEMS" in os.environ:
+                library = logging.getLogger("bleak.backends.bluezdbus.manager")
+                library.warning("connection lost: %s", ADDRESS)
+                try:
+                    raise OSError(NAME)
+                except OSError:
+                    library.exception("failed for %s", ADDRESS)
             return stop
 
     install(SendingManager())
