@@ -2,6 +2,12 @@
 # Tests the installed service on a throwaway Debian 13 system with systemd, as in CI.
 # It uses a fake BlueZ service, so it needs no Bluetooth. NEVER run it on the real Pi:
 # it installs and removes the service, and leaves some test files behind.
+#
+# Usage: test_service.sh basics|updates. The parts need separate systems, so that they can
+# run at the same time.
+#
+# New versions of ShellCheck wrongly say that functions are used before they are defined.
+# shellcheck disable=SC2218
 
 set -euo pipefail
 
@@ -13,6 +19,12 @@ if [[ -e /opt/home-control-room || -e /etc/home-control-room || -d /sys/class/bl
     echo "This is not a clean test machine." >&2
     exit 1
 fi
+
+PART=${1:-}
+[[ $PART == basics || $PART == updates ]] || {
+    echo "Which part? basics or updates" >&2
+    exit 1
+}
 
 SERVICE=govee-collector
 DEVICE=/org/bluez/hci0/dev_fake
@@ -53,7 +65,7 @@ installed() { readlink "/opt/home-control-room/$1"; }
 find_installed() { grep -q . <(sudo find /opt/home-control-room "$@"); }
 start_fake_bluez() {
     sudo systemd-run --quiet --collect --unit=fake-bluez \
-        "$REPO/.venv/bin/python" "$REPO/tests/support/fake_bluez.py" GVH5075_AB12
+        "$REPO/.venv/bin/python" "$REPO/tests/support/fake_bluez.py" GVH5075_AB12 "$@"
 }
 script() { "$CHECKOUT/deploy/govee-service.sh" "$@"; }
 commit() {
@@ -64,105 +76,182 @@ denied() {
     grep -qi "access denied" <(sudo -u "$SERVICE" busctl --timeout=5 "$@" 2>&1)
 }
 
+test_conflicts() {
+    echo "== Conflicts"
+    cp "$CHECKOUT/config.example.yaml" "$CHECKOUT/config.local.yaml"
+    sudo useradd --system --user-group --groups sudo "$SERVICE"
+    refuse "install does not use another account with the same name" script install
+    script uninstall
+    expect "uninstall does not delete another account" getent passwd "$SERVICE"
+    sudo userdel "$SERVICE"
+    rm "$CHECKOUT/config.local.yaml"
+}
+
+test_basics() {
+    echo "== Install"
+    refuse "install without a config file stops" script install
+    expect "nothing was installed" test ! -e /opt/home-control-room
+    cp "$CHECKOUT/config.example.yaml" "$CHECKOUT/config.local.yaml"
+    sed -i 's/^requires = .*/requires = ["hatchling==0"]/' "$CHECKOUT/pyproject.toml"
+    refuse "a first install that cannot be built fails" script install
+    expect "it leaves nothing behind" \
+        test ! -e /opt/home-control-room -a ! -e /etc/home-control-room
+    refuse "it leaves no account behind" getent passwd "$SERVICE"
+    git -C "$CHECKOUT" checkout --quiet pyproject.toml
+    script install &
+    sleep 2
+    refuse "a second install at the same time stops" script install
+    wait $!
+    expect "starts at boot" systemctl is-enabled --quiet "$SERVICE"
+    expect "systemd accepts the service file" sudo systemd-analyze verify "$SERVICE.service"
+    expect "retries without a limit" test "$(property StartLimitIntervalUSec)" = 0
+    expect "readings arrive" wait_for 75 has_readings
+
+    echo "== Permissions"
+    pid=$(property MainPID)
+    expect "runs as its own user" test "$(sudo stat -c %U "/proc/$pid")" = "$SERVICE"
+    expect "has no capabilities" sudo grep -q '^CapEff:[[:space:]]*0*$' "/proc/$pid/status"
+    refuse "uses nothing from /home" sudo grep -q /home/ "/proc/$pid/maps"
+    refuse "has no links into /home" find_installed -lname '/home/*'
+    refuse "shares no files with a cache" find_installed -type f -links +1
+    refuse "belongs only to root" find_installed ! -user root
+    expect "uses the Python of the system" \
+        test "$(sudo readlink "/proc/$pid/exe")" = "$(readlink -f /usr/bin/python3.13)"
+    expect "is separated from the network" \
+        test "$(sudo readlink "/proc/$pid/ns/net")" != "$(sudo readlink /proc/1/ns/net)"
+    expect "other users cannot read the config file" \
+        test "$(sudo stat -c '%a %U %G' /etc/home-control-room/config.local.yaml)" = "640 root $SERVICE"
+    expect "may not connect" denied call org.bluez "$DEVICE" org.bluez.Device1 Connect
+    expect "may not pair" denied call org.bluez "$DEVICE" org.bluez.Device1 Pair
+    expect "may not change the adapter" \
+        denied set-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered b false
+    expect "may not use other services" \
+        denied call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.DBus.Peer Ping
+    signals=$(mktemp)
+    # shellcheck disable=SC2024 # the file belongs to the user of this test
+    sudo -u nobody dbus-monitor --system "path=/invented" >"$signals" 2>&1 &
+    monitor=$!
+    sleep 1
+    sudo -u "$SERVICE" busctl emit /invented invented.Test Forbidden 2>/dev/null || true
+    sudo busctl emit /invented invented.Test Allowed
+    expect "another user can send signals, so the next test works" \
+        wait_for 5 grep -q 'member=Allowed' "$signals"
+    refuse "may not send signals" grep -q 'member=Forbidden' "$signals"
+    sudo kill "$monitor" 2>/dev/null || true
+    refuse "BlueZ received no such call" grep -qE '^(Connect|Pair)$' <(fake_log)
+    expect "another user could do it, so the test works" \
+        sudo busctl call org.bluez "$DEVICE" org.bluez.Device1 Connect
+
+    echo "== Log"
+    refuse "no readings in the log of the system" \
+        grep -q '"temperature"' <(sudo journalctl --no-pager --output=cat)
+    expect "the log has its own limits" \
+        grep -q '^MaxRetentionSec=7day' "/etc/systemd/journald@$SERVICE.conf"
+
+    echo "== Recovery"
+    count=$(scans)
+    sudo systemctl kill --signal=KILL fake-bluez
+    sleep 1
+    start_fake_bluez
+    expect "scans again after a restart of Bluetooth" wait_for 40 more_scans_than "$count"
+    expect "systemd restarted the service" test "$(property NRestarts)" -ge 1
+    count=$(scans)
+    sudo systemctl kill --signal=KILL "$SERVICE"
+    expect "scans again after a crash" wait_for 20 more_scans_than "$count"
+
+    echo "== Scan that does not start"
+    sudo systemctl stop "$SERVICE"
+    sudo systemctl kill --signal=KILL fake-bluez
+    sleep 1
+    start_fake_bluez --stuck
+    refuse "is not reported as running" sudo systemctl start "$SERVICE"
+    sudo systemctl kill --signal=KILL fake-bluez
+    sleep 1
+    start_fake_bluez
+    expect "the service recovers by itself" wait_for 45 systemctl is-active --quiet "$SERVICE"
+}
+
+test_updates() {
+    cp "$CHECKOUT/config.example.yaml" "$CHECKOUT/config.local.yaml"
+    script install
+    first=$(installed current)
+
+    echo "== Update and rollback"
+    echo "# only a source file has changed" >>"$CHECKOUT/src/home_control_room/__init__.py"
+    commit "second version"
+    script install
+    second=$(installed current)
+    expect "the update is active" test "$second" != "$first"
+    expect "the update contains the new code" grep -q "only a source file has changed" \
+        /opt/home-control-room/current/venv/lib/python3.13/site-packages/home_control_room/__init__.py
+    expect "the previous version is kept" test "$(installed previous)" = "$first"
+
+    sed -i 's/^requires = .*/requires = ["hatchling==0"]/' "$CHECKOUT/pyproject.toml"
+    commit "cannot be built"
+    pid=$(property MainPID)
+    refuse "an update that cannot be built fails" script install
+    expect "the running version was not touched" \
+        test "$(property MainPID) $(installed current)" = "$pid $second"
+    git -C "$CHECKOUT" reset --quiet --hard HEAD~1
+
+    echo 'raise RuntimeError("broken")' \
+        >"$CHECKOUT/src/home_control_room/collectors/govee/bluez_monitor.py"
+    echo "# broken version" >>"$CHECKOUT/deploy/$SERVICE.service"
+    commit "does not run"
+    refuse "an update that does not run is reported" script install
+    commit "still does not run"
+    refuse "a second try that does not run is reported" script install
+    script rollback
+    expect "rollback returns to the last version that worked" test "$(installed current)" = "$second"
+    refuse "rollback also returns the service file" \
+        grep -q "broken version" "/etc/systemd/system/$SERVICE.service"
+    git -C "$CHECKOUT" reset --quiet --hard HEAD~2
+
+    echo "== Interrupted rollback"
+    script install
+    expect "there are two versions that worked" test "$(installed previous)" = "$second"
+    timeout --foreground 3 "$CHECKOUT/deploy/govee-service.sh" rollback || true
+    expect "the rollback was interrupted" test "$(installed current)" = "$second"
+    script rollback
+    expect "a second rollback goes to the same version" test "$(installed current)" = "$second"
+
+    echo "== Wrong config file"
+    echo "govee: {sensors: {}}" | sudo tee /etc/home-control-room/config.local.yaml >/dev/null
+    sudo systemctl restart "$SERVICE" || true
+    sleep 12
+    expect "a config error stops the service" \
+        test "$(property ActiveState) $(property NRestarts)" = "failed 0"
+
+    echo "== Uninstall"
+    sudo touch /opt/home-control-room/not-ours
+    script uninstall
+    expect "files of others are still there" test -e /opt/home-control-room/not-ours
+    sudo rm -r /opt/home-control-room
+    for path in /opt/home-control-room "/etc/systemd/system/$SERVICE.service" \
+        "/etc/dbus-1/system.d/$SERVICE.conf" "/etc/systemd/journald@$SERVICE.conf" \
+        "/var/log/journal/$(cat /etc/machine-id).$SERVICE"; do
+        expect "$path is gone" sudo test ! -e "$path"
+    done
+    refuse "the user is gone" getent passwd "$SERVICE"
+    expect "only root can read the config file that is left" \
+        test "$(sudo stat -c '%a %U %G' /etc/home-control-room{,/config.local.yaml} | paste -sd ,)" = \
+        "700 root root,600 root root"
+
+    echo "== Install again"
+    sudo cp "$CHECKOUT/config.example.yaml" /etc/home-control-room/config.local.yaml
+    script install
+    expect "the kept config file is used" test "$(property SubState)" = running
+    script uninstall
+}
+
 echo "== Prepare"
 git clone --quiet "$REPO" "$CHECKOUT"
 start_fake_bluez
 
-echo "== Install"
-refuse "install without a config file stops" script install
-expect "nothing was installed" test ! -e /opt/home-control-room
-cp "$CHECKOUT/config.example.yaml" "$CHECKOUT/config.local.yaml"
-script install
-first=$(installed current)
-expect "starts at boot" systemctl is-enabled --quiet "$SERVICE"
-expect "systemd accepts the service file" sudo systemd-analyze verify "$SERVICE.service"
-expect "retries without a limit" test "$(property StartLimitIntervalUSec)" = 0
-expect "readings arrive" wait_for 75 has_readings
-
-echo "== Permissions"
-pid=$(property MainPID)
-expect "runs as its own user" test "$(sudo stat -c %U "/proc/$pid")" = "$SERVICE"
-expect "has no capabilities" sudo grep -q '^CapEff:[[:space:]]*0*$' "/proc/$pid/status"
-refuse "uses nothing from /home" sudo grep -q /home/ "/proc/$pid/maps"
-refuse "has no links into /home" find_installed -lname '/home/*'
-refuse "shares no files with a cache" find_installed -type f -links +1
-refuse "belongs only to root" find_installed ! -user root
-expect "uses the Python of the system" \
-    test "$(sudo readlink "/proc/$pid/exe")" = "$(readlink -f /usr/bin/python3.13)"
-expect "is separated from the network" \
-    test "$(sudo readlink "/proc/$pid/ns/net")" != "$(sudo readlink /proc/1/ns/net)"
-expect "other users cannot read the config file" \
-    test "$(sudo stat -c '%a %U %G' /etc/home-control-room/config.local.yaml)" = "640 root $SERVICE"
-expect "may not connect" denied call org.bluez "$DEVICE" org.bluez.Device1 Connect
-expect "may not pair" denied call org.bluez "$DEVICE" org.bluez.Device1 Pair
-expect "may not change the adapter" \
-    denied set-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered b false
-expect "may not use other services" \
-    denied call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.DBus.Peer Ping
-refuse "BlueZ received no such call" grep -qE '^(Connect|Pair)$' <(fake_log)
-expect "another user could do it, so the test works" \
-    sudo busctl call org.bluez "$DEVICE" org.bluez.Device1 Connect
-
-echo "== Log"
-refuse "no readings in the log of the system" \
-    grep -q '"temperature"' <(sudo journalctl --no-pager --output=cat)
-expect "the log has its own limits" \
-    grep -q '^MaxRetentionSec=7day' "/etc/systemd/journald@$SERVICE.conf"
-
-echo "== Recovery"
-count=$(scans)
-sudo systemctl kill --signal=KILL fake-bluez
-sleep 1
-start_fake_bluez
-expect "scans again after a restart of Bluetooth" wait_for 40 more_scans_than "$count"
-expect "systemd restarted the service" test "$(property NRestarts)" -ge 1
-count=$(scans)
-sudo systemctl kill --signal=KILL "$SERVICE"
-expect "scans again after a crash" wait_for 20 more_scans_than "$count"
-
-echo "== Update and rollback"
-commit "second version"
-script install
-second=$(installed current)
-expect "the update is active" test "$second" != "$first"
-expect "the previous version is kept" test "$(installed previous)" = "$first"
-
-sed -i 's/^requires = .*/requires = ["hatchling==0"]/' "$CHECKOUT/pyproject.toml"
-commit "cannot be built"
-pid=$(property MainPID)
-refuse "an update that cannot be built fails" script install
-expect "the running version was not touched" \
-    test "$(property MainPID) $(installed current)" = "$pid $second"
-git -C "$CHECKOUT" reset --quiet --hard HEAD~1
-
-echo 'raise RuntimeError("broken")' \
-    >"$CHECKOUT/src/home_control_room/collectors/govee/bluez_monitor.py"
-echo "# broken version" >>"$CHECKOUT/deploy/$SERVICE.service"
-commit "does not run"
-refuse "an update that does not run is reported" script install
-commit "still does not run"
-refuse "a second try that does not run is reported" script install
-script rollback
-expect "rollback returns to the last version that worked" test "$(installed current)" = "$second"
-refuse "rollback also returns the service file" \
-    grep -q "broken version" "/etc/systemd/system/$SERVICE.service"
-git -C "$CHECKOUT" reset --quiet --hard HEAD~2
-
-echo "== Wrong config file"
-echo "govee: {sensors: {}}" | sudo tee /etc/home-control-room/config.local.yaml >/dev/null
-sudo systemctl restart "$SERVICE"
-sleep 12
-expect "a config error stops the service" \
-    test "$(property ActiveState) $(property NRestarts)" = "failed 0"
-
-echo "== Uninstall"
-script uninstall
-for path in /opt/home-control-room "/etc/systemd/system/$SERVICE.service" \
-    "/etc/dbus-1/system.d/$SERVICE.conf" "/etc/systemd/journald@$SERVICE.conf" \
-    "/var/log/journal/$(cat /etc/machine-id).$SERVICE"; do
-    expect "$path is gone" sudo test ! -e "$path"
-done
-refuse "the user is gone" getent passwd "$SERVICE"
-expect "the config file is still there" sudo test -f /etc/home-control-room/config.local.yaml
-
+if [[ $PART == basics ]]; then
+    test_conflicts
+    test_basics
+else
+    test_updates
+fi
 echo "All service tests passed."

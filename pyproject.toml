@@ -24,6 +24,7 @@ govee-collector = "home_control_room.collectors.govee.cli:main"
 
 [dependency-groups]
 dev = [
+    "home-control-room[server]",
     # Needed on every system for the tests with replayed BlueZ signals.
     "dbus-fast>=5.2,<6",
     "pytest>=9,<10",
@@ -53,3 +54,5 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "S", "DTZ", "RUF"]
 "tests/**" = ["S101"]
 # D-Bus types are written as annotations there.
 "tests/support/fake_bluez.py" = ["F722", "F821"]
+# The patterns are easier to read in one line.
+"tests/privacy/scan.py" = ["E501"]

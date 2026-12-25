@@ -98,6 +98,7 @@ server = [
 [package.dev-dependencies]
 dev = [
     { name = "dbus-fast" },
+    { name = "home-control-room", extra = ["server"] },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -116,6 +117,7 @@ provides-extras = ["server"]
 [package.metadata.requires-dev]
 dev = [
     { name = "dbus-fast", specifier = ">=5.2,<6" },
+    { name = "home-control-room", extras = ["server"] },
     { name = "pytest", specifier = ">=9,<10" },
     { name = "ruff", specifier = ">=0.17,<0.18" },
 ]

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Searches for private data before each push. What is pushed once stays public.
+# Turn it on once per clone: git config core.hooksPath .githooks
+while read -r _ commit _ _; do
+    case $commit in *[!0]*) ;; *) continue ;; esac # all zeros: a branch is deleted
+    uv run --quiet --locked python tests/privacy/scan.py "$commit" >&2 || exit 1
+done

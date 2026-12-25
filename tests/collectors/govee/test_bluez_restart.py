@@ -14,6 +14,9 @@ from pathlib import Path
 
 import pytest
 
+from home_control_room.collectors.govee import bluetooth, bluez_monitor
+from home_control_room.collectors.govee.collector import SILENCE_LIMIT
+
 SUPPORT = Path(__file__).parents[2] / "support"
 NAME = "GVH5075_AB12"
 DBUS_DAEMON = os.environ.get("DBUS_DAEMON") or shutil.which("dbus-daemon")
@@ -188,6 +191,26 @@ def test_scan_that_finds_nothing_at_all(system):
     assert "no data from any Bluetooth device" in log
 
 
+def test_scan_that_never_starts(system):
+    system.start_bluez("--stuck")
+    code, output, log = finish(system.start_collector())
+    assert (code, output) == (1, "")
+    assert "TimeoutError" in log
+
+
+def test_ctrl_c_does_not_start_a_stopped_bluetooth_service(system):
+    # The collector has not noticed yet that the service is gone, and tries to end its scan.
+    bluez = system.start_bluez()
+    collector = system.start_collector()
+    collector.stdout.readline()
+    bluez.kill()
+    bluez.wait()
+    collector.send_signal(signal.SIGINT)
+    code, _, _ = finish(collector)
+    assert code in (0, 1)
+    assert not (system.directory / "was-started").exists()
+
+
 def test_end_of_the_d_bus_server(system):
     system.start_bluez()
     collector = system.start_collector()
@@ -210,3 +233,11 @@ def test_regular_data_keeps_the_collector_running(system):
     collector = system.start_collector()
     with pytest.raises(subprocess.TimeoutExpired):
         collector.wait(timeout=2)  # twice the limit without data
+
+
+def test_real_limits_fit_together():
+    # The tests above use shorter times.
+    assert bluez_monitor.SIGNAL_LIMIT == 900 > SILENCE_LIMIT
+    assert bluez_monitor.CHECK_INTERVAL == bluez_monitor.ANSWER_TIMEOUT == 10
+    # The service file gives the start 60 seconds.
+    assert bluetooth.START_TIMEOUT == 30

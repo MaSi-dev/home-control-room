@@ -9,6 +9,7 @@ import asyncio
 import time
 from collections.abc import Callable
 
+from bleak.backends.bluezdbus import manager as bleak_manager
 from bleak.exc import BleakDBusError
 from dbus_fast import BusType, Message, MessageFlag, MessageType
 from dbus_fast.aio import MessageBus
@@ -21,11 +22,27 @@ ANSWER_TIMEOUT = 10.0  # seconds
 SIGNAL_LIMIT = 900.0  # seconds
 
 
+class PassiveBus(MessageBus):
+    """A D-Bus connection that never starts a service by calling it.
+
+    systemd is responsible for that, and someone may have stopped Bluetooth on purpose.
+    """
+
+    async def call(self, msg: Message) -> Message | None:
+        msg.flags |= MessageFlag.NO_AUTOSTART
+        return await super().call(msg)
+
+
+def keep_bleak_passive() -> None:
+    """Let bleak use our connection. It would start BlueZ again, for example to end a scan."""
+    bleak_manager.MessageBus = PassiveBus
+
+
 class BlueZMonitor:
     def __init__(self, monotonic: Callable[[], float] = time.monotonic) -> None:
         self._monotonic = monotonic
         self._last_signal = monotonic()
-        self._bus = MessageBus(bus_type=BusType.SYSTEM)
+        self._bus = PassiveBus(bus_type=BusType.SYSTEM)
         self._owner: str | None = None
         self.service_gone = False
 
@@ -76,8 +93,6 @@ class BlueZMonitor:
                     path="/",
                     interface="org.freedesktop.DBus.ObjectManager",
                     member="GetManagedObjects",
-                    # Do not start the service by asking: systemd is responsible for that.
-                    flags=MessageFlag.NO_AUTOSTART,
                 )
             )
         if reply is None:
