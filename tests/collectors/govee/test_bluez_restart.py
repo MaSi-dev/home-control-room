@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from support.sensors import BEDROOM, write_config
 
 from home_control_room.collectors.govee import bluetooth, bluez_monitor
 from home_control_room.collectors.govee.collector import SILENCE_LIMIT
@@ -73,8 +74,7 @@ class System:
         return process
 
     def start_collector(self):
-        config = self.directory / "config.yaml"
-        config.write_text(f"govee: {{sensors: {{{NAME}: attic}}}}", encoding="utf-8")
+        config = write_config(self.directory / "config.yaml")
         return self.start("bus_cli.py", str(config))
 
 
@@ -113,6 +113,7 @@ def system(tmp_path_factory):
 def finish(collector):
     output, log = collector.communicate(timeout=8)
     assert NAME not in log
+    assert BEDROOM.address not in output + log
     assert "Traceback" not in log
     return collector.returncode, output, log
 
@@ -135,6 +136,20 @@ def test_readings_arrive_and_ctrl_c_stops_the_scan(system):
         "StopDiscovery",
         "SetDiscoveryFilter",
     ]
+
+
+def test_imitated_sensor_is_ignored(system):
+    bluez = system.start_bluez()
+    collector = system.start_collector()
+    collector.stdout.readline()
+    bluez.send_signal(signal.SIGUSR2)
+    lines = [json.loads(collector.stdout.readline()) for _ in range(3)]
+    assert {line["temperature"] for line in lines} == {20.5}
+    collector.send_signal(signal.SIGINT)
+    code, _, log = finish(collector)
+    assert code == 0
+    assert log.count("attic: another device uses the name of this sensor") == 1
+    assert "02:00" not in log
 
 
 def test_restart_of_bluetooth_ends_the_collector_and_the_next_start_works(system):

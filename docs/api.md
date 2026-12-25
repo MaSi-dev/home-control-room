@@ -127,13 +127,14 @@ The first of these that is true is the `status`:
 
 | `status` | Meaning |
 |---|---|
-| `suspicious` | in the last 10 minutes, readings were rejected because they may be false (part 4) |
+| `suspicious` | in the last 10 minutes, readings were rejected because they may be false: another device used the name of the sensor, or the values jumped too far |
 | `no_data` | there is no reading at all. `latest` is `null` |
 | `silent` | the latest reading is 10 minutes old or older |
 | `ok` | everything else |
 
 `latest` is always the latest accepted reading, however old. A room appears with its first
-message.
+message. If this message is about rejected readings, the room is `suspicious` and `latest` is
+`null`.
 
 `open_ticket` is `null` without an open ticket. `limits` and `open_ticket` arrive with part 5.
 Until then, `limits` has the default values and `open_ticket` is `null`.

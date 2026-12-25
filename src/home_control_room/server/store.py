@@ -7,7 +7,7 @@ from datetime import datetime
 import psycopg
 
 from home_control_room.server import humidity_check
-from home_control_room.server.readings import Reading
+from home_control_room.server.readings import Reading, Rejection
 
 # For each room, so that a long backlog is deleted in short transactions.
 DELETE_BATCH = 1000
@@ -22,6 +22,12 @@ _ADD_READING = """
     SELECT id, %(measured_at)s, %(temperature)s, %(humidity)s, %(battery)s, %(rssi)s
     FROM rooms WHERE name = %(room)s
     ON CONFLICT DO NOTHING
+"""
+# Messages can arrive late or twice, so the time never goes back.
+_NOTE_REJECTION = """
+    UPDATE rooms SET last_rejected_at = %(rejected_at)s
+    WHERE name = %(room)s
+        AND (last_rejected_at IS NULL OR last_rejected_at < %(rejected_at)s)
 """
 # One search per room, because the primary key starts with the room.
 _DELETE_OLD = """
@@ -43,12 +49,15 @@ class ReadingStore:
     def __init__(self, connection: psycopg.Connection) -> None:
         self._connection = connection
 
-    def save(self, readings: Sequence[Reading]) -> None:
-        """Store all readings or none. Readings that are already stored are ignored."""
-        rows = [dataclasses.asdict(reading) for reading in readings]
+    def save(self, messages: Sequence[Reading | Rejection]) -> None:
+        """Store all messages or none. Readings that are already stored are ignored."""
+        rooms = [{"room": message.room} for message in messages]
+        readings = [dataclasses.asdict(m) for m in messages if isinstance(m, Reading)]
+        rejections = [dataclasses.asdict(m) for m in messages if isinstance(m, Rejection)]
         with self._connection.transaction(), self._connection.cursor() as cursor:
-            cursor.executemany(_ADD_ROOM, rows)
-            cursor.executemany(_ADD_READING, rows)
+            cursor.executemany(_ADD_ROOM, rooms)
+            cursor.executemany(_ADD_READING, readings)
+            cursor.executemany(_NOTE_REJECTION, rejections)
 
     def delete_older_than(self, limit: datetime, *, batch: int = DELETE_BATCH) -> int:
         """Delete some old readings and return their number. Repeat this until it returns 0."""

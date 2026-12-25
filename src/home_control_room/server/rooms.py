@@ -7,8 +7,6 @@ from datetime import UTC, datetime, timedelta
 import psycopg
 from psycopg.rows import dict_row
 
-SILENT_AFTER = timedelta(minutes=10)
-
 
 @dataclass(frozen=True, slots=True)
 class Range:
@@ -25,7 +23,7 @@ RANGES = {
 # One search per room, because the primary key of the readings starts with the room.
 _ROOMS = """
     SELECT id, name, measured_at, temperature::float8, humidity::float8, battery, rssi,
-        measured_at <= now() - %s AS silent, now() AS server_time,
+        last_rejected_at, now() AS server_time,
         humidity_open_above::float8 AS open_above, humidity_close_below::float8 AS close_below,
         humidity_minutes AS minutes, ticket_id, ticket_number
     FROM rooms LEFT JOIN LATERAL (
@@ -55,14 +53,7 @@ _HISTORY = """
 def latest(connection: psycopg.Connection) -> Iterator[dict]:
     """Return all rooms. Without any reading, the values of a room are None."""
     with connection.cursor(row_factory=dict_row) as cursor:
-        yield from cursor.execute(_ROOMS, [SILENT_AFTER])
-
-
-def status(row: dict) -> str:
-    """Return the status of a room from `latest`. `suspicious` comes with part 4."""
-    if row["measured_at"] is None:
-        return "no_data"
-    return "silent" if row["silent"] else "ok"
+        yield from cursor.execute(_ROOMS)
 
 
 def exists(connection: psycopg.Connection, room_id: int) -> bool:

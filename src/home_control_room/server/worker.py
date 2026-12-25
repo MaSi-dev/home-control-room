@@ -25,13 +25,20 @@ from paho.mqtt.client import Client, MQTTMessage, error_string
 
 from home_control_room.mqtt import (
     ALL_READINGS,
+    REJECTED,
     BrokerSettings,
     SettingsError,
     create_client,
     load_broker_settings,
 )
 from home_control_room.server.database import connection_options
-from home_control_room.server.readings import InvalidMessage, Reading, parse
+from home_control_room.server.readings import (
+    InvalidMessage,
+    Reading,
+    Rejection,
+    parse,
+    parse_rejection,
+)
 from home_control_room.server.store import ReadingStore
 
 DEFAULT_RETENTION_DAYS = 365
@@ -215,25 +222,24 @@ class Worker:
 
     def _save(self, store: ReadingStore, messages: list[MQTTMessage]) -> None:
         """Store all valid messages. The others are logged and must not come back."""
-        readings = []
+        valid = []
         for message in messages:
+            read = parse_rejection if message.topic.endswith(REJECTED) else parse
             try:
-                readings.append(
-                    parse(message.payload, now=self._utc_now(), max_age=self._retention)
-                )
+                valid.append(read(message.payload, now=self._utc_now(), max_age=self._retention))
             except InvalidMessage as error:
                 logger.warning("skipping an invalid message: %s", error)
-        if not readings:
+        if not valid:
             return
         try:
-            store.save(readings)
+            store.save(valid)
         except (psycopg.DataError, psycopg.IntegrityError):
-            self._save_one_by_one(store, readings)
+            self._save_one_by_one(store, valid)
 
-    def _save_one_by_one(self, store: ReadingStore, readings: list[Reading]) -> None:
-        for reading in readings:
+    def _save_one_by_one(self, store: ReadingStore, valid: list[Reading | Rejection]) -> None:
+        for message in valid:
             try:
-                store.save([reading])
+                store.save([message])
             except (psycopg.DataError, psycopg.IntegrityError) as error:
                 # The full text would contain the reading.
                 logger.warning("the database refused a message: %s", type(error).__name__)

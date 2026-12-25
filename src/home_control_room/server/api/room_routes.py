@@ -19,6 +19,7 @@ from home_control_room.server.api.models import (
 )
 from home_control_room.server.errors import Refused
 from home_control_room.server.humidity import Limits
+from home_control_room.server.room_status import room_status
 
 router = APIRouter()
 
@@ -35,7 +36,11 @@ def _room(row: dict) -> Room:
     return Room(
         id=row["id"],
         name=row["name"],
-        status=rooms.status(row),
+        status=room_status(
+            latest_at=row["measured_at"],
+            last_rejected_at=row["last_rejected_at"],
+            now=row["server_time"],
+        ),
         latest=None if row["measured_at"] is None else Reading.model_validate(row),
         limits=HumidityLimits.model_validate(row),
         open_ticket=None

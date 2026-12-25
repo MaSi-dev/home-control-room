@@ -29,7 +29,8 @@ deploy/server.sh demo-stop    # removes it again, with its data
 ```
 
 It prints the address, http://127.0.0.1:8081, and the logins. Use Chrome, Edge or Firefox:
-Safari [does not keep the login](#web-app-on-the-server) there.
+Safari [does not keep the login](#web-app-on-the-server) there. The bedroom is suspicious, because
+the demo also [imitates its sensor](#imitated-sensors).
 
 ## Read real sensors
 
@@ -40,20 +41,37 @@ Safari [does not keep the login](#web-app-on-the-server) there.
    uv sync --locked --no-dev
    ```
 
-2. Find the names of your sensors. They look like `GVH5075_AB12`:
+2. Find the names and Bluetooth addresses of your sensors:
 
    ```sh
    bluetoothctl --timeout 20 scan le | grep GVH5075
    ```
 
-3. Create your private config file and enter your sensors and rooms:
+   Each line contains the address and then the name, for example
+   `Device 00:00:5E:00:53:01 GVH5075_AB12`. **Only you should see this output.** Do not post it, and
+   do not give it to an AI. Our own programs never print names or addresses. If a name appears with
+   two addresses, somebody else may be using it. Take the batteries out of your sensor and wait a
+   minute: an address that still appears is not yours.
+
+3. Create your private config file and enter the name, room and address of each sensor:
 
    ```sh
-   cp config.example.yaml config.local.yaml
+   install -m 600 config.example.yaml config.local.yaml    # only you can read it
+   nano config.local.yaml
+   uv run --no-dev govee-collector --check-config
    ```
 
-   A sensor is matched by the end of its name, so `"AB12"` works too. Git ignores
-   `config.local.yaml`. Never commit real sensor names.
+   ```yaml
+   govee:
+     sensors:
+       "GVH5075_AB12":
+         room: bedroom
+         address: "00:00:5E:00:53:01"
+   ```
+
+   The addresses of the example do not work. A sensor is matched by the end of its name, so
+   `"AB12"` works too. The room appears in the output and in the database, so it must not contain a
+   sensor name or an address. Git ignores `config.local.yaml`. Never commit real sensor names or addresses.
 
 4. Start the collector:
 
@@ -80,6 +98,23 @@ If you take the batteries out of a sensor, its count must drop to 0 and the seco
 keep growing. At most one more line is printed for its room, for the minute in which it
 stopped.
 
+### Imitated sensors
+
+Somebody nearby could imitate a sensor. So data counts only if its name **and** its address fit to
+your config file. Readings that jump too far from those of the last 10 minutes are rejected too,
+because an address can also be imitated. In both cases, the log shows one warning for the room, and
+the web app calls the room suspicious until 10 minutes after the last rejected reading.
+
+If you move a sensor to a very different place, such as the balcony, its readings may be rejected
+for about 10 minutes. Then the new values are accepted. If you replace a sensor, enter its new name
+and address.
+
+This makes an imitation harder, but not impossible: false values close to the real ones are not
+noticed, and an imitator can stop the readings of a room. The log then shows a warning. See
+[decision 0005](docs/decisions/0005-imitated-sensors.md).
+
+To see it with invented sensors: `uv run govee-collector --simulate-attack --interval 5`
+
 ### Known limits
 
 - In the first 60 seconds after the start, the first signal of each sensor is skipped. It
@@ -89,7 +124,6 @@ stopped.
   readings. It should not happen with BlueZ 5.82: according to its source code, it clears
   the old data first with our settings. This is not confirmed with real sensors yet. A
   sensor without power sends nothing, so it is noticed.
-- Bluetooth names are no proof of identity. Someone nearby could imitate a sensor.
 - If Bluetooth fails, the collector ends with an error and does not repair itself. The
   [service](#run-as-a-service) starts it again.
 
@@ -140,9 +174,39 @@ git pull
 deploy/govee-service.sh install
 ```
 
-The new version is built next to the running one. If the build fails, nothing changes. The
-script then waits until the new version scans for sensors, and checks for 15 seconds that it
+The new version is built next to the running one, and checks your config file. If the build or
+the check fails, the old version keeps running. The script then waits until the new version scans for sensors, and checks for 15 seconds that it
 keeps running.
+
+#### Update from a version without addresses
+
+Since the protection against [imitated sensors](#imitated-sensors), each sensor needs its address in
+the config file. The update stops with a message until you have done this:
+
+1. Save the old file, in case you want to return to the version before:
+
+   ```sh
+   sudo cp -p /etc/home-control-room/config.local.yaml /etc/home-control-room/config.old.yaml
+   ```
+
+2. Find the addresses as in step 2 of [Read real sensors](#read-real-sensors).
+3. Change each line such as `"GVH5075_AB12": bedroom` to these three. The spaces matter:
+
+   ```yaml
+       "GVH5075_AB12":
+         room: bedroom
+         address: "00:00:5E:00:53:01"
+   ```
+
+   ```sh
+   sudo nano /etc/home-control-room/config.local.yaml
+   ```
+
+4. Install the update at once, because the old version cannot start with the new file:
+
+   ```sh
+   deploy/govee-service.sh install
+   ```
 
 ### Return to the previous version
 
@@ -155,6 +219,13 @@ deploy/govee-service.sh rollback
 This returns to the program, service file, D-Bus rules and log limits of the version before.
 It does not change your config file. Only the last version that worked is kept. If the newer
 version worked too, the same command brings it back.
+
+If your config file does not fit to the previous version, the script changes nothing and says so. To
+return to a version without addresses, first restore the old file:
+
+```sh
+sudo cp -p /etc/home-control-room/config.old.yaml /etc/home-control-room/config.local.yaml
+```
 
 ### Uninstall
 
@@ -370,6 +441,8 @@ Messages go to stderr:
   start. This is logged once per silent period, and again when the sensor is back.
 - A sensor sends invalid data or reports an error, and again after 10 minutes without
   invalid data.
+- Another device uses the name of a sensor, or its readings jump too far. This is logged once, and
+  again only after 10 minutes without it. The log never contains the rejected values.
 - With `--debug`: the reception per room, see above.
 - With a [server](#server): when the connection to it is lost or works again.
 

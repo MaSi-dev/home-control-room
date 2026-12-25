@@ -3,7 +3,7 @@
 # It uses a fake BlueZ service, so it needs no Bluetooth. NEVER run it on the real Pi:
 # it installs and removes the service, and leaves some test files behind.
 #
-# Usage: test_service.sh basics|updates. The parts need separate systems, so that they can
+# Usage: test_service.sh basics|updates|old-version. The parts need separate systems, so that they can
 # run at the same time.
 #
 # New versions of ShellCheck wrongly say that functions are used before they are defined.
@@ -21,8 +21,8 @@ if [[ -e /opt/home-control-room || -e /etc/home-control-room || -d /sys/class/bl
 fi
 
 PART=${1:-}
-[[ $PART == basics || $PART == updates ]] || {
-    echo "Which part? basics or updates" >&2
+[[ $PART == basics || $PART == updates || $PART == old-version ]] || {
+    echo "Which part? basics, updates or old-version" >&2
     exit 1
 }
 
@@ -30,6 +30,8 @@ SERVICE=govee-collector
 DEVICE=/org/bluez/hci0/dev_fake
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 CHECKOUT=$(mktemp -d)/checkout
+# The last version before the protection against imitated sensors.
+OLD_VERSION=63754fd
 SOCKET_FOLDER=/var/lib/home-control-room/mqtt
 
 passed() { echo "ok: $*"; }
@@ -68,7 +70,15 @@ start_fake_bluez() {
     sudo systemd-run --quiet --collect --unit=fake-bluez \
         "$REPO/.venv/bin/python" "$REPO/tests/support/fake_bluez.py" GVH5075_AB12 "$@"
 }
+# The example config with addresses that the collector accepts. They are invented too, and put
+# together here, so that the search for private data does not find them.
+config_with_addresses() {
+    sed 's/00:00:5E:00:53:0/02:00:00:00:00:A/' "$CHECKOUT/config.example.yaml"
+}
 script() { "$CHECKOUT/deploy/govee-service.sh" "$@"; }
+OUTPUT=$(mktemp)
+logged() { "$@" >"$OUTPUT" 2>&1; } # keeps the output for the next checks
+no_private_data_in() { ! grep -qiE 'GVH5075|AB12|00:00:5E|02:00:00' "$1"; }
 commit() {
     git -C "$CHECKOUT" -c user.name=test -c user.email=test@example.invalid \
         commit --quiet --all --allow-empty -m "$1"
@@ -79,7 +89,7 @@ denied() {
 
 test_conflicts() {
     echo "== Conflicts"
-    cp "$CHECKOUT/config.example.yaml" "$CHECKOUT/config.local.yaml"
+    config_with_addresses >"$CHECKOUT/config.local.yaml"
     sudo useradd --system --user-group --groups sudo "$SERVICE"
     refuse "install does not use another account with the same name" script install
     script uninstall
@@ -90,7 +100,9 @@ test_conflicts() {
 
 test_basics() {
     echo "== Install"
-    refuse "install without a config file stops" script install
+    refuse "install without a config file stops" logged script install
+    expect "it says how to create a private one" \
+        grep -q "install -m 600 config.example.yaml config.local.yaml" "$OUTPUT"
     expect "nothing was installed" test ! -e /opt/home-control-room
     cp "$CHECKOUT/config.example.yaml" "$CHECKOUT/config.local.yaml"
     sed -i 's/^requires = .*/requires = ["hatchling==0"]/' "$CHECKOUT/pyproject.toml"
@@ -99,6 +111,12 @@ test_basics() {
         test ! -e /opt/home-control-room -a ! -e /etc/home-control-room
     refuse "it leaves no account behind" getent passwd "$SERVICE"
     git -C "$CHECKOUT" checkout --quiet pyproject.toml
+    refuse "a first install with the addresses of the example fails" logged script install
+    expect "it says why" grep -q "still has the address of an example" "$OUTPUT"
+    expect "it leaves nothing behind either" \
+        test ! -e /opt/home-control-room -a ! -e /etc/home-control-room
+    refuse "nor an account" getent passwd "$SERVICE"
+    config_with_addresses >"$CHECKOUT/config.local.yaml"
     script install &
     sleep 2
     refuse "a second install at the same time stops" script install
@@ -147,6 +165,8 @@ test_basics() {
     echo "== Log"
     refuse "no readings in the log of the system" \
         grep -q '"temperature"' <(sudo journalctl --no-pager --output=cat)
+    service_log >"$OUTPUT"
+    expect "no names or addresses in the own log" no_private_data_in "$OUTPUT"
     expect "the log has its own limits" \
         grep -q '^MaxRetentionSec=7day' "/etc/systemd/journald@$SERVICE.conf"
 
@@ -173,8 +193,66 @@ test_basics() {
     expect "the service recovers by itself" wait_for 45 systemctl is-active --quiet "$SERVICE"
 }
 
+# not_touched PID RELEASE   whether the same service still runs
+not_touched() {
+    [[ $(property MainPID) == "$1" && $(property SubState) == running && $(installed current) == "$2" ]]
+}
+
+# A config file from before the protection against imitated sensors must not stop the service.
+test_old_config() {
+    local config=/etc/home-control-room/config.local.yaml pid current releases
+    pid=$(property MainPID) current=$(installed current)
+    releases=$(ls /opt/home-control-room/releases)
+    printf 'govee:\n  sensors:\n    "GVH5075_AB12": bedroom\n' | sudo tee "$config" >/dev/null
+    refuse "an update with an old config file fails" logged script install
+    expect "it says why" grep -q "sensor 1 in the list has no Bluetooth address" "$OUTPUT"
+    expect "it says what to do" grep -q "sudo nano $config" "$OUTPUT"
+    expect "it shows no names or addresses" no_private_data_in "$OUTPUT"
+    refuse "a rollback with an old config file fails too" logged script rollback
+    expect "the old service still runs" not_touched "$pid" "$current"
+    expect "no new version is left" test "$(ls /opt/home-control-room/releases)" = "$releases"
+    config_with_addresses | sudo tee "$config" >/dev/null
+}
+
+# The update from the real old version and the way back, with the steps from the README.
+test_old_version() {
+    local config=/etc/home-control-room/config.local.yaml pid old new branch
+    branch=$(git -C "$CHECKOUT" rev-parse HEAD)
+    git -C "$CHECKOUT" checkout --quiet "$OLD_VERSION" ||
+        failed "this test needs the full history of Git"
+    printf 'govee:\n  sensors:\n    "GVH5075_AB12": bedroom\n' >"$CHECKOUT/config.local.yaml"
+    script install
+    old=$(installed current) pid=$(property MainPID)
+    git -C "$CHECKOUT" checkout --quiet "$branch"
+
+    echo "== Update from a version without addresses"
+    refuse "the update stops because of the old config file" logged script install
+    expect "it says why" grep -q "sensor 1 in the list has no Bluetooth address" "$OUTPUT"
+    expect "the old version still runs" not_touched "$pid" "$old"
+    sudo cp -p "$config" /etc/home-control-room/config.old.yaml
+    config_with_addresses | sudo tee "$config" >/dev/null
+    script install
+    new=$(installed current) pid=$(property MainPID)
+    expect "the old version is kept" test "$(installed previous)" = "$old"
+
+    echo "== Return to a version without addresses"
+    refuse "a rollback with the new config file stops" logged script rollback
+    expect "it says why" grep -q "the previous version does not accept the config file" "$OUTPUT"
+    expect "it shows no names or addresses" no_private_data_in "$OUTPUT"
+    expect "the service still runs" not_touched "$pid" "$new"
+    echo "govee: {sensors: {}}" | sudo tee "$config" >/dev/null
+    refuse "a rollback with a file that no version accepts stops" logged script rollback
+    expect "the service still runs" not_touched "$pid" "$new"
+    sudo cp -p /etc/home-control-room/config.old.yaml "$config"
+    script rollback
+    expect "a rollback with the old config file works" test "$(installed current)" = "$old"
+    pid=$(property MainPID)
+    refuse "the new version does not come back with the old file" logged script rollback
+    expect "the service still runs" not_touched "$pid" "$old"
+}
+
 test_updates() {
-    cp "$CHECKOUT/config.example.yaml" "$CHECKOUT/config.local.yaml"
+    config_with_addresses >"$CHECKOUT/config.local.yaml"
     script install
     first=$(installed current)
 
@@ -188,6 +266,10 @@ test_updates() {
         /opt/home-control-room/current/venv/lib/python3.13/site-packages/home_control_room/__init__.py
     expect "the previous version is kept" test "$(installed previous)" = "$first"
 
+    echo "== Old config file"
+    test_old_config
+
+    echo "== Broken updates"
     sed -i 's/^requires = .*/requires = ["hatchling==0"]/' "$CHECKOUT/pyproject.toml"
     commit "cannot be built"
     pid=$(property MainPID)
@@ -257,7 +339,7 @@ TEXT
     echo "== Install again"
     # Now the account gets another number than before.
     sudo groupadd --gid "$old_group" somebody-else
-    sudo cp "$CHECKOUT/config.example.yaml" /etc/home-control-room/config.local.yaml
+    config_with_addresses | sudo tee /etc/home-control-room/config.local.yaml >/dev/null
     script install
     expect "the kept config file is used" test "$(property SubState)" = running
     expect "the collector can use the connection to the server again" test "$(
@@ -276,7 +358,9 @@ start_fake_bluez
 if [[ $PART == basics ]]; then
     test_conflicts
     test_basics
-else
+elif [[ $PART == updates ]]; then
     test_updates
+else
+    test_old_version
 fi
 echo "All service tests passed."

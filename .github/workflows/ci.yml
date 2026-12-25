@@ -51,13 +51,14 @@ jobs:
     name: Test the service on Debian 13 (${{ matrix.part }})
     strategy:
       matrix:
-        part: [basics, updates]
+        part: [basics, updates, old-version]
     runs-on: ubuntu-24.04-arm # the same processor type as the Pi
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # one part installs an old version
       - name: Install, update, roll back and uninstall the service
         run: tests/deploy/in_throwaway_system.sh test_service.sh ${{ matrix.part }}
 

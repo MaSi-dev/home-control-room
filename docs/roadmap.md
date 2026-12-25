@@ -8,7 +8,7 @@ before the next one starts. The rules are in [AGENTS.md](../AGENTS.md).
 | 1 | Sensor collector: read Govee H5075 sensors, or simulate them | In progress |
 | 2 | Storage: MQTT broker, database, backup | In progress |
 | 3 | Mobile web app with login | In progress |
-| 4 | Humidity incidents | Planned. Needs protection against imitated sensors first |
+| 4 | Humidity incidents | Planned. First, the [points below](#before-step-4) must be done |
 | 5 | Bosch and IKEA devices | Planned |
 | 6 | Camera and trip mode | Planned |
 | 7 | AI adviser with human approval | Planned |
@@ -41,7 +41,7 @@ In scope: users with two roles, sessions, an audit log, the web API of [api.md](
 web app that shows rooms and charts. See the [README](../README.md#web-app-on-the-server) and
 [decision 0004](decisions/0004-backend.md).
 
-Out of scope: tickets, humidity limits and rejected readings, which belong to step 4. Access
+Out of scope: tickets and humidity limits, which belong to step 4. Access
 from a phone needs HTTPS, which is an
 [open decision](decisions/0002-web-api.md#open-https-in-the-home-network).
 
@@ -49,11 +49,12 @@ from a phone needs HTTPS, which is an
 
 ### Imitated sensors
 
-Bluetooth names are no proof of identity. Someone nearby could imitate a sensor and send
-false readings, or keep a missing sensor looking alive.
+Built: each sensor is bound to its address, and readings that jump too far are rejected. The web
+app shows such a room as suspicious. See [decision 0005](decisions/0005-imitated-sensors.md), also
+for what this cannot prevent.
 
-Goal: decide how to detect and handle this, and build it, before readings can create
-incidents. Step 4 must not start earlier.
+Still open: check with the real sensors that normal changes are not rejected, and the acceptance
+by the Product Owner.
 
 ### Repeated readings
 

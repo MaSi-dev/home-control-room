@@ -59,7 +59,7 @@ class Publisher:
         self._retry_delay = retry_delay
         self._stop_timeout = stop_timeout
 
-        self._waiting: deque[str] = deque()
+        self._waiting: deque[tuple[str, str]] = deque()  # topic and line
         # paho has one line that the broker did not confirm yet. paho sends it again after
         # a lost connection.
         self._sending = False
@@ -109,8 +109,12 @@ class Publisher:
         self._client.disconnect()
         self._client.loop_write()
 
-    def publish(self, line: str) -> None:
-        """Queue one line. This never waits and never fails."""
+    @property
+    def connected(self) -> bool:
+        return self._connected
+
+    def publish(self, line: str, topic: str | None = None) -> None:
+        """Queue one line, by default for the topic of the readings. This never waits or fails."""
         if len(self._waiting) >= self._max_waiting:
             self._waiting.popleft()
             self._dropped += 1
@@ -119,7 +123,7 @@ class Publisher:
                     "%d readings are waiting for the MQTT broker. Dropping the oldest ones now",
                     self._max_waiting,
                 )
-        self._waiting.append(line)
+        self._waiting.append((topic or self._topic, line))
         self._all_sent.clear()
         self._send_next()
 
@@ -132,7 +136,8 @@ class Publisher:
         if self._connected and not self._sending and self._waiting:
             self._sending = True
             self._sent_at = self._loop.time()
-            self._client.publish(self._topic, self._waiting.popleft(), qos=1)
+            topic, line = self._waiting.popleft()
+            self._client.publish(topic, line, qos=1)
 
     async def _keep_connected(self) -> None:
         delay = 0.0

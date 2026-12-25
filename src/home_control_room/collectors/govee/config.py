@@ -1,18 +1,31 @@
 """Load and check the collector settings."""
 
+import re
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
-from home_control_room.mqtt import MAX_ROOM_LENGTH
+from home_control_room.mqtt import MAX_ROOM_LENGTH, names_a_device
 
 # Shorter endings could match a neighbour's sensor by accident.
 MIN_NAME_LENGTH = 4
+# Reserved for examples. No real device has such an address.
+EXAMPLE_ADDRESSES = "00:00:5E:00:53:"
 
 
 class ConfigError(Exception):
     """The config file is missing or invalid."""
+
+
+@dataclass(frozen=True, slots=True)
+class SensorConfig:
+    """One sensor. Its name and address stay out of every text made from this object."""
+
+    name_ending: str = field(repr=False)
+    address: str = field(repr=False)  # in capital letters
+    room: str
 
 
 class _EntryError(yaml.MarkedYAMLError):
@@ -40,10 +53,10 @@ class _StrictLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-def load_sensors(path: Path) -> dict[str, str]:
-    """Return the configured sensors as {end of the Bluetooth name: room}.
+def load_sensors(path: Path) -> list[SensorConfig]:
+    """Return the configured sensors.
 
-    Error messages never contain sensor names, because people share such output.
+    Error messages never contain sensor names or addresses, because people share such output.
     """
     try:
         document = yaml.load(
@@ -52,7 +65,8 @@ def load_sensors(path: Path) -> dict[str, str]:
         )
     except FileNotFoundError:
         raise ConfigError(
-            f"{path} not found. Copy config.example.yaml to {path}, or use --simulate."
+            f"{path} not found. Create it with: install -m 600 config.example.yaml {path}, "
+            "or use --simulate."
         ) from None
     except OSError as error:
         raise ConfigError(f"cannot read {path}: {error.strerror}") from None
@@ -61,13 +75,13 @@ def load_sensors(path: Path) -> dict[str, str]:
     except _EntryError as error:
         raise ConfigError(f"{path}{_position(error)}: {error.problem}") from None
     except yaml.YAMLError as error:
-        # PyYAML's own message quotes the file, which contains sensor names.
+        # PyYAML's own message quotes the file, which contains sensor names and addresses.
         raise ConfigError(f"{path} is not valid YAML{_position(error)}") from None
     except Exception as error:
         # PyYAML lets errors of explicit types such as !!int through. They quote the value.
         raise ConfigError(
             f"{path} contains a value that cannot be read ({type(error).__name__}). "
-            "Write names and rooms as plain text, as in config.example.yaml."
+            "Write everything as plain text, as in config.example.yaml."
         ) from None
 
     govee = document.get("govee") if isinstance(document, Mapping) else None
@@ -82,31 +96,81 @@ def _position(error: yaml.YAMLError) -> str:
     return f", line {mark.line + 1}" if mark else ""
 
 
-def _check_sensors(sensors: Mapping[object, object]) -> dict[str, str]:
-    checked: dict[str, str] = {}
-    for number, (name, room) in enumerate(sensors.items(), start=1):
-        if not isinstance(name, str):
-            raise ConfigError(f"sensor {number} in the list: put its name in quotes")
-        if len(name) < MIN_NAME_LENGTH or name != name.strip():
-            raise ConfigError(
-                f"sensor {number} in the list: its name needs at least {MIN_NAME_LENGTH} "
-                "characters and no spaces around it"
-            )
-        if not isinstance(room, str) or not room.strip():
-            raise ConfigError(f"sensor {number} in the list needs a room name")
-        if not room.isprintable():
-            raise ConfigError(f"room {room!r} contains a line break or control character")
-        if len(room) > MAX_ROOM_LENGTH:
-            raise ConfigError(
-                f"the room name of sensor {number} in the list is longer than "
-                f"{MAX_ROOM_LENGTH} characters"
-            )
-        if room in checked.values():
-            raise ConfigError(f"room {room!r} is used more than once")
-        for other, other_room in checked.items():
-            if name.endswith(other) or other.endswith(name):
-                raise ConfigError(
-                    f"the names for rooms {other_room!r} and {room!r} match the same sensor"
-                )
-        checked[name] = room
+def _check_sensors(sensors: Mapping[object, object]) -> list[SensorConfig]:
+    checked = [
+        _check_sensor(f"sensor {number} in the list", name, entry)
+        for number, (name, entry) in enumerate(sensors.items(), start=1)
+    ]
+    # Before any message that contains a room.
+    for number, sensor in enumerate(checked, start=1):
+        room = sensor.room.casefold()
+        # The last characters are enough to recognise a sensor.
+        if any(other.name_ending[-MIN_NAME_LENGTH:].casefold() in room for other in checked):
+            raise ConfigError(_wrong_room(f"sensor {number} in the list"))
+    for number, sensor in enumerate(checked):
+        for other in checked[:number]:
+            if sensor.room == other.room:
+                raise ConfigError(f"room {sensor.room!r} is used more than once")
+            rooms = f"rooms {other.room!r} and {sensor.room!r}"
+            if sensor.name_ending.endswith(other.name_ending) or other.name_ending.endswith(
+                sensor.name_ending
+            ):
+                raise ConfigError(f"the names for {rooms} match the same sensor")
+            if sensor.address == other.address:
+                raise ConfigError(f"the addresses for {rooms} are the same")
     return checked
+
+
+def _check_sensor(which: str, name: object, entry: object) -> SensorConfig:
+    if not isinstance(name, str):
+        raise ConfigError(f"{which}: put its name in quotes")
+    if len(name) < MIN_NAME_LENGTH or name != name.strip():
+        raise ConfigError(
+            f"{which}: its name needs at least {MIN_NAME_LENGTH} characters and no spaces around it"
+        )
+    if not isinstance(entry, Mapping):
+        # Before the protection against imitated sensors, there was only the room here.
+        raise ConfigError(
+            f"{which} has no Bluetooth address. Each sensor now needs a room and an address, "
+            "as in config.example.yaml. The README explains how to find the address."
+        )
+    if not entry.keys() <= {"room", "address"}:
+        raise ConfigError(f"{which}: only room and address are allowed")
+    return SensorConfig(
+        name, _check_address(which, entry.get("address")), _check_room(which, entry.get("room"))
+    )
+
+
+def _wrong_room(which: str) -> str:
+    return (
+        f"{which}: its room contains an address or the name of a sensor. These must stay private, "
+        "but the room appears in the output and in the database. Enter a name such as bedroom."
+    )
+
+
+def _check_room(which: str, room: object) -> str:
+    if not isinstance(room, str) or not room.strip():
+        raise ConfigError(f"{which} needs a room name")
+    if not room.isprintable():
+        raise ConfigError(f"{which}: its room name contains a line break or control character")
+    if len(room) > MAX_ROOM_LENGTH:
+        raise ConfigError(f"{which}: its room name is longer than {MAX_ROOM_LENGTH} characters")
+    if names_a_device(room):
+        raise ConfigError(_wrong_room(which))
+    return room
+
+
+def _check_address(which: str, address: object) -> str:
+    if address is None:
+        raise ConfigError(f"{which} needs an address. The README explains how to find it.")
+    if not isinstance(address, str):  # YAML reads some addresses as numbers
+        raise ConfigError(f"{which}: put its address in quotes")
+    address = address.upper()
+    if not re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", address):
+        raise ConfigError(f"{which}: its address must look like {EXAMPLE_ADDRESSES}01")
+    if address.startswith(EXAMPLE_ADDRESSES):
+        raise ConfigError(
+            f"{which} still has the address of an example. Enter its real address. "
+            "The README explains how to find it."
+        )
+    return address

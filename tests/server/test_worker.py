@@ -11,6 +11,7 @@ from support.fake_broker import wait_until
 
 from home_control_room.mqtt import SettingsError
 from home_control_room.server import worker as worker_module
+from home_control_room.server.readings import Reading, Rejection
 from home_control_room.server.worker import ClockWatch, Worker, load_retention
 
 NOW = datetime(2030, 1, 1, 12, tzinfo=UTC)
@@ -55,7 +56,7 @@ class FakeStore:
 
     def save(self, readings):
         self.check()
-        if any(reading.room == self.refused_room for reading in readings):
+        if any(message.room == self.refused_room for message in readings):
             raise psycopg.errors.CheckViolation("private reading")
         self.batches += 1
         self.saved += readings
@@ -221,6 +222,22 @@ def test_invalid_messages_are_skipped_and_do_not_come_back(start, broker, store,
     wait_until(lambda: len(broker.confirmed) == 4)
     assert len(store.saved) == 2
     assert "skipping an invalid message: not valid JSON" in caplog.messages
+    assert "private" not in caplog.text
+
+
+def test_rejections_are_recognised_by_their_topic(start, broker, store, caplog):
+    subscribe_once(start, broker)
+    rejection = json.dumps({"time": NOW.isoformat(), "room": "attic", "reason": "jump"}).encode()
+    broker.deliver(message(1))
+    broker.deliver(rejection, b'{"room": "private"}', topic="hcr/readings/govee/rejected")
+    broker.deliver(rejection)  # not a reading
+    broker.deliver(message(2))
+    start()
+    wait_until(lambda: len(broker.confirmed) == 5)
+    assert [type(saved) for saved in store.saved] == [Reading, Rejection, Reading]
+    assert store.saved[1] == Rejection("attic", NOW)
+    assert "skipping an invalid message: temperature is not a number" in caplog.messages
+    assert "skipping an invalid message: time is not a date and time" in caplog.messages
     assert "private" not in caplog.text
 
 

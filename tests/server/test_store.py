@@ -4,7 +4,7 @@ from decimal import Decimal
 import psycopg
 import pytest
 
-from home_control_room.server.readings import Reading
+from home_control_room.server.readings import Reading, Rejection
 from home_control_room.server.store import ReadingStore
 
 START = datetime(2030, 1, 1, tzinfo=UTC)
@@ -45,6 +45,28 @@ def test_same_reading_is_stored_once_and_the_first_one_wins(store, app):
         (Decimal("20.5"),),
         (Decimal("20.5"),),
     ]
+
+
+def last_rejections(connection):
+    return dict(connection.execute("SELECT name, last_rejected_at FROM rooms").fetchall())
+
+
+def test_rejection_is_noted_for_its_room(store, app):
+    later = START + timedelta(minutes=5)
+    store.save([reading(0), reading(0, room="attic")])
+    assert last_rejections(app) == {"bedroom": None, "attic": None}
+    # Together with readings, in the wrong order, and twice.
+    messages = [Rejection("bedroom", later), Rejection("bedroom", START), reading(1)]
+    store.save(messages)
+    store.save(messages)
+    assert last_rejections(app) == {"bedroom": later, "attic": None}
+    assert count(app) == 3
+
+
+def test_rejection_creates_a_room_without_readings(store, app):
+    store.save([Rejection("attic", START)])
+    assert last_rejections(app) == {"attic": START}
+    assert count(app) == 0
 
 
 def test_all_or_nothing(store, app):
@@ -108,6 +130,7 @@ def test_deleting_uses_the_primary_key(store, owner):
         "UPDATE readings SET temperature = 0",
         "DELETE FROM rooms",
         "UPDATE rooms SET name = 'other'",
+        "UPDATE rooms SET created_at = now()",
         "SELECT * FROM schema_migrations",
         "DELETE FROM schema_migrations",
         "CREATE ROLE extra",

@@ -4,6 +4,7 @@ MQTT is the message service between the collectors and the server. The program i
 middle that passes the messages on is called the broker.
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,14 +13,29 @@ from paho.mqtt.client import Client
 from paho.mqtt.enums import CallbackAPIVersion
 
 GOVEE_TOPIC = "hcr/readings/govee"
+# Short notes about readings that were rejected because they may be false. A worker that does
+# not know them yet skips them as invalid readings, so nothing gets lost.
+REJECTED = "/rejected"
+GOVEE_REJECTED_TOPIC = GOVEE_TOPIC + REJECTED
 ALL_READINGS = "hcr/readings/#"
 
 # The server rejects longer names, so the collector must not accept them either.
 MAX_ROOM_LENGTH = 100
 
+# Six pairs of hexadecimal digits, with any separators or none, or the name of a Govee sensor.
+_DEVICE = re.compile(r"[0-9a-f]{2}([\W_]*[0-9a-f]{2}){5}|GVH[\W_]*\d", re.IGNORECASE)
+
 PORT = 1883
 KEEPALIVE = 30  # seconds; a connection without an answer for longer than this is lost
 CONNECT_TIMEOUT = 5.0  # seconds
+
+
+def names_a_device(room: str) -> bool:
+    """Return whether a room contains a Bluetooth address or a sensor name, probably by mistake.
+
+    Rooms appear in the output and are stored, but addresses and sensor names must stay private.
+    """
+    return _DEVICE.search(room) is not None
 
 
 class SettingsError(Exception):

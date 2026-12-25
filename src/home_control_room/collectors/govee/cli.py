@@ -13,17 +13,18 @@ from pathlib import Path
 
 from home_control_room.collectors.govee.collector import (
     REPORT_INTERVAL,
-    AdvertisementHandler,
     Collector,
+    Receiver,
     Source,
     SourceCheck,
     print_line,
     run,
 )
-from home_control_room.collectors.govee.config import ConfigError, load_sensors
-from home_control_room.collectors.govee.simulator import SIMULATED_ROOMS, simulated_source
+from home_control_room.collectors.govee.config import ConfigError, SensorConfig, load_sensors
+from home_control_room.collectors.govee.simulator import SIMULATED_SENSORS, simulated_source
 from home_control_room.collectors.publisher import Publisher
 from home_control_room.mqtt import (
+    GOVEE_REJECTED_TOPIC,
     GOVEE_TOPIC,
     BrokerSettings,
     SettingsError,
@@ -61,9 +62,19 @@ def main(arguments: Sequence[str] | None = None) -> int:
         help="config file with your sensors (default: %(default)s)",
     )
     parser.add_argument(
+        "--check-config",
+        action="store_true",
+        help="only check the config file, then end",
+    )
+    parser.add_argument(
         "--simulate",
         action="store_true",
         help="use invented data for three rooms; needs no Bluetooth and no config file",
+    )
+    parser.add_argument(
+        "--simulate-attack",
+        action="store_true",
+        help="like --simulate, but somebody imitates the sensor of the bedroom",
     )
     parser.add_argument(
         "--interval",
@@ -78,6 +89,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
         help="also log how many new advertisements each room received",
     )
     options = parser.parse_args(arguments)
+    options.simulate |= options.simulate_attack
+    if options.check_config and options.simulate:
+        parser.error("--check-config does not work with a simulation, which needs no config file")
     if options.interval and not options.simulate:
         parser.error("--interval works only with --simulate")
 
@@ -99,6 +113,15 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
 
 def _collect(options: argparse.Namespace) -> int:
+    if options.check_config:
+        try:
+            sensors = load_sensors(options.config)
+        except ConfigError as error:
+            logger.error("%s", error)
+            return 2
+        logger.info("the config file is valid. Number of sensors: %d", len(sensors))
+        return 0
+
     try:
         broker = load_broker_settings(os.environ)
     except SettingsError as error:
@@ -107,8 +130,11 @@ def _collect(options: argparse.Namespace) -> int:
 
     if options.simulate:
         interval = options.interval or REPORT_INTERVAL
-        logger.info("simulating %d sensors, first output in %g s", len(SIMULATED_ROOMS), interval)
-        asyncio.run(_run(SIMULATED_ROOMS, simulated_source, broker, report_interval=interval))
+        logger.info("simulating %d sensors, first output in %g s", len(SIMULATED_SENSORS), interval)
+        source = simulated_source
+        if options.simulate_attack:
+            source = functools.partial(simulated_source, attack=True)
+        asyncio.run(_run(SIMULATED_SENSORS, source, broker, report_interval=interval))
         return 0
 
     try:
@@ -127,9 +153,8 @@ def _collect(options: argparse.Namespace) -> int:
     logging.getLogger("bleak").handlers.clear()
 
     logger.info("listening for %d sensors, first output in %g s", len(sensors), REPORT_INTERVAL)
-    source = functools.partial(bluetooth_source, name_endings=tuple(sensors))
     try:
-        asyncio.run(_run(sensors, source, broker))
+        asyncio.run(_run(sensors, bluetooth_source, broker))
     except BluetoothError as error:
         logger.error("Bluetooth is not available: %s", error)
         return 1
@@ -137,7 +162,10 @@ def _collect(options: argparse.Namespace) -> int:
 
 
 async def _run(
-    sensors: dict[str, str], source: Source, broker: BrokerSettings | None, **options: float
+    sensors: Sequence[SensorConfig],
+    source: Source,
+    broker: BrokerSettings | None,
+    **options: float,
 ) -> None:
     """Run the collector. With a broker, send each printed line there as well."""
     if broker is None:
@@ -150,10 +178,18 @@ async def _run(
         print_line(line)
         publisher.publish(line)
 
+    def send_rejection(line: str) -> bool:
+        # During an outage, the collector keeps only the latest one for each room. So these
+        # messages never take the place of waiting readings.
+        if not publisher.connected:
+            return False
+        publisher.publish(line, GOVEE_REJECTED_TOPIC)
+        return True
+
     @asynccontextmanager
-    async def source_and_publisher(handler: AdvertisementHandler) -> AsyncIterator[SourceCheck]:
+    async def source_and_publisher(receiver: Receiver) -> AsyncIterator[SourceCheck]:
         # The source stops first, then the publisher sends what is left.
-        async with publisher, source(handler) as check_source:
+        async with publisher, source(receiver) as check_source:
 
             def check() -> None:
                 check_source()
@@ -161,4 +197,5 @@ async def _run(
 
             yield check
 
-    await run(Collector(sensors, output=output, **options), source_and_publisher)
+    collector = Collector(sensors, output=output, send_rejection=send_rejection, **options)
+    await run(collector, source_and_publisher)

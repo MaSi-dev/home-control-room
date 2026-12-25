@@ -1,10 +1,17 @@
 # Copy this file to config.local.yaml and enter your own sensors there.
-# Git ignores config.local.yaml. Never put real sensor names in this file.
+# Git ignores config.local.yaml. Never put real sensor names or addresses in this file.
 
 govee:
   sensors:
-    # "end of the Bluetooth name": room
+    # "end of the Bluetooth name": its room and Bluetooth address
     # Use the full name or at least its last 4 characters. Keep the quotes.
-    "GVH5075_AB12": bedroom
-    "GVH5075_CD34": living_room
-    "GVH5075_EF56": bathroom
+    # The README explains how to find both. The addresses here are only examples and do not work.
+    "GVH5075_AB12":
+      room: bedroom
+      address: "00:00:5E:00:53:01"
+    "GVH5075_CD34":
+      room: living_room
+      address: "00:00:5E:00:53:02"
+    "GVH5075_EF56":
+      room: bathroom
+      address: "00:00:5E:00:53:03"

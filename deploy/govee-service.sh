@@ -56,7 +56,8 @@ check_requirements() {
     fi
     check_account
     if ! sudo test -e "$CONFIG" && [[ ! -f $SOURCE/config.local.yaml ]]; then
-        fail "config.local.yaml is missing. Copy config.example.yaml and enter your sensors."
+        fail "config.local.yaml is missing. Create it with:" \
+            "install -m 600 config.example.yaml config.local.yaml, and enter your sensors."
     fi
 }
 
@@ -91,6 +92,30 @@ build() {
     sudo chown -R root:root "$ROOT/$release" || return 1
     # Start it without the rights of root or of the owner of the files.
     (cd / && sudo -u nobody "$ROOT/$release/venv/bin/$SERVICE" --help >/dev/null) || return 1
+}
+
+# check_config RELEASE FILE [COMMAND...]   let this release check a config file. COMMAND can
+# change the user. The check never prints names or addresses of sensors.
+check_config() {
+    local release=$1 file=$2
+    shift 2
+    (cd / && "$@" "$ROOT/$release/venv/bin/$SERVICE" --check-config --config "$file")
+}
+
+# Return whether a release has the check. The versions before the protection against imitated
+# sensors do not have it.
+has_config_check() {
+    grep -q -- --check-config <("$ROOT/$1/venv/bin/$SERVICE" --help)
+}
+
+# Return whether a release without the check can load the config file. This uses its own code.
+# Its messages are hidden, because we do not know what they contain.
+can_load_config() {
+    (cd / && sudo -u "$SERVICE" "$ROOT/$1/venv/bin/python" -I -c '
+import sys
+from pathlib import Path
+from home_control_room.collectors.govee.config import load_sensors
+load_sensors(Path(sys.argv[1]))' "$CONFIG") >/dev/null 2>&1
 }
 
 remove_empty_folders() {
@@ -136,12 +161,21 @@ install_release() {
     release=releases/$(date +%Y%m%d-%H%M%S)-$(git -C "$SOURCE" describe --always --dirty --exclude '*')
     echo "Building $release"
     if ! build "$release"; then
-        sudo rm -rf "${ROOT:?}/$release"
-        remove_empty_folders
+        remove_release "$release"
         fail "the build failed. The installed version was not changed."
     fi
 
+    # Before anything else changes, because a wrong config file would stop a running service.
+    if ! sudo test -e "$CONFIG" && ! check_config "$release" "$SOURCE/config.local.yaml" env; then
+        remove_release "$release"
+        fail "your config.local.yaml must be corrected first. Nothing was installed."
+    fi
     create_user_and_config
+    if ! check_config "$release" "$CONFIG" sudo -u "$SERVICE"; then
+        remove_release "$release"
+        fail "the config file does not fit to the new version. The installed version was not" \
+            "changed. Correct the file with: sudo nano $CONFIG"
+    fi
 
     # Only a version that worked is worth returning to.
     if [[ -n $current && -e $ROOT/$current/worked ]]; then set_link previous "$current"; fi
@@ -159,6 +193,11 @@ install_release() {
     echo "The service is running: $release"
 }
 
+remove_release() {
+    sudo rm -rf "${ROOT:?}/$1"
+    remove_empty_folders
+}
+
 remove_old_releases() {
     local path release
     for path in "$ROOT"/releases/*; do
@@ -174,6 +213,13 @@ rollback() {
     current=$(release_of current)
     previous=$(release_of previous)
     [[ -n $previous && -d $ROOT/$previous ]] || fail "there is no previous version."
+    if has_config_check "$previous"; then
+        check_config "$previous" "$CONFIG" sudo -u "$SERVICE" ||
+            fail "the config file does not fit to the previous version. Nothing was changed."
+    elif ! can_load_config "$previous"; then
+        fail "the previous version does not accept the config file. Nothing was changed. It may" \
+            "need your old file without addresses. The README explains how to return to it."
+    fi
     # "previous" changes only at the end. So after an interruption, another rollback goes to
     # the same version again.
     set_link current "$previous"
