@@ -1,0 +1,33 @@
+# 0001: Storage of the readings
+
+Date: 2026-12-25. Status: proposed by the lead developer, open for the Product Owner.
+
+| Decision | Why | Not chosen |
+|---|---|---|
+| MQTT broker (Mosquitto) between collectors and database | Keeps readings while the server is updated or the database is down. More collectors can follow | Collectors write to the database |
+| The collector uses a Unix socket, a file, to reach the broker | Its service keeps running without any network access | Open a port on the Pi |
+| PostgreSQL 18 | Also fits tickets, users and the audit log of later steps | SQLite, a special time series database |
+| A reading is confirmed only after the commit | An outage of the database loses nothing | Keep readings in the memory of the worker |
+| Room and time are the primary key | A message that arrives twice is stored once | Look for duplicates in the program |
+| Numbered SQL files and a small runner of our own | About 100 lines, no ORM, no big dependency | SQLAlchemy, Alembic |
+| Two database roles, rights for each table by name | A bug in a program cannot change the tables. The audit log can become append-only | One role for everything |
+| Docker Compose with pinned images, no published port | The same on the Pi, in CI and on a laptop | Install everything in the system |
+| Passwords are random files in `secrets/` | Not visible in settings, command lines or logs | Environment variables |
+
+Details that are easy to break:
+
+- The normal loops of `paho-mqtt` open a network socket, which the sandbox of the collector
+  forbids. So asyncio watches the connection in `collectors/publisher.py`.
+- The broker uses the user name as client ID. Otherwise the collector could take over the
+  waiting messages of the worker.
+- A restore is one transaction whose last line comes only if everything before it worked.
+
+## Known limits
+
+- If the broker is killed or the Pi loses power **while the database is down**, up to one minute
+  of waiting readings is lost. The broker saves them every 60 seconds.
+- The broker keeps 50 000 messages, about 3 days for 10 sensors. After that it drops new ones.
+- Without the broker, the collector keeps 6000 readings in memory, 10 hours for 10 sensors, and
+  drops the oldest. A restart of the collector loses them. They are still in its log.
+- Docker networks keep other computers out, but programs on the Pi itself can reach the
+  containers by their address. They still need a password.
