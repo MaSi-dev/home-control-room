@@ -13,10 +13,29 @@ class ConfigError(Exception):
     """The config file is missing or invalid."""
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """A safe loader that rejects repeated keys. PyYAML would silently keep only the last."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
+        seen = set()
+        for key, _ in node.value:
+            if not isinstance(key, yaml.ScalarNode):
+                continue  # not valid here anyway, rejected below
+            if key.value in seen:
+                raise yaml.constructor.ConstructorError(
+                    problem=f"{key.value!r} is listed twice", problem_mark=key.start_mark
+                )
+            seen.add(key.value)
+        return super().construct_mapping(node, deep)
+
+
 def load_sensors(path: Path) -> dict[str, str]:
     """Return the configured sensors as {end of the Bluetooth name: room}."""
     try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document = yaml.load(
+            path.read_text(encoding="utf-8"),
+            Loader=_UniqueKeyLoader,  # noqa: S506 - this is a SafeLoader
+        )
     except FileNotFoundError:
         raise ConfigError(
             f"{path} not found. Copy config.example.yaml to {path}, or use --simulate."
@@ -45,6 +64,8 @@ def _check_sensors(sensors: Mapping[object, object]) -> dict[str, str]:
             )
         if not isinstance(room, str) or not room.strip():
             raise ConfigError(f"sensor {name!r} needs a room name")
+        if not room.isprintable():
+            raise ConfigError(f"room {room!r} contains a line break or control character")
         if room in checked.values():
             raise ConfigError(f"room {room!r} is used more than once")
         for other in checked:

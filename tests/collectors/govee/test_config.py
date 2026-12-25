@@ -31,6 +31,10 @@ def test_missing_file(tmp_path):
         ("{AB12: }", "needs a room"),
         ("{AB12: ' '}", "needs a room"),
         ("{AB12: bedroom, CD34: bedroom}", "more than once"),
+        ("{AB12: bedroom, AB12: bathroom}", "'AB12' is listed twice"),
+        ("{AB12: bedroom, 'AB12': bathroom}", "'AB12' is listed twice"),
+        ('{AB12: "bed\\nroom"}', "line break"),
+        ('{AB12: "bed\\eroom"}', "control character"),
         ("{AB12: bedroom, GVH5075_AB12: bathroom}", "match the same sensor"),
     ],
 )
@@ -41,7 +45,22 @@ def test_invalid_sensors(tmp_path, sensors, message):
         load_sensors(path)
 
 
-@pytest.mark.parametrize("content", ["", "text", "govee:", "govee: [", "other: {}"])
+def test_room_names_may_contain_umlauts_and_spaces(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("govee: {sensors: {AB12: Große Küche}}", encoding="utf-8")
+    assert load_sensors(path) == {"AB12": "Große Küche"}
+
+
+def test_repeated_sections_are_rejected(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "govee:\n  sensors: {AB12: bedroom}\n  sensors: {CD34: bathroom}\n", encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match="'sensors' is listed twice"):
+        load_sensors(path)
+
+
+@pytest.mark.parametrize("content", ["", "text", "govee:", "govee: [", "? [a]\n: b", "other: {}"])
 def test_invalid_file(tmp_path, content):
     path = tmp_path / "config.yaml"
     path.write_text(content, encoding="utf-8")
