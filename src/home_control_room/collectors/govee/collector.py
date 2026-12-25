@@ -47,6 +47,9 @@ class Receiver(Protocol):
         Call this for each advertisement, before anything is remembered about its sender.
         """
 
+    def room_at(self, address: str) -> str | None:
+        """Return the room of the sensor with this address, whatever name it uses now."""
+
     def handle(self, room: str, payload: bytes, rssi: int) -> None:
         """Process the 0xEC88 manufacturer data and the signal strength in dBm."""
 
@@ -128,6 +131,13 @@ class Collector:
                     return sensor.room
                 self._reject(sensor, WRONG_ADDRESS, self._monotonic())
                 return None
+        return None
+
+    def room_at(self, address: str) -> str | None:
+        """See `Receiver`."""
+        for sensor in self._sensors.values():
+            if address.upper() == sensor.config.address:
+                return sensor.room
         return None
 
     def handle(self, room: str, payload: bytes, rssi: int) -> None:

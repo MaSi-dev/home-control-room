@@ -58,15 +58,27 @@ class ReplayManager(BlueZManager):
         )
         self._parse_msg(message)
 
-    def add_device(self, *, rssi=-60, name=NAME, device=DEVICE, address=ADDRESS, payload=PAYLOAD):
+    def add_device(
+        self,
+        *,
+        rssi=-60,
+        name=NAME,
+        device=DEVICE,
+        address=ADDRESS,
+        address_type="public",
+        payload=PAYLOAD,
+    ):
+        """Without a name, BlueZ makes an alias from the address."""
         properties = {
             "Address": Variant("s", address),
+            "AddressType": Variant("s", address_type),
             "Adapter": Variant("o", ADAPTER),
-            "Alias": Variant("s", name),
-            "Name": Variant("s", name),
+            "Alias": Variant("s", name or address.replace(":", "-")),
             "RSSI": Variant("n", rssi),
             "ManufacturerData": manufacturer_data(payload),
         }
+        if name:
+            properties["Name"] = Variant("s", name)
         self._send(
             "/",
             "org.freedesktop.DBus.ObjectManager",

@@ -143,7 +143,14 @@ async def bluetooth_source(
         # Other devices are ignored before anything is remembered about them. So even a flood of
         # imitated sensors needs no memory and does not disturb the real one.
         room = receiver.identify(name, device.address)
-        if room is None or not new_data.is_new(room, data) or data.rssi == _NO_RSSI:
+        if room is None:
+            # Data that arrived under another name must not count later, when only the name
+            # changes. If the name is just not known yet, we do not get here: see above.
+            owner = receiver.room_at(device.address)
+            if owner is not None:
+                new_data.mark_used(owner, data)
+            return
+        if not new_data.is_new(room, data) or data.rssi == _NO_RSSI:
             return
         new_data.mark_used(room, data)
         receiver.handle(room, payload, data.rssi)

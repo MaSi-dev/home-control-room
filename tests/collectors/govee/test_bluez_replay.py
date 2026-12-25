@@ -39,6 +39,9 @@ class Recorder:
     def identify(self, name, address):
         return ROOM if (name, address) == (NAME, ADDRESS) else None
 
+    def room_at(self, address):
+        return ROOM if address == ADDRESS else None
+
     def handle(self, *values):
         self.received.append(values)
 
@@ -140,14 +143,49 @@ def test_incomplete_first_data_long_after_the_start_is_not_lost(replay, missing)
     def scenario(state, bluez):
         state.elapsed = 1000
         if missing == "name":
-            bluez.add_device(name="Unknown")
+            bluez.add_device(name=None)
             assert state.received == []
-            bluez.change(Name=Variant("s", NAME))
+            bluez.change(Name=Variant("s", NAME), Alias=Variant("s", NAME))
         else:
             bluez.add_device(rssi=-127)
             assert state.received == []
             bluez.change(RSSI=signal(-60))
         bluez.change(RSSI=signal(-66))
+        assert state.received == [(ROOM, PAYLOAD, -60)]
+
+    replay(scenario)
+
+
+@pytest.mark.parametrize("name", ["GVH5075_0000", f"{NAME} "])
+def test_data_that_arrived_under_another_name_never_counts(replay, name):
+    def scenario(state, bluez):
+        state.elapsed = 1000
+        bluez.add_device(name=name)
+        bluez.change(Name=Variant("s", NAME), Alias=Variant("s", NAME))
+        bluez.change(RSSI=signal(-66))
+        assert state.received == []
+        bluez.change(ManufacturerData=manufacturer_data())  # new data with the right name
+        assert state.received == [(ROOM, PAYLOAD, -66)]
+
+        # The same later, with a sensor that was received before.
+        state.received.clear()
+        bluez.change(Name=Variant("s", name), Alias=Variant("s", name))
+        bluez.change(ManufacturerData=manufacturer_data())
+        bluez.change(Name=Variant("s", NAME), Alias=Variant("s", NAME))
+        assert state.received == []
+        bluez.change(Name=Variant("s", NAME), ManufacturerData=manufacturer_data())
+        assert state.received == [(ROOM, PAYLOAD, -66)]
+
+    replay(scenario)
+
+
+@pytest.mark.parametrize("address_type", ["public", "random"])
+def test_type_of_the_address_does_not_matter(replay, address_type):
+    """Only the address itself is in the config file."""
+
+    def scenario(state, bluez):
+        bluez.add_device(address_type=address_type)
+        bluez.change(ManufacturerData=manufacturer_data())
         assert state.received == [(ROOM, PAYLOAD, -60)]
 
     replay(scenario)

@@ -63,6 +63,9 @@ class Receiver:
     def identify(self, name, address):
         return self.ROOMS.get((name, address))
 
+    def room_at(self, address):
+        return next((room for (_, own), room in self.ROOMS.items() if own == address), None)
+
     def handle(self, *values):
         self.handled.append(values)
 
