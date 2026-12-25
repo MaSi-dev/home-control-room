@@ -1,0 +1,83 @@
+"""Read rooms, their latest reading and the history for the charts."""
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+import psycopg
+from psycopg.rows import dict_row
+
+SILENT_AFTER = timedelta(minutes=10)
+
+
+@dataclass(frozen=True, slots=True)
+class Range:
+    duration: timedelta
+    step: timedelta
+
+
+RANGES = {
+    "24h": Range(timedelta(days=1), timedelta(minutes=5)),
+    "7d": Range(timedelta(days=7), timedelta(minutes=30)),
+    "30d": Range(timedelta(days=30), timedelta(hours=2)),
+}
+
+# One search per room, because the primary key of the readings starts with the room.
+_ROOMS = """
+    SELECT id, name, measured_at, temperature::float8, humidity::float8, battery, rssi,
+        measured_at <= now() - %s AS silent, now() AS server_time
+    FROM rooms LEFT JOIN LATERAL (
+        SELECT * FROM readings WHERE room_id = rooms.id ORDER BY measured_at DESC LIMIT 1
+    ) AS latest ON true
+    ORDER BY name
+"""
+
+_HISTORY = """
+    SELECT date_bin(%(step)s, measured_at, 'epoch') AS time,
+        round(avg(temperature), 1)::float8 AS temperature,
+        min(temperature)::float8 AS temperature_min,
+        max(temperature)::float8 AS temperature_max,
+        round(avg(humidity), 1)::float8 AS humidity,
+        min(humidity)::float8 AS humidity_min,
+        max(humidity)::float8 AS humidity_max
+    FROM readings
+    WHERE room_id = %(room)s AND measured_at >= %(start)s AND measured_at < %(end)s
+    GROUP BY 1 ORDER BY 1
+"""
+
+
+def latest(connection: psycopg.Connection) -> Iterator[dict]:
+    """Return all rooms. Without any reading, the values of a room are None."""
+    with connection.cursor(row_factory=dict_row) as cursor:
+        yield from cursor.execute(_ROOMS, [SILENT_AFTER])
+
+
+def status(row: dict) -> str:
+    """Return the status of a room from `latest`. `suspicious` comes with part 4."""
+    if row["measured_at"] is None:
+        return "no_data"
+    return "silent" if row["silent"] else "ok"
+
+
+def exists(connection: psycopg.Connection, room_id: int) -> bool:
+    return connection.execute("SELECT FROM rooms WHERE id = %s", [room_id]).fetchone() is not None
+
+
+def database_time(connection: psycopg.Connection) -> datetime:
+    return connection.execute("SELECT now()").fetchone()[0].astimezone(UTC)
+
+
+def period(chosen: Range, now: datetime) -> tuple[datetime, datetime]:
+    """Return the start and end of full steps. The last one is the step that is running now."""
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    end = epoch + ((now - epoch) // chosen.step + 1) * chosen.step
+    return end - chosen.duration, end
+
+
+def history(
+    connection: psycopg.Connection, room_id: int, step: timedelta, start: datetime, end: datetime
+) -> list[dict]:
+    """Return the averages of all steps that have readings."""
+    parameters = {"room": room_id, "step": step, "start": start, "end": end}
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(_HISTORY, parameters).fetchall()

@@ -18,11 +18,21 @@ RUN uv sync --locked --no-dev --extra server --no-install-project
 COPY src src
 RUN uv sync --locked --no-dev --extra server --no-editable
 
+# Node.js is only here to build the web app. Nothing of it gets into the result.
+FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS web
+WORKDIR /build
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY web .
+RUN npm run build
+
 FROM python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 # deploy/server.sh finds replaced images by this label.
 LABEL home-control-room=server
 COPY --from=build /opt/home-control-room /opt/home-control-room
+COPY --from=web /build/dist /opt/home-control-room/web
 ENV PATH=/opt/home-control-room/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    HCR_WEB_FOLDER=/opt/home-control-room/web
 USER 10001:10001

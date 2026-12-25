@@ -75,9 +75,18 @@ as_user() {
     in_docker exec -i "$(container mqtt)" "$tool" -V 5 -u "$user" -P "$password" "$@"
 }
 secret() { cat "$CHECKOUT/secrets/$1"; }
-publish() { # sends each line of its input as a message
-    as_user collector "$(secret mqtt_collector_password)" mosquitto_pub \
-        -t hcr/readings/test -q 1 -l
+# Sends each line of its input as a message. The real collector uses the same login, so it can
+# throw this client out. mosquitto_pub then loses messages and still reports success. So this
+# counts what the broker has confirmed and, as the real collector does, sends the rest again.
+publish() {
+    local messages
+    messages=$(cat)
+    all_confirmed() {
+        [[ $(as_user collector "$(secret mqtt_collector_password)" mosquitto_pub -d \
+            -t hcr/readings/test -q 1 -l <<<"$messages" | grep -c "received PUBACK") == \
+            $(wc -l <<<"$messages") ]]
+    }
+    wait_for 20 all_confirmed || failed "the broker did not confirm the messages of this test"
 }
 # reading ROOM MINUTES_AGO [TEMPERATURE]
 # "Ago" counts from the start of the test. So the same number always means the same reading.
@@ -94,6 +103,30 @@ test_data() {
     query "SELECT rooms.*, readings.* FROM readings JOIN rooms ON rooms.id = room_id
         WHERE name LIKE 'test%' ORDER BY name, measured_at"
 }
+# api ADDRESS METHOD PATH [COOKIE [BODY]]   prints the status, and the cookie of a login
+# HOST_NAME can be another name than the one of the address.
+api() {
+    python3 - "$@" <<'PYTHON'
+import http.client, os, sys
+
+address, method, path, cookie, body = [*sys.argv[1:], "", ""][:5]
+connection = http.client.HTTPConnection(address.replace("localhost", "127.0.0.1"), timeout=20)
+headers = {"Host": os.environ.get("HOST_NAME", address), "Origin": f"http://{address}", "Content-Type": "application/json"}
+if cookie:
+    headers["Cookie"] = cookie
+connection.request(method, path, body or None, headers)
+answer = connection.getresponse()
+print(answer.status, (answer.getheader("Set-Cookie") or "").split(";")[0])
+PYTHON
+}
+# log_in ADDRESS USERNAME PASSWORD   prints the cookie
+log_in() {
+    local answer
+    answer=$(api "$1" POST /api/session "" "{\"username\": \"$2\", \"password\": \"$3\"}")
+    [[ $answer == "200 __Host-hcr_session="* ]] && echo "${answer#* }"
+}
+# answers STATUS ADDRESS METHOD PATH [COOKIE]
+answers() { [[ $(api "${@:2}") == "$1 "* ]]; }
 healthy() { [[ $(in_docker inspect -f '{{.State.Health.Status}}' "$(container "$1")") == healthy ]]; }
 
 # --- 1. The demo while parts of it fail ---
@@ -108,13 +141,25 @@ for line in sys.stdin:
 stored_simulation() {
     query "SELECT to_char(measured_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         name, temperature, humidity, battery, rssi
-        FROM readings JOIN rooms ON rooms.id = room_id" | tr '|' ' ' | sort
+        FROM readings JOIN rooms ON rooms.id = room_id
+        WHERE measured_at >= '$(in_docker inspect -f '{{.State.StartedAt}}' \
+        "$(container simulator)")'" | tr '|' ' ' | sort # without the invented history
+}
+demo_attack_noticed() {
+    [[ $(query "SELECT string_agg(name, ' ') FROM rooms WHERE last_rejected_at IS NOT NULL") == bedroom ]]
 }
 all_stored() { [[ $(simulated) == "$(stored_simulation)" ]]; }
 
 test_demo() {
     PROJECT=hcr-demo
-    expect "the demo starts next to a real installation" quietly script demo
+    expect "the demo starts next to a real installation" quietly script demo --quiet-logins
+    refuse "it can hide the passwords, for a public log" grep -qF \
+        -e "$(secret demo/demo_admin_password)" -e "$(secret demo/demo_resident_password)" "$(output)"
+    in_docker exec "$(container db)" pg_dump --username=hcr_owner --dbname=hcr --schema=hcr \
+        --format=custom >"$WORK/demo.unfinished"
+    mv "$WORK/demo.unfinished" "$WORK/demo.dump" # test_bad_backups waits for it
+    test_demo_logins
+    expect "one room of the demo is suspicious" wait_for 10 demo_attack_noticed
     in_docker stop "$(container db)" >/dev/null
     sleep 6
     in_docker restart "$(container mqtt)" >/dev/null # with waiting messages
@@ -146,6 +191,24 @@ test_demo() {
         in_docker image ls
         find "$CHECKOUT/secrets"
     )
+}
+
+test_demo_logins() {
+    local address=127.0.0.1:8081 admin resident cookie
+    expect "show the logins" quietly script demo-logins
+    expect "with the address" grep -q "http://$address\$" "$(output)"
+    HOST_NAME=localhost:8081 expect "the demo has another name, because of the cookies" \
+        answers 400 "$address" GET /
+    admin=$(awk '/Admin:/ {print $3}' "$(output)")
+    resident=$(awk '/Resident:/ {print $3}' "$(output)")
+    cookie=$(log_in "$address" alex "$admin") || failed "the admin of the demo cannot log in"
+    expect "the admin of the demo sees the users" answers 200 "$address" GET /api/users "$cookie"
+    cookie=$(log_in "$address" sam "$resident") || failed "the resident cannot log in"
+    expect "the resident sees 30 days" answers 200 "$address" GET \
+        "/api/rooms/1/history?range=30d" "$cookie"
+    expect "but not the users" answers 403 "$address" GET /api/users "$cookie"
+    expect "the history has 30 days" test "$(query "SELECT count(*) FROM (
+        SELECT DISTINCT measured_at::date FROM readings) AS days")" -ge 30
 }
 
 # What the logins may do. The broker allows one connection per login, so this disturbs the real
@@ -202,24 +265,36 @@ collector_property() { systemctl show --value -p "$1" "$COLLECTOR.service"; }
 
 test_containers() {
     echo "== Containers"
-    local service settings
-    for service in mqtt db worker; do
+    local service settings ports
+    for service in mqtt db worker api; do
+        ports="map[]"
+        if [[ $service == api ]]; then ports="map[8080/tcp:[{127.0.0.1 8080}]]"; fi
         settings=$(in_docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}
             {{.HostConfig.SecurityOpt}} {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.PortBindings}}
             {{gt .HostConfig.Memory 0}} {{index .HostConfig.LogConfig.Config "max-size"}}' \
             "$(container "$service")" | tr -s ' \n' ' ')
-        expect "$service has few permissions, limits and no published port" test "$settings" = \
-            "true [ALL] [no-new-privileges:true] unless-stopped map[] true 5m "
+        expect "$service has few permissions, limits and only its own port" test "$settings" = \
+            "true [ALL] [no-new-privileges:true] unless-stopped $ports true 5m "
         refuse "$service does not run as root" \
             test "$(in_docker exec "$(container "$service")" id -u)" = 0
     done
     expect "the network has no way out" \
         test "$(in_docker network inspect -f '{{.Internal}}' "${PROJECT}_internal")" = true
+    expect "the network of the API gets no answers from the internet" \
+        test "$(in_docker network inspect -f \
+            '{{index .Options "com.docker.network.bridge.enable_ip_masquerade"}}' \
+            "${PROJECT}_web")" = false
+    expect "the database, the broker and the worker are not in it" \
+        test "$(in_docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' \
+            "${PROJECT}_web")" = "$(container api) "
+    refuse "other computers cannot reach the web app" quietly python3 -c "
+import socket; socket.create_connection(('$(hostname -I | cut -d' ' -f1)', 8080), 5)"
 
     local name file=$WORK/traces
-    in_docker inspect "$(container mqtt)" "$(container db)" "$(container worker)" >"$file"
+    in_docker inspect "$(container mqtt)" "$(container db)" "$(container worker)" \
+        "$(container api)" >"$file"
     in_docker history --no-trunc "$PROJECT-server" >>"$file"
-    for service in mqtt db worker; do in_docker logs "$(container "$service")" >>"$file" 2>&1; done
+    for service in mqtt db worker api; do in_docker logs "$(container "$service")" >>"$file" 2>&1; done
     for name in db_owner_password db_app_password mqtt_collector_password mqtt_worker_password; do
         refuse "$name is not in settings, logs or the image" grep -qF "$(secret "$name")" "$file"
     done
@@ -259,6 +334,48 @@ import socket; socket.socket(socket.AF_UNIX).connect('$SOCKET')"
     refuse "its log contains no data" grep -q "private" "$(output)"
 }
 
+ADDRESS=localhost:8080
+ADMIN_PASSWORD="invented admin word"
+TEMPORARY_PASSWORD="invented temporary word"
+in_terminal() { quietly python3 "$REPO/tests/support/terminal.py" "$@"; }
+
+test_users() {
+    echo "== Users"
+    expect "everything of the API works" answers 200 "$ADDRESS" GET /api/health
+    expect "the web app is there" answers 200 "$ADDRESS" GET /
+    refuse "the tools that built it are not" in_docker exec "$(container api)" \
+        sh -c "command -v node || command -v npm"
+    HOST_NAME=other.example expect "another name is refused" answers 400 "$ADDRESS" GET /api/health
+    refuse "users need a terminal" quietly script create-admin </dev/null
+    expect "create the first admin" in_terminal alex Alex "$ADMIN_PASSWORD" "$ADMIN_PASSWORD" \
+        -- "$CHECKOUT/deploy/server.sh" create-admin
+    refuse "the password is not shown" grep -qF "$ADMIN_PASSWORD" "$(output)"
+    refuse "a name is never an option" in_terminal -- "$CHECKOUT/deploy/server.sh" \
+        reset-password --help
+    expect "it is only an unknown name" grep -q "no such user" "$(output)"
+    refuse "there is only one first admin" in_terminal -- "$CHECKOUT/deploy/server.sh" create-admin
+    expect "it says why" grep -q "already an active admin" "$(output)"
+    refuse "nobody gets in with a wrong password" log_in "$ADDRESS" alex "invented but wrong"
+    local cookie
+    cookie=$(log_in "$ADDRESS" alex "$ADMIN_PASSWORD") || failed "the admin cannot log in"
+    expect "the admin sees the users" answers 200 "$ADDRESS" GET /api/users "$cookie"
+    expect "reset the password" in_terminal "$TEMPORARY_PASSWORD" "$TEMPORARY_PASSWORD" \
+        -- "$CHECKOUT/deploy/server.sh" reset-password alex
+    expect "this ends the session" answers 401 "$ADDRESS" GET /api/session "$cookie"
+    refuse "the old password no longer works" log_in "$ADDRESS" alex "$ADMIN_PASSWORD"
+    SESSION=$(log_in "$ADDRESS" alex "$TEMPORARY_PASSWORD") || failed "no login after the reset"
+    expect "it must be changed first" answers 403 "$ADDRESS" GET /api/rooms "$SESSION"
+    expect "both commands are in the audit log" test "$(query "SELECT string_agg(action, ' '
+        ORDER BY id) FROM audit_log WHERE actor_id IS NULL AND action <> 'login.failed'")" = \
+        "user.created password.reset"
+    refuse "passwords and the session are not in the logs" grep -qE \
+        "$ADMIN_PASSWORD|$TEMPORARY_PASSWORD|${SESSION#*=}" <(
+        in_docker logs "$(container api)" 2>&1
+        in_docker logs "$(container db)" 2>&1
+    )
+    expect "no container of a command is left" test -z "$(in_docker ps -aq --filter name=api-run)"
+}
+
 test_messages() {
     echo "== Messages"
     {
@@ -277,7 +394,7 @@ test_messages() {
     reading test_messages 5 | publish
     expect "a repeated message is ignored" wait_for 10 stored test_messages 3
     expect "invalid messages are logged" \
-        test "$(grep -c "skipping an invalid message" <(in_docker logs "$(container worker)" 2>&1))" = 5
+        test "$(grep -c "skipping an invalid message" <(in_docker logs "$(container worker)" 2>&1))" -ge 5
 }
 
 test_retention() {
@@ -306,6 +423,13 @@ test_backup() {
     before=$(test_data)
     quietly script backup
     quietly script backup "$file"
+    refuse "it contains no sessions and network addresses" grep -qE \
+        "TABLE DATA hcr (sessions|login_attempts) " <(
+        in_docker exec -i "$(container db)" pg_restore --list <"$file"
+    )
+    # Like a file from another program, which contains them.
+    in_docker exec "$(container db)" pg_dump --username=hcr_owner --dbname=hcr --schema=hcr \
+        --format=custom >"$WORK/complete.dump"
     expect "only the user can read a backup" test "$(stat -c %a "$file")" = 600
     refuse "a backup is never replaced" quietly script backup "$file"
 
@@ -325,8 +449,15 @@ test_backup() {
     expect "a new database is empty" test "$(query "SELECT count(*) FROM readings")" = 0
     in_docker stop "$(container worker)" >/dev/null
     reading test_meanwhile 1 | publish
-    quietly script restore "$file" --yes
+    refuse "without the backup, nobody can log in" log_in "$ADDRESS" alex "$TEMPORARY_PASSWORD"
+    quietly script restore "$WORK/complete.dump" --yes
     refuse "only one database is left" leftovers
+    expect "the API runs again" healthy api
+    expect "a session from the backup does not work" answers 401 "$ADDRESS" GET /api/session \
+        "$SESSION"
+    expect "sessions and failed logins are deleted" test \
+        "$(query "SELECT (SELECT count(*) FROM sessions) + (SELECT count(*) FROM login_attempts)")" = 0
+    expect "the user from the backup can log in" quietly log_in "$ADDRESS" alex "$TEMPORARY_PASSWORD"
     expect "a reading that arrived meanwhile is stored" wait_for 20 stored test_meanwhile 1
     query "DELETE FROM readings USING rooms WHERE rooms.id = room_id AND name = 'test_meanwhile'"
     expect "the restored data is the same" test "$(test_data)" = "$before"
@@ -365,9 +496,9 @@ test_backup_files() {
 # Backups that are complete, but do not fit this version. The old data must survive each of them.
 test_bad_backups() {
     local good=$1 undo
-    undo=$(query "SELECT 'DELETE FROM schema_migrations;' || string_agg(format(
-        'INSERT INTO schema_migrations VALUES (%L, %L, %L, %L)', version, name, checksum,
-        applied_at), ';') FROM schema_migrations")
+    undo=$(query "SELECT 'DELETE FROM schema_migrations; ' || string_agg(format(
+        'INSERT INTO schema_migrations VALUES (%L, %L, %L, %L)', version, name, checksum, applied_at),
+        '; ') FROM schema_migrations")
     query "INSERT INTO schema_migrations SELECT max(version) + 1, 'newer', '' FROM schema_migrations"
     quietly script backup "$WORK/newer.dump"
     query "$undo; UPDATE schema_migrations SET checksum = 'other'"
@@ -378,13 +509,15 @@ test_bad_backups() {
     reading test_later 2 | publish
     expect "another reading arrives" wait_for 10 stored test_later 2
 
+    expect "there is a backup of the demo" wait_for 60 test -e "$WORK/demo.dump"
     local problem name text
-    for problem in "newer:Install a newer version of the program" \
+    for problem in "demo:this is a backup of the demo" "newer:Install a newer version of the program" \
         "changed:0001_readings.sql was changed" 'failing:relation "rooms" already exists'; do
         name=${problem%%:*} text=${problem#*:}
         refuse "a $name backup is refused" quietly script restore "$WORK/$name.dump" --yes
         expect "it says why" grep -q "$text" "$(output)"
         expect "the old data is still there" stored test_later 2
+        expect "with its users" test "$(query "SELECT string_agg(username, ' ') FROM users")" = alex
         refuse "nothing is left behind" leftovers
     done
     expect "the worker runs again" wait_for 20 healthy worker
@@ -455,6 +588,7 @@ install_collector >"$WORK/collector" 2>&1 &
 collector_job=$!
 wait_for 20 getent passwd "$COLLECTOR" >/dev/null # both scripts create it if it is missing
 expect "install the server" quietly script install
+expect "it says how to create the first user" grep -q "server.sh create-admin" "$(output)"
 wait "$collector_job" || { cat "$WORK/collector" >&2 && failed "install the collector"; }
 secrets_before=$(cat "$CHECKOUT"/secrets/*)
 pid=$(collector_property MainPID)
@@ -472,12 +606,14 @@ test_demo >"$WORK/demo" 2>&1 &
 demo_job=$!
 test_containers
 test_access
+test_users
 test_messages
 test_retention
 test_backup
 test_first_start_without_database
-# From now on, somebody imitates the sensor. Not earlier: the collector would then use its
-# connection to the broker more often, and disturb the test client that has the same login.
+# From now on, somebody imitates the sensor. Not earlier: the test client has the same login as
+# the collector, so the two throw each other out. With more messages from the collector, `publish`
+# would have to send again more often.
 sudo systemctl kill --signal=USR2 fake-bluez
 
 echo "== Demo with failures"

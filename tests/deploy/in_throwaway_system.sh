@@ -33,13 +33,16 @@ docker run --detach --name "$NAME" --privileged --tmpfs /run --tmpfs /run/lock \
     --volume /var/lib/docker "$NAME" >/dev/null
 # `docker exec` starts programs next to the groups of systemd. Linux then refuses to turn on the
 # limits for memory and processes, which Docker needs. So this one moves itself away first.
+# systemd can turn the limits off again while it still starts units, so this tries again.
 docker exec "$NAME" timeout 60 bash -euc '
     until systemctl is-active --quiet multi-user.target 2>/dev/null; do sleep 0.5; done
     echo $$ >/sys/fs/cgroup/init.scope/cgroup.procs
     echo $PPID >/sys/fs/cgroup/init.scope/cgroup.procs
-    for group in /sys/fs/cgroup /sys/fs/cgroup/system.slice; do
-        echo "+cpu +memory +pids" >$group/cgroup.subtree_control
-    done'
+    turn_on() { echo "+cpu +memory +pids" >"$1/cgroup.subtree_control"; } 2>/dev/null
+    until turn_on /sys/fs/cgroup && turn_on /sys/fs/cgroup/system.slice; do sleep 0.5; done' || {
+    echo "The throwaway system did not start." >&2
+    exit 1
+}
 docker exec --user tester --workdir /home/tester/repo "$NAME" bash -c '
     uv sync --quiet --locked --python /usr/bin/python3.13 --no-python-downloads &&
     THROWAWAY_SYSTEM=yes "tests/deploy/$1" "${@:2}"' bash "$@"

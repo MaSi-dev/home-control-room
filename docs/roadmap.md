@@ -7,8 +7,8 @@ before the next one starts. The rules are in [AGENTS.md](../AGENTS.md).
 |---|---|---|
 | 1 | Sensor collector: read Govee H5075 sensors, or simulate them | In progress |
 | 2 | Storage: MQTT broker, database, backup | In progress |
-| 3 | Mobile web app with login | Planned |
-| 4 | Humidity incidents | Planned |
+| 3 | Mobile web app with login | In progress |
+| 4 | Humidity incidents | Planned. First, the [points below](#before-step-4) must be done |
 | 5 | Bosch and IKEA devices | Planned |
 | 6 | Camera and trip mode | Planned |
 | 7 | AI adviser with human approval | Planned |
@@ -35,12 +35,26 @@ backup and restore, and a demo with invented sensors on any computer with Docker
 
 Out of scope: web app, tickets and users.
 
+## Step 3: web app with login
+
+In scope: users with two roles, sessions, an audit log, the web API of [api.md](api.md), and a
+web app that shows rooms and charts. See the [README](../README.md#web-app-on-the-server) and
+[decision 0004](decisions/0004-backend.md).
+
+Out of scope: tickets and humidity limits, which belong to step 4. Access
+from a phone needs HTTPS, which is an
+[open decision](decisions/0002-web-api.md#open-https-in-the-home-network).
+
 ## Before step 4
 
 ### Imitated sensors
 
-Solved: each sensor is bound to its address, and readings that jump too far are rejected. See
-[decision 0005](decisions/0005-imitated-sensors.md), also for what this cannot prevent.
+Built: each sensor is bound to its address, and readings that jump too far are rejected. The web
+app shows such a room as suspicious. See [decision 0005](decisions/0005-imitated-sensors.md), also
+for what this cannot prevent.
+
+Still open: check with the real sensors that normal changes are not rejected, and the acceptance
+by the Product Owner.
 
 ### Repeated readings
 

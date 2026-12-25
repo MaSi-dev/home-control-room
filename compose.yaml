@@ -137,10 +137,40 @@ services:
       start_period: 60s
       start_interval: 1s
 
+  # The web API and the web app. deploy/server.sh also uses it to run commands for users.
+  api:
+    <<: *program
+    command: [python, -m, home_control_room.server.api]
+    # Python, and two passwords at the same time, which need 64 MB each.
+    mem_limit: 320m
+    networks: [internal, web]
+    ports:
+      - ${HCR_HTTP_ADDRESS:-127.0.0.1}:${HCR_HTTP_PORT:-8080}:8080
+    environment:
+      PGHOST: db
+      PGDATABASE: hcr
+      PGUSER: hcr_app
+      HCR_DB_PASSWORD_FILE: /run/secrets/db_app_password
+      HCR_PUBLIC_ORIGINS: ${HCR_PUBLIC_ORIGINS:-http://localhost:${HCR_HTTP_PORT:-8080}}
+    secrets: [db_app_password]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -m, home_control_room.server.api.healthcheck]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      start_interval: 1s
+
 networks:
-  # Without a way in or out. The API of part 2 gets a second network for its port.
+  # Without a way in or out.
   internal:
     internal: true
+  # Only for the port of the API. Docker does not translate addresses here, so no answer from
+  # the internet can come back.
+  web:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
 
 volumes:
   db-data:

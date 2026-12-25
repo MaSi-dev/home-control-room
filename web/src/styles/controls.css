@@ -1,0 +1,309 @@
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 1.125rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 560;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    transform 140ms var(--ease-out),
+    background-color 140ms ease;
+}
+
+.button.primary {
+  border-color: transparent;
+  background: var(--action);
+  color: var(--on-action);
+}
+
+.button.plain {
+  border-color: transparent;
+  color: var(--action);
+}
+
+.button.wide {
+  width: 100%;
+  margin-top: var(--gap);
+}
+
+.button[aria-disabled="true"] {
+  cursor: progress;
+}
+
+.button:active:not([aria-disabled="true"]) {
+  transform: scale(0.97);
+  background: var(--well);
+}
+
+.button.primary:active:not([aria-disabled="true"]) {
+  background: var(--action-press);
+}
+
+.form > * + * {
+  margin-top: 1.125rem;
+}
+
+.form > [role="alert"]:empty {
+  display: none;
+}
+
+.form .button.primary {
+  min-height: 3rem;
+}
+
+.form > .button.primary {
+  width: 100%;
+}
+
+.field label,
+legend {
+  display: block;
+  font-weight: 560;
+  margin-bottom: 0.375rem;
+}
+
+.field .hint {
+  margin: -0.125rem 0 0.5rem;
+}
+
+.input {
+  position: relative;
+}
+
+.input input {
+  width: 100%;
+  min-height: 3rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-small);
+  background: var(--well);
+  color: var(--ink);
+  font: inherit;
+  scroll-margin-top: 5rem; /* the label must be visible too */
+  font-size: max(1rem, 16px); /* a phone zooms into anything smaller */
+}
+
+.input:has(.reveal) input {
+  padding-right: 6.25rem;
+}
+
+.input input[aria-invalid] {
+  border-color: var(--error);
+  box-shadow: inset 0 0 0 1px var(--error);
+}
+
+.input input:focus-visible {
+  outline-offset: 0;
+}
+
+.reveal {
+  position: absolute;
+  inset: 0.125rem 0.125rem 0.125rem auto;
+  min-width: 2.75rem;
+  padding: 0 0.875rem;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: var(--well);
+  color: var(--action);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 560;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.reveal:focus-visible {
+  outline-offset: -3px;
+}
+
+.field-error,
+.form-error {
+  color: var(--error);
+  font-weight: 560;
+}
+
+.field-error {
+  margin-top: 0.375rem;
+  font-size: 0.875rem;
+}
+
+.form-done {
+  margin-top: 1rem;
+  font-weight: 560;
+  color: var(--action);
+}
+
+/* Radio buttons in a row: like the switch of a machine, one position is in. */
+.choices.row .options {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  max-width: 28rem;
+  padding: 0.1875rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-small);
+  background: var(--well);
+}
+
+.choices.row label {
+  position: relative;
+  display: grid;
+  min-height: 2.75rem;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.choices.row input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.choices.row span {
+  display: grid;
+  place-items: center;
+  padding: 0.25rem 0.375rem;
+  border-radius: calc(var(--radius-small) - 0.1875rem);
+  text-align: center;
+  line-height: 1.2;
+  transition: background-color 140ms ease;
+}
+
+/* Quieter than a button, because it only shows what is chosen. */
+.choices.row input:checked + span {
+  background: var(--panel);
+  box-shadow: inset 0 0 0 2px var(--action);
+  font-weight: 620;
+}
+
+.choices.row input:focus-visible + span {
+  outline: 3px solid var(--action);
+  outline-offset: 3px;
+}
+
+@media (max-width: 17em) {
+  .choices.row .options {
+    grid-auto-flow: row;
+  }
+}
+
+.choices.list label,
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0;
+  cursor: pointer;
+}
+
+.choices.list input,
+.check input {
+  flex: none;
+  width: 1.375rem;
+  height: 1.375rem;
+  accent-color: var(--action);
+}
+
+.choices.list small,
+.check small {
+  display: block;
+  color: var(--ink-soft);
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+
+@media (max-width: 30em) {
+  .buttons .button {
+    flex: 1 1 auto;
+  }
+}
+
+.dialog {
+  width: min(32rem, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  margin: auto;
+  padding: 1.375rem 1.25rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  border-radius: 1rem;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  transition:
+    opacity 180ms ease,
+    transform 220ms var(--ease-out);
+}
+
+.dialog::backdrop {
+  background: rgb(8 20 15 / 55%);
+}
+
+@starting-style {
+  .dialog[open] {
+    opacity: 0;
+    transform: translateY(0.75rem) scale(0.985);
+  }
+}
+
+.dialog > h2 {
+  font-size: 1.25rem;
+  margin-bottom: 1rem;
+}
+
+.dialog .lead {
+  margin-top: -0.5rem;
+}
+
+body:has(dialog[open]) {
+  overflow: hidden;
+}
+
+@media (max-width: 17em) {
+  .dialog {
+    padding: 1rem 0.875rem;
+  }
+}
+
+@media (min-width: 48em) {
+  .dialog {
+    padding: 1.75rem;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .button:hover:not([aria-disabled="true"]) {
+    background: var(--well);
+  }
+
+  .button.primary:hover:not([aria-disabled="true"]) {
+    background: var(--action-press);
+  }
+}
+
+@media (forced-colors: active) {
+  .choices.row input:checked + span {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+}

@@ -1,4 +1,5 @@
-# Added to compose.yaml by `deploy/server.sh demo`: invented sensors instead of real ones.
+# Added to compose.yaml by `deploy/server.sh demo`: invented sensors instead of real ones, an
+# invented history, and two invented users.
 
 services:
   simulator:
@@ -16,3 +17,30 @@ services:
       worker: {condition: service_healthy}
     healthcheck: !override
       disable: true
+
+  # Runs once. The setting HCR_DEMO must never appear in compose.yaml.
+  demo-data:
+    extends:
+      file: compose.yaml
+      service: worker
+    command: [python, -m, home_control_room.server.demo]
+    restart: "no"
+    environment: !override
+      HCR_DEMO: "yes"
+      PGHOST: db
+      PGDATABASE: hcr
+      PGUSER: hcr_app
+      HCR_DB_PASSWORD_FILE: /run/secrets/db_app_password
+      HCR_DEMO_ADMIN_PASSWORD_FILE: /run/secrets/demo_admin_password
+      HCR_DEMO_RESIDENT_PASSWORD_FILE: /run/secrets/demo_resident_password
+    secrets: !override [db_app_password, demo_admin_password, demo_resident_password]
+    depends_on: !override
+      migrate: {condition: service_completed_successfully}
+    healthcheck: !override
+      disable: true
+
+secrets:
+  demo_admin_password:
+    file: ${SECRETS_DIR:-./secrets/demo}/demo_admin_password
+  demo_resident_password:
+    file: ${SECRETS_DIR:-./secrets/demo}/demo_resident_password
