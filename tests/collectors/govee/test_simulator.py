@@ -43,6 +43,25 @@ def test_values_stay_realistic_for_a_day():
     assert max(value.humidity for value in readings["bedroom"]) < 60
 
 
+def test_failure_in_the_simulation_ends_the_run():
+    found_by_check = []
+
+    def broken(*values):
+        raise RuntimeError("broken")
+
+    async def scenario():
+        async with simulated_source(broken) as check:
+            await asyncio.sleep(0.01)
+            try:
+                check()
+            except RuntimeError as error:
+                found_by_check.append(str(error))
+
+    with pytest.raises(RuntimeError, match="broken"):
+        asyncio.run(scenario())
+    assert found_by_check == ["broken"]
+
+
 def test_full_simulated_run():
     lines = []
 

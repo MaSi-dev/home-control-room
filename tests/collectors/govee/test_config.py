@@ -36,6 +36,8 @@ def test_missing_file(tmp_path):
         ("{AB12: bedroom, 'AB12': bathroom}", "line 2: this entry is listed twice"),
         ("{<<: {AB12: bedroom, AB12: bathroom}}", "<< is not supported"),
         ("{AB12: bedroom, <<: {CD34: bathroom}}", "<< is not supported"),
+        ("{AB12: bedroom, !!str {=: AB12}: bathroom}", "line 2: only plain text"),
+        ("{AB12: bedroom, [AB12]: bathroom}", "line 2: only plain text"),
         ('{AB12: "bed\\nroom"}', "line break"),
         ('{AB12: "bed\\eroom"}', "control character"),
         ("{AB12: bedroom, GVH5075_AB12: bathroom}", "match the same sensor"),
@@ -56,7 +58,7 @@ def test_invalid_sensors(tmp_path, sensors, message):
 def test_yaml_errors_give_the_line_but_not_its_content(tmp_path, broken):
     path = tmp_path / "config.yaml"
     path.write_text(f"govee:\n  sensors:\n    {broken}\n", encoding="utf-8")
-    with pytest.raises(ConfigError, match=r"not valid YAML, see line \d") as error:
+    with pytest.raises(ConfigError, match=r"not valid YAML, line \d") as error:
         load_sensors(path)
     assert "AB12" not in str(error.value).replace(str(path), "")
 
@@ -79,6 +81,13 @@ def test_explicit_yaml_types_give_the_error_type_but_not_the_value(tmp_path, sen
     assert f"cannot be read ({kind})" in text
     assert "config.example.yaml" in text  # what to do next
     assert "AB12" not in text.upper()
+
+
+def test_yaml_error_without_a_line_number(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("AB12: \x07", encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"is not valid YAML$"):
+        load_sensors(path)
 
 
 def test_unreadable_files_are_explained(tmp_path):

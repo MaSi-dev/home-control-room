@@ -10,6 +10,7 @@ from bleak.exc import (
     BleakDBusError,
     BleakError,
 )
+from support.bluez_replay import FakeMonitor, install_monitor
 
 from home_control_room.collectors.govee import bluetooth
 
@@ -45,6 +46,8 @@ def scanner(monkeypatch):
     monkeypatch.setattr(FakeScanner, "start_error", None)
     monkeypatch.setattr(bluetooth, "BleakScanner", FakeScanner)
     monkeypatch.setattr(bluetooth, "SUPPORTED", True)
+    FakeScanner.monitor = FakeMonitor()
+    install_monitor(FakeScanner.monitor, monkeypatch.setattr)
     return FakeScanner
 
 
@@ -67,13 +70,16 @@ def receive(*events):
     handled = []
 
     async def scenario():
-        async with bluetooth.bluetooth_source(lambda *values: handled.append(values)):
+        async with bluetooth.bluetooth_source(
+            lambda *values: handled.append(values), name_endings=("AB12", "EF56")
+        ):
             assert FakeScanner.last.running
             for arguments in events:
                 FakeScanner.last.callback(*arguments)
 
     asyncio.run(scenario())
     assert not FakeScanner.last.running
+    assert FakeScanner.monitor.closed
     return handled
 
 
@@ -139,10 +145,17 @@ def test_device_name_is_used_if_the_advertisement_has_no_name():
     assert receive(event(), event(local_name=None)) == [(NAME, PAYLOAD, -60)]
 
 
+def test_other_devices_cannot_push_out_a_sensor():
+    used = event()
+    others = [event(name="other", local_name=None, address=f"device {i}") for i in range(3000)]
+    assert receive(event(), used, *others, used) == [(NAME, PAYLOAD, -60)]
+
+
 @pytest.mark.parametrize(
     "irrelevant",
     [
         {"name": None, "local_name": None},
+        {"name": "GVH5075_9999", "local_name": "GVH5075_9999"},  # not configured
         {"company": 0x004C},
         {"payload": None},
         {"rssi": -127},  # no signal strength
@@ -196,6 +209,61 @@ def test_stop_failure_is_logged_without_details(scanner, monkeypatch, caplog):
     assert len(caplog.messages) == 1
     assert "did not stop cleanly: BleakError. If the next start fails" in caplog.text
     assert "GVH5075" not in caplog.text
+
+
+@pytest.mark.parametrize("stop_works", [True, False])
+def test_lost_scan_raises_an_error_and_stops_cleanly(scanner, monkeypatch, caplog, stop_works):
+    if not stop_works:
+
+        async def stop(self):
+            raise BleakError(PRIVATE)
+
+        monkeypatch.setattr(scanner, "stop", stop)
+
+    async def scenario():
+        async with bluetooth.bluetooth_source(lambda *_: None, name_endings=(NAME,)) as check:
+            check()  # no error while the scan works
+            scanner.monitor.lost.set()
+            await asyncio.sleep(0.01)
+            check()
+
+    with pytest.raises(bluetooth.BluetoothError, match=r"^the test ended the scan"):
+        asyncio.run(scenario())
+    assert scanner.monitor.closed
+    assert scanner.last.running is not stop_works
+    assert caplog.messages == []
+
+
+def test_failure_of_the_monitor_itself_is_an_error_without_details(scanner, monkeypatch):
+    async def broken():
+        raise RuntimeError(PRIVATE)
+
+    monkeypatch.setattr(scanner.monitor, "wait_until_lost", broken)
+
+    async def scenario():
+        async with bluetooth.bluetooth_source(lambda *_: None, name_endings=(NAME,)) as check:
+            await asyncio.sleep(0.01)
+            check()
+
+    with pytest.raises(bluetooth.BluetoothError) as raised:
+        asyncio.run(scenario())
+    assert str(raised.value).startswith("RuntimeError. ")
+
+
+def test_a_stop_that_hangs_is_given_up(scanner, monkeypatch, caplog):
+    async def stop(self):
+        self.running = False
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(scanner, "stop", stop)
+    monkeypatch.setattr(bluetooth, "STOP_TIMEOUT", 0.01)
+    receive()
+    assert "did not stop cleanly: TimeoutError" in caplog.text
+
+
+def test_data_from_any_device_is_a_sign_of_life(scanner):
+    receive(event(None, name=None, local_name=None), event(name="other", local_name=None))
+    assert scanner.monitor.signals == 2
 
 
 def test_other_systems_do_not_touch_bluetooth(scanner, monkeypatch):

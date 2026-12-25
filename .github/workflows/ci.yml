@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
 
 permissions:
@@ -33,3 +33,27 @@ jobs:
         run: uv run --locked ruff format --check .
       - name: Run tests
         run: uv run --locked pytest
+
+  service:
+    name: Test the service on Debian 13 (${{ matrix.part }})
+    strategy:
+      matrix:
+        part: [basics, updates]
+    runs-on: ubuntu-24.04-arm # the same processor type as the Pi
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the shell scripts
+        run: shellcheck deploy/*.sh tests/deploy/*.sh
+      - name: Start a throwaway system
+        run: |
+          docker build --quiet --tag throwaway --file tests/deploy/Dockerfile .
+          docker run --detach --name throwaway --privileged --tmpfs /run --tmpfs /run/lock throwaway
+      - name: Install, update, roll back and uninstall the service
+        run: |
+          docker exec throwaway systemctl is-system-running --wait || true
+          docker exec --user tester --workdir /home/tester/repo throwaway bash -c '
+            uv sync --quiet --locked --python /usr/bin/python3.13 --no-python-downloads &&
+            THROWAWAY_SYSTEM=yes tests/deploy/test_service.sh ${{ matrix.part }}'

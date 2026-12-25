@@ -259,6 +259,24 @@ def test_invalid_data_warns_once_and_is_not_silence(harness, caplog):
     harness.advance(700, sending=[BEDROOM], payload=SENSOR_ERROR)
     assert harness.lines == []
     assert caplog.messages == ["bedroom: ignoring invalid sensor data: the sensor reports an error"]
-    harness.advance(60, sending=[BEDROOM])
-    assert caplog.messages[1:] == ["bedroom: sensor data is valid again"]
-    assert len(harness.lines) == 1
+
+
+def test_repair_is_logged_after_10_minutes_of_valid_data(harness, caplog):
+    harness.advance(1, sending=[BEDROOM], payload=SENSOR_ERROR)
+    caplog.clear()
+    harness.advance(599, sending=[BEDROOM])
+    assert caplog.messages == []
+    assert len(harness.lines) == 10  # valid readings are printed at once
+    harness.advance(700, sending=[BEDROOM])
+    assert caplog.messages == ["bedroom: sensor data has been valid again for 10 minutes"]
+
+    harness.advance(1, sending=[BEDROOM], payload=SENSOR_ERROR)
+    assert len(caplog.messages) == 2  # a new fault is reported again
+
+
+def test_alternating_valid_and_invalid_data_cannot_fill_the_log(harness, caplog):
+    for _ in range(3600):
+        harness.advance(1, sending=[BEDROOM])
+        harness.advance(1, sending=[BEDROOM], payload=SENSOR_ERROR)
+    assert len(caplog.messages) == 1
+    assert len(harness.lines) == 120
