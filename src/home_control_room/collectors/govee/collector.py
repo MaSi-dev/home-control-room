@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from home_control_room.collectors.govee.decoder import DecodeError, Reading, decode
+from home_control_room.systemd import notify_ready
 
 REPORT_INTERVAL = 60.0  # seconds
 SILENCE_LIMIT = 600.0  # seconds
@@ -168,6 +169,7 @@ class Collector:
 async def run(collector: Collector, source: Source, *, tick_interval: float = 1.0) -> None:
     """Feed the collector from the source until the task is cancelled or the source fails."""
     async with source(collector.handle) as check_source:
+        notify_ready()
         while True:
             await asyncio.sleep(tick_interval)
             check_source()

@@ -22,6 +22,7 @@ if __name__ == "__main__":
     bluez_monitor.CHECK_INTERVAL = 0.1
     bluez_monitor.ANSWER_TIMEOUT = 0.5
     bluez_monitor.SIGNAL_LIMIT = 1.0
+    bluetooth.START_TIMEOUT = 1.0
     bluetooth.STOP_TIMEOUT = 0.5
     cli.Collector = functools.partial(Collector, report_interval=0.2)
     cli.run = functools.partial(run, tick_interval=0.02)

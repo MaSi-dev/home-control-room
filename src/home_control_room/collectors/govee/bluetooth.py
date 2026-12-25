@@ -25,6 +25,9 @@ if TYPE_CHECKING:
     from home_control_room.collectors.govee.bluez_monitor import BlueZMonitor
 
 SUPPORTED = sys.platform == "linux"
+# BlueZ normally answers at once. Without a limit, a call that hangs would look like a
+# running collector.
+START_TIMEOUT = 30.0  # seconds
 STOP_TIMEOUT = 5.0  # seconds
 
 # bleak uses this value if BlueZ has no signal strength.
@@ -109,8 +112,9 @@ class NewDataFilter:
 
 async def connect_monitor() -> "BlueZMonitor":
     # Imported here, because its D-Bus library is only installed on Linux.
-    from home_control_room.collectors.govee.bluez_monitor import BlueZMonitor
+    from home_control_room.collectors.govee.bluez_monitor import BlueZMonitor, keep_bleak_passive
 
+    keep_bleak_passive()
     monitor = BlueZMonitor()
     try:
         await monitor.connect()
@@ -154,16 +158,17 @@ async def bluetooth_source(
 
     monitor = None
     try:
-        monitor = await connect_monitor()
-        scanner = BleakScanner(
-            on_change,
-            # The sensor sends its full data only in reply to a scan request.
-            scanning_mode="active",
-            # Without this, BlueZ hides advertisements whose values have not changed, and a
-            # sensor with stable values would look silent.
-            bluez={"filters": {"DuplicateData": True}},
-        )
-        await scanner.start()
+        async with asyncio.timeout(START_TIMEOUT):
+            monitor = await connect_monitor()
+            scanner = BleakScanner(
+                on_change,
+                # The sensor sends its full data only in reply to a scan request.
+                scanning_mode="active",
+                # Without this, BlueZ hides advertisements whose values have not changed, and
+                # a sensor with stable values would look silent.
+                bluez={"filters": {"DuplicateData": True}},
+            )
+            await scanner.start()
     except Exception as error:
         if monitor:
             monitor.close()
@@ -187,7 +192,7 @@ async def bluetooth_source(
         monitor.close()
         try:
             # A clean stop also resets a stuck scan in BlueZ 5.82. But if the service is gone,
-            # its scan is gone too, and a call from bleak would start the service again.
+            # its scan is gone too, and there is nothing to stop.
             if not monitor.service_gone:
                 async with asyncio.timeout(STOP_TIMEOUT):
                     await scanner.stop()

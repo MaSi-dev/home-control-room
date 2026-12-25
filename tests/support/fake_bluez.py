@@ -3,7 +3,8 @@
 It offers one adapter and one device on the system bus from DBUS_SYSTEM_BUS_ADDRESS, and
 prints each method that is called.
 
-Usage: python fake_bluez.py DEVICE_NAME [--silent]
+Usage: python fake_bluez.py DEVICE_NAME [--silent | --stuck]
+--silent: the scan finds nothing. --stuck: the start of a scan never gets an answer.
 Signal SIGUSR1 ends the scan, as if the adapter had been turned off.
 """
 
@@ -24,9 +25,10 @@ def called(method):
 
 
 class Adapter(ServiceInterface):
-    def __init__(self):
+    def __init__(self, stuck):
         super().__init__("org.bluez.Adapter1")
         self.scanning = False
+        self.stuck = stuck
 
     @dbus_property(access=PropertyAccess.READ)
     def Address(self) -> "s":
@@ -49,8 +51,10 @@ class Adapter(ServiceInterface):
         called("SetDiscoveryFilter")
 
     @dbus_method()
-    def StartDiscovery(self):
+    async def StartDiscovery(self):
         called("StartDiscovery")
+        if self.stuck:
+            await asyncio.Event().wait()
         self.scanning = True
 
     @dbus_method()
@@ -97,9 +101,9 @@ class Device(ServiceInterface):
         called("Pair")
 
 
-async def main(name, silent):
+async def main(name, silent, stuck):
     bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
-    adapter, device = Adapter(), Device(name)
+    adapter, device = Adapter(stuck), Device(name)
     bus.export(ADAPTER, adapter)
     bus.export(f"{ADAPTER}/dev_fake", device)
     await bus.request_name("org.bluez")
@@ -116,4 +120,4 @@ async def main(name, silent):
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1], "--silent" in sys.argv))
+    asyncio.run(main(sys.argv[1], "--silent" in sys.argv, "--stuck" in sys.argv))
