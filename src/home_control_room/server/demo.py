@@ -122,7 +122,9 @@ def fill(connection: psycopg.Connection, logins: dict[str, str], *, now: datetim
             )
         for sensor in simulated_sensors():
             (room,) = connection.execute(
-                "INSERT INTO rooms (name) VALUES (%s) RETURNING id", [sensor.room]
+                # Unlike in a real installation, the readings from before create tickets too.
+                "INSERT INTO rooms (name, humidity_checked_until) VALUES (%s, %s) RETURNING id",
+                [sensor.room, now - timedelta(days=DAYS + 1)],
             ).fetchone()
             with (
                 connection.cursor() as cursor,
@@ -151,8 +153,7 @@ def main() -> int:
             created = fill(connection, logins, now=datetime.now(UTC))
             # The same check as in the worker opens and closes the tickets. The worker would do
             # this too, but maybe only after someone has already looked at the demo.
-            while humidity_check.check_rooms(connection):
-                pass
+            humidity_check.check_all(connection)
     except (NotADemo, SettingsError, psycopg.Error) as error:
         logger.error("%s", error)
         return 1

@@ -7,6 +7,7 @@ from datetime import datetime
 import psycopg
 
 from home_control_room.server import humidity_check
+from home_control_room.server.humidity import LONGEST_SERIES
 from home_control_room.server.readings import Reading, Rejection
 
 # For each room, so that a long backlog is deleted in short transactions.
@@ -27,10 +28,16 @@ _ADD_READING = """
 _NOTE_REJECTION = """
     UPDATE rooms SET last_rejected_at = %(rejected_at)s
     WHERE name = %(room)s
-        AND (last_rejected_at IS NULL OR last_rejected_at < %(rejected_at)s)
+        AND (last_rejected_at IS NULL OR last_rejected_at < %(rejected_at)s
+            OR last_rejected_at > now() + interval '5 minutes') -- from a wrong clock
+"""
+# Whether a room has readings to delete that its check still needs.
+_IS_BEHIND = """
+    EXISTS (SELECT FROM readings WHERE room_id = rooms.id AND NOT clock_was_wrong
+        AND measured_at > humidity_checked_until AND measured_at < %(limit)s + %(series)s)
 """
 # One search per room, because the primary key starts with the room.
-_DELETE_OLD = """
+_DELETE_OLD = f"""
     DELETE FROM readings USING (
         SELECT old.room_id, old.measured_at
         FROM rooms CROSS JOIN LATERAL (
@@ -38,9 +45,10 @@ _DELETE_OLD = """
             WHERE room_id = rooms.id AND measured_at < %(limit)s
             ORDER BY measured_at LIMIT %(batch)s
         ) AS old
+        WHERE NOT {_IS_BEHIND}
     ) AS expired
     WHERE readings.room_id = expired.room_id AND readings.measured_at = expired.measured_at
-"""
+"""  # noqa: S608
 
 
 class ReadingStore:
@@ -60,12 +68,30 @@ class ReadingStore:
             cursor.executemany(_NOTE_REJECTION, rejections)
 
     def delete_older_than(self, limit: datetime, *, batch: int = DELETE_BATCH) -> int:
-        """Delete some old readings and return their number. Repeat this until it returns 0."""
-        return self._connection.execute(_DELETE_OLD, {"limit": limit, "batch": batch}).rowcount
+        """Delete some old readings and return their number. Repeat this until it returns 0.
 
-    def check_humidity(self) -> bool:
-        """Open and close tickets. Return whether there are more readings to check."""
-        return humidity_check.check_rooms(self._connection)
+        A room keeps all of them as long as its humidity was not checked.
+        """
+        parameters = {"limit": limit, "series": LONGEST_SERIES, "batch": batch}
+        return self._connection.execute(_DELETE_OLD, parameters).rowcount
+
+    def rooms_behind(self, limit: datetime) -> int:
+        """Return how many rooms still need readings that are older than `limit`."""
+        query = f"SELECT count(*) FROM rooms WHERE {_IS_BEHIND}"  # noqa: S608
+        parameters = {"limit": limit, "series": LONGEST_SERIES}
+        return self._connection.execute(query, parameters).fetchone()[0]
+
+    def rooms(self) -> list[int]:
+        return humidity_check.room_ids(self._connection)
+
+    def check_humidity(self, room_id: int, *, clock_is_steady: bool) -> bool:
+        """Open and close tickets of one room. Return whether there are more readings to check."""
+        return humidity_check.check_room(self._connection, room_id, clock_is_steady=clock_is_steady)
+
+    @property
+    def closed(self) -> bool:
+        """Whether the connection is lost."""
+        return self._connection.closed
 
     def check(self) -> None:
         """Raise an error if the database does not answer."""

@@ -1,4 +1,5 @@
 import contextlib
+import itertools
 import json
 import logging
 import threading
@@ -12,6 +13,7 @@ from support.fake_broker import wait_until
 from home_control_room.mqtt import SettingsError
 from home_control_room.server import worker as worker_module
 from home_control_room.server.readings import Reading, Rejection
+from home_control_room.server.store import ReadingStore
 from home_control_room.server.worker import ClockWatch, Worker, load_retention
 
 NOW = datetime(2030, 1, 1, 12, tzinfo=UTC)
@@ -38,9 +40,13 @@ class FakeStore:
         self.opened = 0
         self.old = 0
         self.limits = []
-        self.checks = 0  # of the humidity
-        self.checks_left = 0
+        self.behind = 0
+        self.room_ids = [1]
+        self.checks = []  # of the humidity: which room, and whether the clock was steady
+        self.backlog = {}  # how many more checks a room needs
         self.check_error = None
+        self.closed = False
+        self.steps = []  # what the worker did, in this order
 
     @contextlib.contextmanager
     def open(self):
@@ -58,6 +64,7 @@ class FakeStore:
         self.check()
         if any(message.room == self.refused_room for message in readings):
             raise psycopg.errors.CheckViolation("private reading")
+        self.steps.append("save")
         self.batches += 1
         self.saved += readings
 
@@ -66,12 +73,22 @@ class FakeStore:
         deleted, self.old = min(self.old, 10), max(self.old - 10, 0)
         return deleted
 
-    def check_humidity(self):
-        self.checks += 1
+    def rooms_behind(self, limit):
+        return self.behind
+
+    def rooms(self):
+        self.steps.append("rooms")
         if self.check_error:
             raise self.check_error
-        self.checks_left -= 1
-        return self.checks_left > 0
+        return self.room_ids
+
+    def check_humidity(self, room, *, clock_is_steady):
+        self.steps.append(room)
+        self.checks.append((room, clock_is_steady))
+        if self.check_error:
+            raise self.check_error
+        self.backlog[room] = self.backlog.get(room, 0) - 1
+        return self.backlog[room] > 0
 
 
 @pytest.fixture
@@ -362,48 +379,156 @@ def test_nothing_is_deleted_after_the_clock_was_set(start, broker, store, caplog
     assert store.limits == [clocks.utc - timedelta(days=31)]
 
 
-def test_the_humidity_is_checked_once_a_minute(start, broker, store):
+def test_each_room_is_checked_once_a_minute(start, broker, store):
     clocks = Clocks()
-    store.checks_left = 4  # after an interruption, it goes on at once until it is done
+    store.room_ids = [1, 2, 3]
+    store.backlog = {2: 3}  # after an interruption, it goes on at once until it is done
     start(**clocks.options())
     wait_until(lambda: broker.subscribed)
+    wait_until(lambda: len(store.checks) == 5)
     after_some_messages(broker)
-    wait_until(lambda: store.checks == 4)
-    after_some_messages(broker)
-    assert store.checks == 4
-    for count in (5, 6):
+    assert store.checks == [(room, False) for room in (1, 2, 3, 2, 2)]
+    for count in (8, 11):
         clocks.pass_time(59)
         after_some_messages(broker)
-        assert store.checks == count - 1
+        assert len(store.checks) == count - 3
         clocks.pass_time(1)
-        wait_until(lambda count=count: store.checks == count)
+        wait_until(lambda count=count: len(store.checks) == count)
+    clocks.pass_time(3600)
+    wait_until(lambda: len(store.checks) == 14)
+    assert store.checks[-3:] == [(1, True), (2, True), (3, True)]
 
 
-def test_an_error_in_the_check_does_not_stop_the_readings(start, broker, store, caplog):
+def test_messages_come_between_two_rooms(start, broker, store):
+    """So they never wait for more than one room."""
+    subscribe_once(start, broker)
+    store.steps.clear()
+    store.room_ids = list(range(1, 9))
+    broker.deliver(*[message(second) for second in range(1200)])  # more than a batch per room
+    start(monotonic=lambda: 5000.0)
+    wait_until(lambda: len(store.checks) >= 8 and len(broker.confirmed) == 1200)
+    rooms = [n for n, step in enumerate(store.steps) if step != "save"]
+    assert len(rooms) == 9
+    assert all(later - earlier > 1 for earlier, later in itertools.pairwise(rooms))
+
+
+@pytest.mark.parametrize("error", [ValueError, psycopg.errors.LockNotAvailable])
+def test_an_error_in_the_check_does_not_stop_the_readings(start, broker, store, caplog, error):
+    """The second one is also an `OperationalError`, but the connection still works."""
     clocks = Clocks()
-    store.check_error = ValueError("private reading")
+    store.check_error = error("private reading")
     start(**clocks.options())
     wait_until(lambda: broker.subscribed)
     after_some_messages(broker)
-    assert store.checks == 1  # and not again and again
+    assert store.steps.count("rooms") == 1  # and not again and again
     clocks.pass_time(60)
-    wait_until(lambda: store.checks == 2)
+    wait_until(lambda: store.steps.count("rooms") == 2)
     after_some_messages(broker)
     assert (len(store.saved), store.opened) == (6, 1)
-    assert caplog.messages.count("cannot check the humidity: ValueError") == 2
+    text = f"cannot check the humidity of the rooms: {error.__name__}"
+    assert caplog.messages.count(text) == 2
+    assert "private" not in caplog.text
+
+
+def test_a_room_that_cannot_be_checked_does_not_stop_the_others(start, broker, store, caplog):
+    store.room_ids = [1, 2, 3]
+    check = store.check_humidity
+
+    def check_humidity(room, **options):
+        check(room, **options)
+        if room == 2:
+            raise psycopg.errors.InsufficientPrivilege("private")
+
+    store.check_humidity = check_humidity
+    start(monotonic=lambda: 5000.0)
+    wait_until(lambda: [room for room, _ in store.checks] == [1, 2, 3])
+    assert "cannot check the humidity of room 2: InsufficientPrivilege" in caplog.messages
     assert "private" not in caplog.text
 
 
 def test_a_lost_database_during_the_check_is_an_outage(start, broker, store, caplog):
     store.check_error = psycopg.OperationalError("server is down")
+    store.closed = True
     start()
     wait_until(lambda: broker.subscribed)
     wait_until(lambda: "no connection to the database, trying again: server is down"
         in caplog.messages)  # fmt: skip
     store.check_error = None
+    store.closed = False
     broker.deliver(message(1))
     wait_until(lambda: len(broker.confirmed) == 1)
     assert store.opened > 1
+
+
+def test_somebody_hears_about_readings_that_cannot_be_deleted(start, broker, store, caplog):
+    clocks = Clocks()
+    store.behind = 2
+    start(**clocks.options())
+    wait_until(lambda: broker.subscribed)
+    after_some_messages(broker)
+    text = "2 rooms keep their old readings, because their humidity was not checked"
+    for count in (1, 2):  # once a day
+        clocks.pass_time(24 * 3600)
+        wait_until(lambda count=count: caplog.messages.count(text) == count)
+        after_some_messages(broker)
+        assert caplog.messages.count(text) == count
+
+
+# --- With the real database ---
+
+
+@pytest.fixture
+def start_real(start, store, app):
+    """Start a worker with the real `ReadingStore`."""
+
+    @contextlib.contextmanager
+    def open_store():
+        yield ReadingStore(app)
+
+    def start_real(**options):
+        store.open = open_store
+        return start(**options)
+
+    return start_real
+
+
+def test_readings_are_stored_while_rooms_are_locked(start_real, broker, owner, caplog):
+    rooms = ["attic", "bathroom", "bedroom", "cellar"]
+    for room in rooms:
+        owner.execute("INSERT INTO rooms (name) VALUES (%s)", [room])
+    longest = 0.0
+    with owner.transaction():
+        owner.execute("SELECT FROM rooms FOR NO KEY UPDATE")
+        start_real()
+        wait_until(lambda: broker.subscribed)
+        for second in range(40):
+            begin = time.monotonic()
+            broker.deliver(message(second, room=rooms[second % 4]))
+            wait_until(lambda second=second: len(broker.confirmed) == second + 1)
+            longest = max(longest, time.monotonic() - begin)
+        assert owner.execute("SELECT count(*) FROM readings").fetchone() == (40,)
+        wait_until(lambda: sum("cannot check" in text for text in caplog.messages) == 4)
+    assert longest < 0.6
+    errors = [text for text in caplog.messages if "cannot check" in text]
+    assert errors == [f"cannot check the humidity of room {n}: LockNotAvailable"
+        for n in (1, 2, 3, 4)]  # fmt: skip
+
+
+def test_the_worker_opens_a_ticket(start_real, broker, owner, monkeypatch):
+    monkeypatch.setattr(worker_module, "HUMIDITY_INTERVAL", 0.01)
+    now = datetime.now(UTC)
+    owner.execute(
+        "INSERT INTO rooms (name, humidity_checked_until) VALUES ('bathroom', %s)",
+        [now - timedelta(days=1)],
+    )
+    start_real(utc_now=lambda: now)
+    wait_until(lambda: broker.subscribed)
+    broker.deliver(*[
+        json.dumps({"time": (now - timedelta(minutes=minute)).isoformat(), "room": "bathroom",
+            "temperature": 20.5, "humidity": 70.0, "battery": 100, "rssi": -60}).encode()
+        for minute in range(40, 0, -1)
+    ])  # fmt: skip
+    wait_until(lambda: owner.execute("SELECT count(*) FROM tickets").fetchone() == (1,))
 
 
 def test_small_corrections_of_the_clock_are_normal():

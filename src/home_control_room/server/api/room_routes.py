@@ -53,8 +53,7 @@ def _room(row: dict) -> Room:
 def set_limits(room_id: int, body: HumidityLimitsRequest, current: Admin, pool: Database) -> Room:
     limits = Limits(Decimal(str(body.open_above)), Decimal(str(body.close_below)), body.minutes)
     with pool.connection() as connection:
-        tickets.set_limits(connection, current, room_id, limits)
-        return next(_room(row) for row in rooms.latest(connection) if row["id"] == room_id)
+        return _room(tickets.set_limits(connection, current, room_id, limits))
 
 
 @router.get("/rooms/{room_id}/history")

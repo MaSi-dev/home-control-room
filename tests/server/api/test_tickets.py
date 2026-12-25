@@ -1,11 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import psycopg
 import pytest
 from support.browser import Browser, problem
 
-from home_control_room.server import tickets
+from home_control_room.server import sessions, tickets
 from home_control_room.server.humidity import Limits
 from home_control_room.server.tickets import TARGETS
 
@@ -99,6 +101,8 @@ def test_both_roles_handle_tickets(admin, resident, owner, ticket):
     assert resident.get("/api/rooms").json()["items"][0]["open_ticket"] is None
 
     room = {"number": "INC-000001", "room": "bathroom"}
+    # Two people can have the same name, so the audit log also has the ID.
+    ticket["history"][1]["changes"]["assignee_id"] = [None, 1]
     assert log(owner) == [
         (None, "ticket.opened", "ticket:1", room),
         *(
@@ -361,3 +365,45 @@ def test_two_people_at_once_do_not_overwrite_each_other(api, admin, resident, ti
         )
     assert sorted(answer.status_code for answer in answers) == [200, 409, 409, 409]
     assert len(admin.get("/api/tickets/1").json()["history"]) == 2
+
+
+@pytest.mark.parametrize("request_", ["GET", "PATCH", "nothing", "comment"])
+def test_the_ticket_and_its_history_are_from_the_same_moment(
+    resident, owner, ticket, monkeypatch, request_
+):
+    """Another change arrives between the two queries. Each change is one version and one entry."""
+    history = tickets.history
+
+    def slow_history(connection, ticket_id):
+        try:
+            with owner.transaction():
+                owner.execute("SET LOCAL lock_timeout = '100ms'")
+                tickets.close(owner, tickets.get(owner, 1), datetime.now(UTC))
+        except psycopg.errors.LockNotAvailable:
+            pass  # it has to wait, which is right too
+        return history(connection, ticket_id)
+
+    monkeypatch.setattr(tickets, "history", slow_history)
+    if request_ == "GET":
+        answer = resident.get("/api/tickets/1")
+    elif request_ == "comment":
+        answer = resident.post("/api/tickets/1/comments", {"text": "Hello"})
+    else:
+        body = {"version": 1} | ({"priority": "high"} if request_ == "PATCH" else {})
+        answer = resident.patch("/api/tickets/1", body)
+    body = answer.json()
+    assert (body["status"], len(body["history"])) == ("new", body["version"])
+
+
+def test_the_answer_to_new_limits_is_what_was_saved(admin, owner, ticket, monkeypatch):
+    """Another admin is a moment later."""
+    change_by = sessions.change_by
+
+    @contextmanager
+    def then_another_change(*arguments):
+        with change_by(*arguments) as user:
+            yield user
+        owner.execute("UPDATE rooms SET humidity_minutes = 200")
+
+    monkeypatch.setattr(sessions, "change_by", then_another_change)
+    assert admin.put("/api/rooms/1/limits", LIMITS).json()["limits"] == LIMITS

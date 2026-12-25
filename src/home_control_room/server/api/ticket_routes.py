@@ -2,7 +2,6 @@
 
 from typing import Annotated
 
-import psycopg
 from fastapi import APIRouter, Query
 
 from home_control_room.server import tickets
@@ -43,7 +42,7 @@ def get_tickets(
 @router.get("/tickets/{ticket_id}")
 def get_ticket(ticket_id: int, current: Resident, pool: Database) -> TicketWithHistory:
     with pool.connection() as connection:
-        return _with_history(connection, tickets.get(connection, ticket_id))
+        return _with_history(tickets.read(connection, ticket_id))
 
 
 @router.patch("/tickets/{ticket_id}")
@@ -51,8 +50,7 @@ def change_ticket(
     ticket_id: int, body: TicketChangeRequest, current: Resident, pool: Database
 ) -> TicketWithHistory:
     with pool.connection() as connection:
-        ticket = tickets.change(connection, current, ticket_id, body)
-        return _with_history(connection, ticket)
+        return _with_history(tickets.change(connection, current, ticket_id, body))
 
 
 @router.post("/tickets/{ticket_id}/comments", status_code=201)
@@ -60,8 +58,7 @@ def add_comment(
     ticket_id: int, body: CommentRequest, current: Resident, pool: Database
 ) -> TicketWithHistory:
     with pool.connection() as connection:
-        ticket = tickets.comment(connection, current, ticket_id, body.text)
-        return _with_history(connection, ticket)
+        return _with_history(tickets.comment(connection, current, ticket_id, body.text))
 
 
 def _ticket(row: dict) -> dict:
@@ -76,12 +73,12 @@ def _ticket(row: dict) -> dict:
     }
 
 
-def _with_history(connection: psycopg.Connection, row: dict) -> TicketWithHistory:
+def _with_history(row: dict) -> TicketWithHistory:
     entries = [
         TicketEntry(**{**entry, "actor": _person(entry["actor_id"], entry["actor"])})
-        for entry in tickets.history(connection, row["id"])
+        for entry in row["history"]
     ]
-    return TicketWithHistory(**_ticket(row), history=entries)
+    return TicketWithHistory(**_ticket(row) | {"history": entries})
 
 
 def _person(user_id: int | None, name: str | None) -> Person | None:

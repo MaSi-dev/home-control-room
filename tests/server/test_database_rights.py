@@ -7,7 +7,7 @@ from home_control_room.server import audit
 
 RIGHTS = {
     "rooms": {"SELECT", "INSERT"},  # and UPDATE for some columns
-    "readings": {"SELECT", "INSERT", "DELETE"},
+    "readings": {"SELECT", "INSERT", "DELETE"},  # and UPDATE for one column
     "users": {"SELECT", "INSERT"},  # and UPDATE for some columns
     "sessions": {"SELECT", "INSERT", "DELETE"},  # and UPDATE for one column
     "login_attempts": {"SELECT", "INSERT", "DELETE"},
@@ -36,6 +36,7 @@ UPDATES = {
         "humidity_minutes",
         "humidity_checked_until",
     },
+    "readings": {"clock_was_wrong"},
     "tickets": {
         "status",
         "priority",

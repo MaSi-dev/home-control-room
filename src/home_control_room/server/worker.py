@@ -1,5 +1,6 @@
 """Store the readings from the MQTT broker in the database, and delete old ones. Once a minute,
-compare them with the limits of the rooms, which opens and closes tickets.
+compare them with the limits of the rooms, which opens and closes tickets. This happens in small
+steps, so that no message waits long.
 
 A message is confirmed only after it is in the database. Until then the broker keeps it, also
 while this program or the database does not run. So nothing has to be kept in memory here:
@@ -15,6 +16,7 @@ import signal
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -114,6 +116,7 @@ class Worker:
         self._next_check = 0.0
         self._next_cleanup = 0.0
         self._next_humidity = 0.0
+        self._unchecked: deque[int] = deque()  # the rooms that this round still has to check
 
     def stop(self) -> None:
         self._stop.set()
@@ -165,8 +168,9 @@ class Worker:
                 for message in messages:
                     client.ack(message.mid, message.qos)
                 messages.clear()
-            self._maintain(store)
-            self._check_humidity(store)
+            clock_is_steady = self._clock.is_steady(self._utc_now(), self._monotonic())
+            self._maintain(store, clock_is_steady)
+            self._check_humidity(store, clock_is_steady)
 
     @contextmanager
     def _session(self, messages: list[MQTTMessage]) -> Iterator[Client]:
@@ -244,35 +248,47 @@ class Worker:
                 # The full text would contain the reading.
                 logger.warning("the database refused a message: %s", type(error).__name__)
 
-    def _maintain(self, store: ReadingStore) -> None:
+    def _maintain(self, store: ReadingStore, clock_is_steady: bool) -> None:
         """Delete old readings once a day, and show that everything works."""
         now = self._monotonic()
-        utc = self._utc_now()
-        if self._clock.is_steady(utc, now) and now >= self._next_cleanup:
-            deleted = store.delete_older_than(utc - self._retention)
+        if clock_is_steady and now >= self._next_cleanup:
+            limit = self._utc_now() - self._retention
+            deleted = store.delete_older_than(limit)
             if deleted:
                 logger.info("deleted %d old readings", deleted)
             else:
                 self._next_cleanup = now + CLEANUP_INTERVAL
+                if behind := store.rooms_behind(limit):
+                    logger.error(
+                        "%d rooms keep their old readings, because their humidity was not checked",
+                        behind,
+                    )
         if now >= self._next_check:
             store.check()
             self._healthy_file.touch()
             self._next_check = now + CHECK_INTERVAL
 
-    def _check_humidity(self, store: ReadingStore) -> None:
-        """An error here must never stop the storing of readings."""
+    def _check_humidity(self, store: ReadingStore, clock_is_steady: bool) -> None:
+        """Do one step: find the rooms, or check one of them.
+
+        An error here must never stop the storing of readings. The next round tries again.
+        """
         now = self._monotonic()
-        if now < self._next_humidity:
-            return
-        self._next_humidity = now + HUMIDITY_INTERVAL
+        what = "the rooms"
         try:
-            if store.check_humidity():
-                self._next_humidity = now  # after an interruption: go on as soon as possible
-        except (psycopg.OperationalError, psycopg.InterfaceError):
-            raise  # the database is gone, which is an outage like any other
+            if self._unchecked:
+                room = self._unchecked.popleft()
+                what = f"room {room}"
+                if store.check_humidity(room, clock_is_steady=clock_is_steady):
+                    self._unchecked.append(room)  # after an interruption
+            elif now >= self._next_humidity:
+                self._next_humidity = now + HUMIDITY_INTERVAL
+                self._unchecked.extend(store.rooms())
         except Exception as error:
+            if store.closed:
+                raise  # the database is gone, which is an outage like any other
             # The full text could contain a reading.
-            logger.error("cannot check the humidity: %s", type(error).__name__)
+            logger.error("cannot check the humidity of %s: %s", what, type(error).__name__)
 
 
 def load_retention(environment: Mapping[str, str]) -> timedelta:

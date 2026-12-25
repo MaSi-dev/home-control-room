@@ -12,6 +12,10 @@ from decimal import Decimal
 MAX_GAP = timedelta(minutes=10)
 
 
+# With the longest duration that the limits allow.
+LONGEST_SERIES = timedelta(minutes=240) + MAX_GAP
+
+
 @dataclass(frozen=True, slots=True)
 class Limits:
     open_above: Decimal  # %
