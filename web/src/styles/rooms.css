@@ -1,0 +1,249 @@
+/* One large board with a plate for each room, divided only by thin lines. */
+.board {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.plate {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  padding: 1.125rem 1rem 1rem;
+  /* Lines to the right and below. The outer ones are cut off by the board. */
+  box-shadow:
+    1px 0 0 var(--line),
+    0 1px 0 var(--line);
+}
+
+.plate.humid {
+  background: var(--alert-wash);
+}
+
+.plate-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+}
+
+.plate h2 {
+  font-size: 1.125rem;
+}
+
+.plate a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.plate a::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+
+.plate a:focus-visible {
+  outline: none;
+}
+
+.plate a:focus-visible::after {
+  outline: 3px solid var(--action);
+  outline-offset: -4px;
+  border-radius: var(--radius);
+}
+
+.plate:has(a:active) {
+  background: var(--well);
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.status .icon {
+  align-self: center;
+}
+
+.status.good .icon {
+  color: var(--action);
+}
+
+.status.alert {
+  color: var(--alert);
+  font-weight: 620;
+}
+
+.readings {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 1rem;
+}
+
+@media (max-width: 17em) {
+  .readings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.reading dt {
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.value {
+  font-weight: 380;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+}
+
+.reading .value {
+  display: block;
+  line-height: 1.15;
+}
+
+.reading.temperature .value {
+  font-size: 3rem;
+}
+
+.reading.humidity .value {
+  font-size: 2.125rem;
+  line-height: 1.3;
+}
+
+@media (max-width: 17em) {
+  .reading.temperature .value {
+    font-size: 2.25rem;
+  }
+}
+
+.unit {
+  margin-left: 0.14em;
+  color: var(--ink-soft);
+  font-size: 0.5em;
+  font-weight: 450;
+  letter-spacing: 0;
+}
+
+.too-humid {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--alert);
+  font-weight: 620;
+}
+
+.scale {
+  display: block;
+  width: 100%;
+  height: 18px;
+  overflow: visible;
+}
+
+.scale-track {
+  fill: var(--line);
+}
+
+.scale-over {
+  fill: var(--edge);
+}
+
+/* Orange only where it is really too humid. Otherwise every room would ask for attention. */
+.scale.over .scale-over {
+  fill: var(--alert-mark);
+}
+
+.scale-limit {
+  stroke: var(--ink-soft);
+  stroke-width: 1.5;
+}
+
+.scale-pointer {
+  fill: var(--ink);
+}
+
+.plate-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  margin-top: auto;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.plate-empty {
+  max-width: 18rem;
+  color: var(--ink-soft);
+}
+
+/* Old values step back, but stay readable. */
+.plate.faded .value {
+  color: var(--ink-soft);
+}
+
+.plate.faded .scale-pointer {
+  fill: var(--edge);
+}
+
+.battery {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+}
+
+.battery.low {
+  color: var(--alert);
+  font-weight: 620;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+
+.facts dt {
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.blank {
+  height: 1rem;
+  border-radius: 0.25rem;
+  background: var(--well);
+}
+
+.blank.short {
+  width: 45%;
+}
+
+.blank.tall {
+  width: 60%;
+  height: 3rem;
+}
+
+.board.waiting {
+  animation: appear 200ms 300ms ease backwards;
+}
+
+@media (min-width: 48em) {
+  .plate {
+    padding: 1.25rem 1.25rem 1.125rem;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .plate:has(a:hover) h2 {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+}

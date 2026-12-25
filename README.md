@@ -324,6 +324,42 @@ Messages go to stderr:
 - With `--debug`: the reception per room, see above.
 - With a [server](#server): when the connection to it is lost or works again.
 
+## Web app
+
+The web app in [web/](web) shows the rooms, and admins manage users in it. It is in English and
+German, works on phones and computers, and can be installed. Why it is built this way is in
+[decision 0003](docs/decisions/0003-web-app.md).
+
+You need Node.js 24.24.0 or newer, and Google Chrome for the browser tests.
+
+```sh
+cd web
+npm ci --ignore-scripts
+npm run dev
+```
+
+This starts the app with invented rooms and users. The backend is not needed: a mock in
+[web/mock/](web/mock) follows [docs/api.md](docs/api.md). Log in as `alex` (admin), `sam`
+(resident) or `kim` (with a temporary password). The passwords are in
+[web/mock/api.ts](web/mock/api.ts) and work only there.
+
+| Task | Command |
+|---|---|
+| All checks, like in GitHub Actions | `npm run check` |
+| Unit tests | `npm test` |
+| Build to `web/dist` | `npm run build` |
+| Show the build with invented data and the real security policy | `npm run preview` |
+| Browser tests of the build | `npm run test:e2e` |
+| Correct the formatting | `npm run format` |
+| Draw the icons again | `npm run icons` |
+
+The basic browser tests also run against a real backend. They change nothing there, and leave no
+files behind, because these would contain the password and the session:
+
+```sh
+HCR_BASE_URL=http://localhost:8000 HCR_USERNAME=alex HCR_PASSWORD=... npm run test:e2e
+```
+
 ## Development
 
 ```sh
