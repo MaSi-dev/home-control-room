@@ -111,4 +111,14 @@ uv run ruff format --check .
 uv run pytest
 ```
 
+This repository is public, and everything that was pushed once stays public. Turn on the search
+for private data before each push, once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+It finds typical patterns only, so still look at your changes yourself. Passwords in tests must
+contain the word `invented`, and invented readings use the years from 2029 to 2039.
+
 GitHub Actions runs the same checks for every pull request.

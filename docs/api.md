@@ -12,6 +12,7 @@ the code follows. The backend also creates an exact description in the OpenAPI f
 - Lists with pages take `limit` (1 to 200, normally 50) and `before` (the `next` value of the
   last answer) and return `{"items": [...], "next": "..." | null}`, newest first.
 - Every answer has `Cache-Control: no-store`.
+- "Now" is always the time of the server, so a wrong clock on the phone does not matter.
 - The API never returns sensor names, Bluetooth addresses, password hashes or session tokens.
 
 ### Errors
@@ -53,6 +54,19 @@ The web app translates `code`. `message` is English and only for developers.
 | Manage users | no | yes |
 | Change the humidity limits of a room | no | yes |
 | Read the audit log | no | yes |
+
+### The first admin
+
+There is no default user and no default password. The first admin is created on the Pi:
+
+```sh
+deploy/server.sh create-admin
+```
+
+It asks for the user name, the display name and twice for the password, without showing it. The
+password is never a command line argument. With an active admin in the database, the command
+stops. If all admins forgot their passwords, `deploy/server.sh reset-password USERNAME` asks for
+a temporary one. Both are in the audit log with `actor: null`.
 
 ## Session and own account
 
@@ -97,11 +111,17 @@ name.
 }
 ```
 
+The first of these that is true is the `status`:
+
 | `status` | Meaning |
 |---|---|
-| `ok` | the latest reading is less than 10 minutes old |
-| `silent` | the latest reading is older |
 | `suspicious` | in the last 10 minutes, readings were rejected because they may be false (part 4) |
+| `no_data` | there is no reading at all. `latest` is `null` |
+| `silent` | the latest reading is 10 minutes old or older |
+| `ok` | everything else |
+
+`latest` is always the latest accepted reading, however old. A room appears with its first
+message.
 
 `open_ticket` is `null` without an open ticket. `limits` and `open_ticket` arrive with part 5.
 Until then, `limits` has the default values and `open_ticket` is `null`.
@@ -167,14 +187,14 @@ to choose an assignee.
   "number": "INC-000007",
   "kind": "humidity",
   "room": {"id": 3, "name": "bathroom"},
-  "status": "new",
+  "status": "in_progress",
   "priority": "medium",
-  "assignee": null,
+  "assignee": {"id": 1, "display_name": "Alex"},
   "opened_at": "2030-01-01T12:00:00Z",
   "due_at": "2030-01-02T12:00:00Z",
   "overdue": false,
   "closed_at": null,
-  "version": 1,
+  "version": 3,
   "details": {"open_above": 65.0, "close_below": 60.0, "minutes": 30, "highest_humidity": 71.2},
   "history": [
     {"id": 1, "time": "2030-01-01T12:00:00Z", "actor": null, "kind": "opened", "changes": {}, "text": null},
@@ -187,15 +207,39 @@ to choose an assignee.
 ```
 
 - `status`: `new`, `in_progress`, `on_hold`, `closed`. All changes are allowed, but a closed
-  ticket can only get comments.
+  ticket can only get comments: another change is 409 `conflict`.
+- `assignee` is `null` or `{"id": 1, "display_name": "Alex"}`. `assignee_id: null` removes the
+  assignee. A new assignee must be an active user (`invalid`). A user who becomes inactive stays
+  the assignee until someone changes it.
 - `priority` and target time after the opening: `critical` 4 hours, `high` 8 hours, `medium` 24
   hours, `low` 72 hours. A new ticket has `medium`. A new priority changes `due_at`.
 - `actor` is `null` for the system. `history` is sorted from old to new. Its `kind` is `opened`,
   `changed`, `comment` or `closed`.
-- `version` goes up with each change. If it is not the current one, the answer is 409
-  `conflict`, so that two people do not overwrite each other.
+- `version` starts at 1 and goes up by 1 with each request that changes the ticket, also with a
+  comment. A change of several fields is one entry in `history`. A request that changes nothing
+  adds no entry. `PATCH` must send the current version, comments do not need it. If it
+  is not the current one, the answer is 409 `conflict`, so that two people do not overwrite each
+  other.
 - A comment has 1 to 2000 characters and is plain text. The web app must never show it as HTML.
 - A room has at most one open ticket. The database enforces this.
+
+### When tickets open and close
+
+The worker checks every room once a minute. It uses the times of the readings, so the result is
+the same after an interruption.
+
+- **Open:** all readings of the last `minutes` are above `open_above`, and the room has no open
+  ticket.
+- **Close:** all readings of the last `minutes` are below `close_below`. This works in every
+  status, and also if a person changed the ticket. The system is the actor.
+- "All readings of the last `minutes`" means a series that lasts at least that long, without a
+  gap of 10 minutes or more. A silent sensor therefore never opens or closes a ticket. Rejected
+  readings do not count as readings.
+- Between the two limits nothing changes, but the series ends: both need `minutes` in a row.
+- **Closed by a person:** only readings after the closing count for the next ticket. If the
+  humidity stays high, a new ticket opens after another `minutes`.
+- **Changed limits** apply from the next check, also to older readings. `details` of a ticket keep
+  the limits from its opening, and closing uses the current ones.
 
 ## Audit log (admin)
 
@@ -211,6 +255,9 @@ to choose an assignee.
 `room.limits_changed`, `ticket.opened`, `ticket.changed`, `ticket.commented`, `ticket.closed`.
 Details never contain passwords, tokens, network addresses or the text of comments. A failed
 login stores the user name only if this user exists.
+
+A change, its entry in the history and its entry in the audit log are saved together in one
+transaction, or not at all. This is also true for changes by the system.
 
 ## Other
 
