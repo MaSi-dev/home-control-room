@@ -30,14 +30,21 @@ def main(arguments: Sequence[str] | None = None) -> int:
         action="store_true",
         help="use invented data for three rooms; needs no Bluetooth and no config file",
     )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="also log how many new advertisements each room received",
+    )
     options = parser.parse_args(arguments)
 
     # Readings go to stdout, all messages to stderr.
     logging.basicConfig(
-        stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+        stream=sys.stderr, level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s"
     )
-    # bleak's detailed logs contain Bluetooth addresses.
-    logging.getLogger("bleak").setLevel(logging.WARNING)
+    # Only our own messages get more detailed: bleak's detailed logs contain addresses.
+    logging.getLogger("home_control_room").setLevel(
+        logging.DEBUG if options.debug else logging.INFO
+    )
 
     try:
         return _collect(options.config, options.simulate)

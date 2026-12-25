@@ -41,6 +41,7 @@ class _Sensor:
     seen: bool = False
     silent: bool = False
     faulty: bool = False
+    received: int = 0  # new advertisements since the last report, for debugging
     # Latest valid reading since the last report, or None if there was none.
     pending: tuple[datetime, Reading, int] | None = None
 
@@ -65,6 +66,7 @@ class Collector:
         self._monotonic = monotonic
         self._utc_now = utc_now
         start = monotonic()
+        self._last_report = start
         self._next_report = start + report_interval
         self._sensors = [_Sensor(ending, room, start) for ending, room in sensors.items()]
 
@@ -79,6 +81,7 @@ class Collector:
         self._check_silence(sensor, now)
         # Every advertisement counts as a sign of life, even if the values are unchanged.
         sensor.last_seen = now
+        sensor.received += 1
         sensor.seen = True
         if sensor.silent:
             sensor.silent = False
@@ -101,6 +104,7 @@ class Collector:
         now = self._monotonic()
         if now >= self._next_report:
             self._report()
+            self._log_statistics(now)
             # Keep a steady rhythm, but skip intervals that were missed completely.
             missed = (now - self._next_report) // self._report_interval
             self._next_report += (missed + 1) * self._report_interval
@@ -126,6 +130,20 @@ class Collector:
                     ensure_ascii=False,
                 )
             )
+
+    def _log_statistics(self, now: float) -> None:
+        """Log how often each sensor was received. Names and addresses stay out of the log."""
+        for sensor in self._sensors:
+            logger.debug(
+                "%s: %d new advertisements in %.0f s, %s %.1f s ago",
+                sensor.room,
+                sensor.received,
+                now - self._last_report,
+                "last one" if sensor.seen else "none since the start",
+                now - sensor.last_seen,
+            )
+            sensor.received = 0
+        self._last_report = now
 
     def _check_silence(self, sensor: _Sensor, now: float) -> None:
         if sensor.silent or now - sensor.last_seen < self._silence_limit:

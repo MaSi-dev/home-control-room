@@ -234,6 +234,20 @@ def test_only_the_silent_sensor_warns(caplog):
     assert caplog.messages == ["bathroom: sensor has not been seen since the start 10 minutes ago"]
 
 
+def test_debug_statistics_per_room(caplog):
+    caplog.set_level(logging.DEBUG)
+    harness = Harness({BEDROOM: "bedroom", BATHROOM: "bathroom"})
+    harness.advance(40, sending=[BEDROOM])
+    harness.advance(80)
+    assert caplog.messages == [
+        "bedroom: 40 new advertisements in 60 s, last one 20.0 s ago",
+        "bathroom: 0 new advertisements in 60 s, none since the start 60.0 s ago",
+        "bedroom: 0 new advertisements in 60 s, last one 80.0 s ago",
+        "bathroom: 0 new advertisements in 60 s, none since the start 120.0 s ago",
+    ]
+    assert {record.levelno for record in caplog.records} == {logging.DEBUG}
+
+
 def test_invalid_data_warns_once_and_is_not_silence(harness, caplog):
     harness.advance(700, sending=[BEDROOM], payload=SENSOR_ERROR)
     assert harness.lines == []
