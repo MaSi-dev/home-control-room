@@ -248,6 +248,13 @@ def test_debug_statistics_per_room(caplog):
     assert {record.levelno for record in caplog.records} == {logging.DEBUG}
 
 
+def test_debug_count_includes_invalid_advertisements(harness, caplog):
+    caplog.set_level(logging.DEBUG)
+    harness.advance(20, sending=[BEDROOM])
+    harness.advance(40, sending=[BEDROOM], payload=SENSOR_ERROR)
+    assert caplog.messages[-1] == "bedroom: 60 new advertisements in 60 s, last one 0.0 s ago"
+
+
 def test_invalid_data_warns_once_and_is_not_silence(harness, caplog):
     harness.advance(700, sending=[BEDROOM], payload=SENSOR_ERROR)
     assert harness.lines == []

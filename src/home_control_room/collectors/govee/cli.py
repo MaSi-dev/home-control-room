@@ -41,7 +41,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     logging.basicConfig(
         stream=sys.stderr, level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s"
     )
-    # Only our own messages get more detailed: bleak's detailed logs contain addresses.
+    # Only our own messages get more detailed.
     logging.getLogger("home_control_room").setLevel(
         logging.DEBUG if options.debug else logging.INFO
     )
@@ -68,6 +68,10 @@ def _collect(config: Path, simulate: bool) -> int:
 
     # Imported here so that the simulation does not need a Bluetooth stack.
     from home_control_room.collectors.govee.bluetooth import BluetoothError, bluetooth_source
+
+    # bleak's detailed logs contain names and addresses. This must come after the import:
+    # bleak turns them on while it loads if the environment variable BLEAK_LOGGING is set.
+    logging.getLogger("bleak").setLevel(logging.WARNING)
 
     logger.info("listening for %d sensors, first output in %g s", len(sensors), REPORT_INTERVAL)
     try:

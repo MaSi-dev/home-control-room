@@ -2,10 +2,14 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
+from support import bluez_replay
 
 from home_control_room.collectors.govee import bluetooth, cli
 from home_control_room.collectors.govee.collector import Collector, run
@@ -70,6 +74,43 @@ def test_debug_is_off_by_default_and_never_affects_bleak(run_with_config, caplog
     assert "new advertisements" not in caplog.text
     run_with_config("--debug")
     assert not logging.getLogger("bleak").isEnabledFor(logging.INFO)
+
+
+def replay_in_own_process(tmp_path, *arguments, **environment):
+    config = tmp_path / "config.yaml"
+    config.write_text(f"govee: {{sensors: {{{bluez_replay.NAME}: {ROOM}}}}}", encoding="utf-8")
+    script = Path(bluez_replay.__file__).with_name("replay_cli.py")
+    clean = {name: value for name, value in os.environ.items() if name != "BLEAK_LOGGING"}
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, str(script), str(config), *arguments],
+        env=clean | environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    lines = [json.loads(line) for line in result.stdout.splitlines()]
+    for line in lines:
+        del line["time"]
+    return lines, result.stderr.splitlines()
+
+
+@pytest.mark.parametrize("arguments", [[], ["--debug"]])
+@pytest.mark.parametrize("environment", [{}, {"BLEAK_LOGGING": "1"}])
+def test_real_process_logs_only_our_messages(tmp_path, arguments, environment):
+    lines, messages = replay_in_own_process(tmp_path, *arguments, **environment)
+
+    # The output is the same with and without --debug.
+    assert lines == [
+        {"room": ROOM, "temperature": 20.5, "humidity": 14.9, "battery": 100, "rssi": -60}
+    ]
+    log = "\n".join(messages)
+    assert (f"{ROOM}: 3 new advertisements" in log) == bool(arguments)
+    # No names, addresses or detailed messages of any library.
+    for private in ("GVH5075", bluez_replay.ADDRESS, bluez_replay.DEVICE):
+        assert private not in log
+    ours = re.compile(rf"\S+ \S+ (INFO listening for 1 sensors, .*|DEBUG {ROOM}: .*)")
+    assert [message for message in messages if not ours.fullmatch(message)] == []
 
 
 def test_missing_config_gives_a_helpful_error(tmp_path, caplog):
