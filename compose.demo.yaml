@@ -1,0 +1,18 @@
+# Added to compose.yaml by `deploy/server.sh demo`: invented sensors instead of real ones.
+
+services:
+  simulator:
+    extends:
+      file: compose.yaml
+      service: worker
+    command: [govee-collector, --simulate, --interval, "5"]
+    stop_signal: SIGINT # like Ctrl+C, so that the last readings are still sent
+    environment: !override
+      HCR_MQTT_HOST: mqtt
+      HCR_MQTT_USERNAME: collector
+      HCR_MQTT_PASSWORD_FILE: /run/secrets/mqtt_collector_password
+    secrets: !override [mqtt_collector_password]
+    depends_on: !override
+      worker: {condition: service_healthy}
+    healthcheck: !override
+      disable: true

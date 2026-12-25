@@ -1,0 +1,162 @@
+# The server: MQTT broker, database and our own programs.
+# Use deploy/server.sh. It creates the secrets and starts everything in the right order.
+
+name: home-control-room
+
+# What all containers have in common: as few permissions as possible, and small logs.
+x-service: &service
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 100
+  networks: [internal]
+  logging:
+    driver: json-file
+    options:
+      max-size: 5m
+      max-file: "3"
+
+# Our own programs. The user is in the Dockerfile.
+x-program: &program
+  <<: *service
+  image: ${COMPOSE_PROJECT_NAME}-server
+  pull_policy: never # it exists only here
+  tmpfs: ["/tmp:mode=1777,size=16m"]
+
+services:
+  mqtt:
+    <<: *service
+    image: eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
+    command: [sh, /config/start.sh]
+    user: "1883:1883"
+    mem_limit: 96m
+    volumes:
+      - ./deploy/mosquitto:/config:ro
+      - mqtt-data:/mosquitto/data
+      # The collector on the Pi has no network. It uses the Unix socket in this folder.
+      - ${MQTT_SOCKET_DIR:-mqtt-socket}:/run/mqtt
+    tmpfs:
+      - /tmp:uid=1883,gid=1883,mode=0700,size=1m
+      - /mosquitto/log:size=1m # not used, but the image would create a volume for it
+    secrets: [mqtt_collector_password, mqtt_worker_password]
+    healthcheck:
+      test: [CMD-SHELL, "test -S /run/mqtt/mqtt.sock && nc -z 127.0.0.1 1883"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 1s
+
+  db:
+    <<: *service
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    user: "70:70"
+    mem_limit: 384m
+    shm_size: 64m
+    # For a Pi with 4 GB that also does other things: little memory, few connections, and few
+    # writes to the SD card. PostgreSQL still confirms a reading only when it is on the disk.
+    command:
+      - postgres
+      - -cshared_buffers=64MB
+      - -ceffective_cache_size=512MB
+      - -cwork_mem=4MB
+      - -cmaintenance_work_mem=32MB
+      - -cmax_connections=20
+      - -cio_method=sync
+      - -cmax_parallel_workers_per_gather=0
+      - -cautovacuum_max_workers=2
+      - -cjit=off
+      - -cwal_compression=on
+      - -cmax_wal_size=256MB
+      - -ccheckpoint_timeout=15min
+      - -crandom_page_cost=1.1
+      - -cidle_in_transaction_session_timeout=5min
+    environment:
+      # This role owns the tables. Only the migrations, backup and restore use it.
+      POSTGRES_USER: hcr_owner
+      POSTGRES_DB: hcr
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_owner_password
+    volumes:
+      - db-data:/var/lib/postgresql
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+      - /var/run/postgresql:uid=70,gid=70,mode=0750,size=1m
+    secrets: [db_owner_password]
+    stop_grace_period: 60s
+    healthcheck:
+      # Over TCP: during the first setup, the database listens only on its Unix socket.
+      test: [CMD, pg_isready, --quiet, --host=127.0.0.1, --username=hcr_owner, --dbname=hcr]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      start_interval: 1s
+
+  # Brings the tables up to date, then ends.
+  migrate:
+    <<: *program
+    build: . # only here, because all programs use the same image
+    command: [python, -m, home_control_room.server.migrate]
+    restart: "no"
+    mem_limit: 128m
+    environment:
+      PGHOST: db
+      PGDATABASE: hcr
+      PGUSER: hcr_owner
+      HCR_DB_PASSWORD_FILE: /run/secrets/db_owner_password
+      HCR_DB_APP_PASSWORD_FILE: /run/secrets/db_app_password
+    secrets: [db_owner_password, db_app_password]
+    depends_on:
+      db: {condition: service_healthy}
+
+  # Stores readings and deletes old ones.
+  worker:
+    <<: *program
+    command: [python, -m, home_control_room.server.worker]
+    mem_limit: 128m
+    environment:
+      PGHOST: db
+      PGDATABASE: hcr
+      PGUSER: hcr_app
+      HCR_DB_PASSWORD_FILE: /run/secrets/db_app_password
+      HCR_MQTT_HOST: mqtt
+      HCR_MQTT_USERNAME: worker
+      HCR_MQTT_PASSWORD_FILE: /run/secrets/mqtt_worker_password
+      READINGS_RETENTION_DAYS: ${READINGS_RETENTION_DAYS:-365}
+    secrets: [db_app_password, mqtt_worker_password]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      mqtt: {condition: service_healthy}
+    healthcheck:
+      # The worker renews this file every 30 seconds while both connections work.
+      test: [CMD-SHELL, 'test -n "$$(find /tmp/healthy -mmin -2)"']
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      start_interval: 1s
+
+networks:
+  # Without a way in or out. The API of part 2 gets a second network for its port.
+  internal:
+    internal: true
+
+volumes:
+  db-data:
+  mqtt-data:
+  # In memory, and only used without MQTT_SOCKET_DIR.
+  mqtt-socket:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=1883,gid=1883,mode=0750,size=1m
+
+# Random values, created by deploy/server.sh.
+secrets:
+  db_owner_password:
+    file: ${SECRETS_DIR:-./secrets}/db_owner_password
+  db_app_password:
+    file: ${SECRETS_DIR:-./secrets}/db_app_password
+  mqtt_collector_password:
+    file: ${SECRETS_DIR:-./secrets}/mqtt_collector_password
+  mqtt_worker_password:
+    file: ${SECRETS_DIR:-./secrets}/mqtt_worker_password

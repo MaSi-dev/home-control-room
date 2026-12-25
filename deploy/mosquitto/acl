@@ -1,0 +1,6 @@
+# Who may do what. Everything else is forbidden.
+user collector
+topic write hcr/readings/#
+
+user worker
+topic read hcr/readings/#
