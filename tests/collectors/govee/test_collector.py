@@ -6,11 +6,12 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from support.sensors import BATHROOM, BEDROOM
 
 from home_control_room.collectors.govee.collector import Collector
+from home_control_room.collectors.govee.config import SensorConfig
+from home_control_room.collectors.govee.simulator import send
 
-BEDROOM = "GVH5075_AB12"
-BATHROOM = "GVH5075_EF56"
 VALID = bytes.fromhex("0003215D6400")
 SENSOR_ERROR = bytes.fromhex("0003215DE400")
 
@@ -18,7 +19,7 @@ SENSOR_ERROR = bytes.fromhex("0003215DE400")
 class Harness:
     """A collector with a fake clock that records its output."""
 
-    def __init__(self, sensors):
+    def __init__(self, *sensors):
         self.elapsed = 0.0
         self.lines = []
         self.collector = Collector(
@@ -28,24 +29,27 @@ class Harness:
             utc_now=lambda: datetime(2030, 1, 1, tzinfo=UTC) + timedelta(seconds=self.elapsed),
         )
 
+    def send(self, sensor, payload=VALID, rssi=-60):
+        send(self.collector, sensor.name_ending, sensor.address, payload, rssi)
+
     def advance(self, seconds, *, sending=(), payload=VALID):
         """Let time pass in steps of one second. The given sensors keep advertising."""
         for _ in range(seconds):
             self.elapsed += 1
-            for name in sending:
-                self.collector.handle(name, payload, -60)
+            for sensor in sending:
+                self.send(sensor, payload)
             self.collector.tick()
 
 
 @pytest.fixture
 def harness(caplog):
     caplog.set_level(logging.INFO)
-    return Harness({BEDROOM: "bedroom"})
+    return Harness(BEDROOM)
 
 
 def test_line_contains_all_fields(harness):
     harness.advance(58)
-    harness.collector.handle(BEDROOM, VALID, -61)
+    harness.send(BEDROOM, VALID, -61)
     harness.advance(2)
     assert harness.lines == [
         {
@@ -86,11 +90,11 @@ def test_no_line_without_a_new_advertisement(harness):
 
 
 def test_each_room_reports_its_own_latest_values():
-    harness = Harness({BEDROOM: "bedroom", BATHROOM: "bathroom"})
+    harness = Harness(BEDROOM, BATHROOM)
     harness.advance(10, sending=[BEDROOM, BATHROOM])
-    harness.collector.handle(BATHROOM, bytes.fromhex("0080D0EC4B00"), -80)
+    harness.send(BATHROOM, bytes.fromhex("00030A884B00"), -80)
     harness.advance(10)
-    harness.collector.handle(BEDROOM, VALID, -50)
+    harness.send(BEDROOM, VALID, -50)
     harness.advance(40)
     assert harness.lines == [
         {
@@ -104,8 +108,8 @@ def test_each_room_reports_its_own_latest_values():
         {
             "time": "2030-01-01T00:00:10Z",
             "room": "bathroom",
-            "temperature": -5.3,
-            "humidity": 48.4,
+            "temperature": 19.9,
+            "humidity": 30.4,
             "battery": 75,
             "rssi": -80,
         },
@@ -119,9 +123,9 @@ def test_invalid_data_does_not_discard_an_earlier_valid_reading(harness):
 
 
 def test_defaults_print_utc_time_to_stdout(capsys):
-    collector = Collector({BEDROOM: "bedroom"}, report_interval=1e-9)
+    collector = Collector([BEDROOM], report_interval=1e-9)
     before = datetime.now(UTC).replace(microsecond=0)
-    collector.handle(BEDROOM, VALID, -60)
+    collector.handle("bedroom", VALID, -60)
     after = datetime.now(UTC)
     collector.tick()
 
@@ -147,13 +151,14 @@ def test_rhythm_recovers_after_a_long_pause(harness):
 
 
 def test_sensor_is_matched_by_the_end_of_its_name():
-    harness = Harness({"AB12": "bedroom"})
+    harness = Harness(SensorConfig("AB12", BEDROOM.address, "bedroom"))
     harness.advance(60, sending=[BEDROOM])
     assert [line["room"] for line in harness.lines] == ["bedroom"]
 
 
 def test_unknown_sensor_is_ignored_and_not_logged(harness, caplog):
-    harness.advance(60, sending=["GVH5075_AB12_X", "GVH5075_9999"])
+    names = ("GVH5075_AB12_X", "GVH5075_9999")
+    harness.advance(60, sending=[SensorConfig(name, BEDROOM.address, "") for name in names])
     assert harness.lines == []
     assert caplog.messages == []
 
@@ -216,27 +221,27 @@ def test_warning_does_not_need_a_tick_at_the_exact_second(harness, caplog):
 )
 def test_return_before_the_next_tick_still_warns(harness, caplog, seen, warning):
     if seen:
-        harness.collector.handle(BEDROOM, VALID, -60)
+        harness.send(BEDROOM, VALID, -60)
     harness.elapsed = 599.99
     harness.collector.tick()
     assert caplog.messages == []
 
     harness.elapsed = 600.5
-    harness.collector.handle(BEDROOM, VALID, -60)
+    harness.send(BEDROOM, VALID, -60)
     harness.elapsed = 600.99
     harness.collector.tick()
     assert caplog.messages == [warning, "bedroom: sensor is back"]
 
 
 def test_only_the_silent_sensor_warns(caplog):
-    harness = Harness({BEDROOM: "bedroom", BATHROOM: "bathroom"})
+    harness = Harness(BEDROOM, BATHROOM)
     harness.advance(600, sending=[BEDROOM])
     assert caplog.messages == ["bathroom: sensor has not been seen since the start 10 minutes ago"]
 
 
 def test_debug_statistics_per_room(caplog):
     caplog.set_level(logging.DEBUG)
-    harness = Harness({BEDROOM: "bedroom", BATHROOM: "bathroom"})
+    harness = Harness(BEDROOM, BATHROOM)
     harness.advance(40, sending=[BEDROOM])
     harness.advance(80)
     assert caplog.messages == [

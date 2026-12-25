@@ -1,17 +1,17 @@
-"""Check the messages with readings before they are stored."""
+"""Check the messages of the collectors before they are stored."""
 
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from home_control_room.mqtt import MAX_ROOM_LENGTH
+from home_control_room.mqtt import MAX_ROOM_LENGTH, names_a_device
 
 # The clocks of the sender and the server may differ a little.
 MAX_FUTURE = timedelta(minutes=5)
 
 
 class InvalidMessage(Exception):
-    """The message is not a valid reading. The text never quotes the message."""
+    """The message is not valid. The text never quotes the message."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,15 +24,17 @@ class Reading:
     rssi: int  # dBm
 
 
+@dataclass(frozen=True, slots=True)
+class Rejection:
+    """A collector rejected readings of this room, because they may be false."""
+
+    room: str
+    rejected_at: datetime
+
+
 def parse(payload: bytes, *, now: datetime, max_age: timedelta) -> Reading:
     """Return the reading in a message that a collector sent."""
-    try:
-        document = json.loads(payload)
-    except (ValueError, RecursionError):
-        raise InvalidMessage("not valid JSON") from None
-    if not isinstance(document, dict):
-        raise InvalidMessage("not a JSON object")
-
+    document = _document(payload)
     return Reading(
         room=_room(document),
         measured_at=_time(document, now=now, max_age=max_age),
@@ -43,12 +45,30 @@ def parse(payload: bytes, *, now: datetime, max_age: timedelta) -> Reading:
     )
 
 
+def parse_rejection(payload: bytes, *, now: datetime, max_age: timedelta) -> Rejection:
+    """Return the content of a message about rejected readings. Its reason is not stored."""
+    document = _document(payload)
+    return Rejection(room=_room(document), rejected_at=_time(document, now=now, max_age=max_age))
+
+
+def _document(payload: bytes) -> dict:
+    try:
+        document = json.loads(payload)
+    except (ValueError, RecursionError):
+        raise InvalidMessage("not valid JSON") from None
+    if not isinstance(document, dict):
+        raise InvalidMessage("not a JSON object")
+    return document
+
+
 def _room(document: dict) -> str:
     room = document.get("room")
     if not isinstance(room, str) or not room.strip() or not room.isprintable():
         raise InvalidMessage("room is not a name")
     if len(room) > MAX_ROOM_LENGTH:
         raise InvalidMessage("room is too long")
+    if names_a_device(room):
+        raise InvalidMessage("room contains an address or the name of a sensor")
     return room
 
 

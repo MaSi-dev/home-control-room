@@ -14,6 +14,7 @@ from home_control_room.server.api.models import (
     RoomList,
 )
 from home_control_room.server.errors import Refused
+from home_control_room.server.room_status import room_status
 
 # The same for all rooms until part 5.
 DEFAULT_LIMITS = HumidityLimits(open_above=65, close_below=60, minutes=30)
@@ -33,7 +34,11 @@ def _room(row: dict) -> Room:
     return Room(
         id=row["id"],
         name=row["name"],
-        status=rooms.status(row),
+        status=room_status(
+            latest_at=row["measured_at"],
+            last_rejected_at=row["last_rejected_at"],
+            now=row["server_time"],
+        ),
         latest=None if row["measured_at"] is None else Reading.model_validate(row),
         limits=DEFAULT_LIMITS,
         open_ticket=None,

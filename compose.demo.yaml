@@ -1,12 +1,13 @@
 # Added to compose.yaml by `deploy/server.sh demo`: invented sensors instead of real ones, an
-# invented history, and two invented users.
+# invented history, and two invented users. Somebody imitates the sensor of the bedroom, so that
+# the web app also shows a suspicious room.
 
 services:
   simulator:
     extends:
       file: compose.yaml
       service: worker
-    command: [govee-collector, --simulate, --interval, "5"]
+    command: [govee-collector, --simulate-attack, --interval, "5"]
     stop_signal: SIGINT # like Ctrl+C, so that the last readings are still sent
     environment: !override
       HCR_MQTT_HOST: mqtt

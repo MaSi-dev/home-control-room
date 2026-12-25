@@ -6,7 +6,7 @@ import pytest
 from home_control_room.server import audit
 
 RIGHTS = {
-    "rooms": {"SELECT", "INSERT"},
+    "rooms": {"SELECT", "INSERT"},  # and UPDATE for one column
     "readings": {"SELECT", "INSERT", "DELETE"},
     "users": {"SELECT", "INSERT"},  # and UPDATE for some columns
     "sessions": {"SELECT", "INSERT", "DELETE"},  # and UPDATE for one column
@@ -24,6 +24,30 @@ def test_every_table_has_only_the_rights_that_it_needs(app, owner):
         "WHERE schemaname = 'hcr' GROUP BY tablename"
     )
     assert {table: set(rights or []) for table, rights in rows} == RIGHTS
+
+
+UPDATES = {
+    "rooms": {"last_rejected_at"},
+    "users": {
+        "display_name",
+        "role",
+        "active",
+        "password_hash",
+        "password_changed_at",
+        "must_change_password",
+        "last_login_at",
+    },
+    "sessions": {"last_used_at"},
+}
+
+
+def test_programs_can_change_only_some_columns(app, owner):
+    rows = owner.execute(
+        "SELECT table_name, array_agg(column_name::text) "
+        "FROM information_schema.role_column_grants WHERE grantee = 'hcr_app' "
+        "AND table_schema = 'hcr' AND privilege_type = 'UPDATE' GROUP BY table_name"
+    )
+    assert {table: set(columns) for table, columns in rows} == UPDATES
 
 
 @pytest.mark.parametrize("column", ["id", "username", "created_at"])

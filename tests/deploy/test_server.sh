@@ -145,6 +145,9 @@ stored_simulation() {
         WHERE measured_at >= '$(in_docker inspect -f '{{.State.StartedAt}}' \
         "$(container simulator)")'" | tr '|' ' ' | sort # without the invented history
 }
+demo_attack_noticed() {
+    [[ $(query "SELECT string_agg(name, ' ') FROM rooms WHERE last_rejected_at IS NOT NULL") == bedroom ]]
+}
 all_stored() { [[ $(simulated) == "$(stored_simulation)" ]]; }
 
 test_demo() {
@@ -156,6 +159,7 @@ test_demo() {
         --format=custom >"$WORK/demo.unfinished"
     mv "$WORK/demo.unfinished" "$WORK/demo.dump" # test_bad_backups waits for it
     test_demo_logins
+    expect "one room of the demo is suspicious" wait_for 10 demo_attack_noticed
     in_docker stop "$(container db)" >/dev/null
     sleep 6
     in_docker restart "$(container mqtt)" >/dev/null # with waiting messages
@@ -244,8 +248,13 @@ healthy_file() { in_docker exec "$(container worker)" test -e /tmp/healthy; }
 
 # --- 2. The collector service ---
 
+# The example config with addresses that the collector accepts. They are invented too, and put
+# together here, so that the search for private data does not find them.
+config_with_addresses() {
+    sed 's/00:00:5E:00:53:0/02:00:00:00:00:A/' "$CHECKOUT/config.example.yaml"
+}
 install_collector() {
-    cp "$CHECKOUT/config.example.yaml" "$CHECKOUT/config.local.yaml"
+    config_with_addresses >"$CHECKOUT/config.local.yaml"
     sudo systemd-run --quiet --collect --unit=fake-bluez \
         "$REPO/.venv/bin/python" "$REPO/tests/support/fake_bluez.py" GVH5075_AB12
     "$CHECKOUT/deploy/govee-service.sh" install
@@ -602,6 +611,10 @@ test_messages
 test_retention
 test_backup
 test_first_start_without_database
+# From now on, somebody imitates the sensor. Not earlier: the test client has the same login as
+# the collector, so the two throw each other out. With more messages from the collector, `publish`
+# would have to send again more often.
+sudo systemctl kill --signal=USR2 fake-bluez
 
 echo "== Demo with failures"
 demo_result=0
@@ -617,6 +630,15 @@ expect "its sandbox is unchanged" \
 collector_start=$(date -d "$(collector_property ActiveEnterTimestamp)" +%s)
 expect "its readings arrive in the database" \
     wait_for "$((collector_start + 90 - $(date +%s)))" from_collector "$collector_start"
+false_readings() {
+    [[ $(query "SELECT count(*) FROM readings JOIN rooms ON rooms.id = room_id
+        WHERE name = 'bedroom' AND temperature <> 20.5") != 0 ]]
+}
+refuse "false readings from another device are not stored" false_readings
+rejection_noted() {
+    [[ $(query "SELECT name FROM rooms WHERE last_rejected_at > now() - interval '3 minutes'") == bedroom ]]
+}
+expect "but the server knows about them" wait_for 10 rejection_noted
 expect "it was not restarted by an error" test "$(collector_property NRestarts)" = 0
 
 test_uninstall

@@ -4,6 +4,7 @@
 #
 # Usage: tests/deploy/in_throwaway_system.sh test_service.sh basics
 #        tests/deploy/in_throwaway_system.sh test_service.sh updates
+#        tests/deploy/in_throwaway_system.sh test_service.sh old-version
 #        tests/deploy/in_throwaway_system.sh test_server.sh
 
 set -euo pipefail
