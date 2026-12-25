@@ -29,7 +29,8 @@ deploy/server.sh demo-stop    # removes it again, with its data
 ```
 
 It prints the address, http://127.0.0.1:8081, and the logins. Use Chrome, Edge or Firefox:
-Safari [does not keep the login](#web-app-on-the-server) there.
+Safari [does not keep the login](#web-app-on-the-server) there. The bedroom is suspicious, because
+the demo also [imitates its sensor](#imitated-sensors).
 
 ## Read real sensors
 
@@ -101,14 +102,16 @@ stopped.
 
 Somebody nearby could imitate a sensor. So data counts only if its name **and** its address fit to
 your config file. Readings that jump too far from those of the last 10 minutes are rejected too,
-because an address can also be imitated. In both cases, the log shows one warning for the room, and the
-[server](#server) notes when it happened.
+because an address can also be imitated. In both cases, the log shows one warning for the room, and
+the web app calls the room suspicious until 10 minutes after the last rejected reading.
 
-If you move a sensor to a very different place, such as the balcony, its readings may be rejected for
-about 10 minutes. Then the new values are accepted. If you replace a sensor, enter its new name and address.
+If you move a sensor to a very different place, such as the balcony, its readings may be rejected
+for about 10 minutes. Then the new values are accepted. If you replace a sensor, enter its new name
+and address.
 
 This makes an imitation harder, but not impossible: false values close to the real ones are not
-noticed, and an imitator can stop the readings of a room. The log then shows a warning. See [decision 0005](docs/decisions/0005-imitated-sensors.md).
+noticed, and an imitator can stop the readings of a room. The log then shows a warning. See
+[decision 0005](docs/decisions/0005-imitated-sensors.md).
 
 To see it with invented sensors: `uv run govee-collector --simulate-attack --interval 5`
 

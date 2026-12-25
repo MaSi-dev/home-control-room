@@ -1,9 +1,12 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from support.browser import problem
 
 from home_control_room.server import rooms
+from home_control_room.server.readings import parse_rejection
+from home_control_room.server.store import ReadingStore
 
 numbers = range  # the name of a parameter below
 
@@ -45,6 +48,44 @@ def test_rooms_follow_the_contract(resident, owner):
         "open_ticket": None,
     }
     assert body["items"][2]["latest"] is None
+
+
+@pytest.mark.parametrize(
+    ("latest", "rejected", "status"),
+    [
+        (1, 0, "suspicious"),
+        (1, 9.9, "suspicious"),
+        (1, 10, "ok"),
+        (10, 9.9, "suspicious"),  # before "silent"
+        (10, 10, "silent"),
+        (None, 9.9, "suspicious"),  # before "no_data"
+        (None, 10, "no_data"),
+    ],
+)
+def test_room_with_rejected_readings(resident, owner, latest, rejected, status):
+    """Both numbers are minutes ago."""
+    add_readings(owner, "bedroom", *([(latest, 21.5, 45)] if latest else []))
+    add_readings(owner, "kitchen", (1, 20, 50))
+    owner.execute(
+        "UPDATE rooms SET last_rejected_at = now() - %s * interval '1 minute' "
+        "WHERE name = 'bedroom'",
+        [rejected],
+    )
+    bedroom, kitchen = resident.get("/api/rooms").json()["items"]
+    assert bedroom["status"] == status
+    assert kitchen["status"] == "ok"  # the other rooms are not affected
+    # The latest accepted reading stays visible.
+    assert (bedroom["latest"] and bedroom["latest"]["temperature"]) == (latest and 21.5)
+
+
+def test_message_about_rejected_readings_makes_a_room_suspicious(resident, app):
+    """From the message of the collector to the answer of the API."""
+    now = datetime.now(UTC)
+    message = json.dumps({"time": now.isoformat(), "room": "bedroom", "reason": "address"})
+    rejection = parse_rejection(message.encode(), now=now, max_age=timedelta(days=1))
+    ReadingStore(app).save([rejection])
+    (room,) = resident.get("/api/rooms").json()["items"]
+    assert (room["name"], room["status"], room["latest"]) == ("bedroom", "suspicious", None)
 
 
 def test_without_rooms(resident):
