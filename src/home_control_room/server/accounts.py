@@ -1,51 +1,24 @@
 """Users: create, change, and the rules about admins.
 
-Each function that changes something is one transaction, together with its audit entry.
+Each function that changes something is one transaction, together with its audit entry. `by` is
+the admin who does it.
 """
 
 import re
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from datetime import datetime
 
 import psycopg
 from psycopg.rows import class_row
 
-from home_control_room.server import audit
+from home_control_room.server import audit, sessions
 from home_control_room.server.errors import Refused
+from home_control_room.server.sessions import Login
+from home_control_room.server.user import USER_COLUMNS, User
 
 MIN_USERNAME = 3
 MAX_USERNAME = 32
 MAX_DISPLAY_NAME = 60
-
-# Any fixed number, different from the other locks. Changes of users wait for each other. So
-# two admins cannot remove each other at the same time and leave nobody.
-LOCK = 4_872_115
-
-USER_COLUMNS = (
-    "id, username, display_name, role, active, must_change_password, created_at, last_login_at, "
-    "password_hash, password_changed_at"
-)
-
-
-@dataclass(frozen=True, slots=True)
-class User:
-    id: int
-    username: str
-    display_name: str
-    role: str
-    active: bool
-    must_change_password: bool
-    created_at: datetime
-    last_login_at: datetime | None
-    password_hash: str = field(repr=False)
-    password_changed_at: datetime
-
-    @property
-    def target(self) -> str:
-        """The name of this user in the audit log."""
-        return f"user:{self.id}"
 
 
 def normal_username(text: str) -> str | None:
@@ -110,7 +83,7 @@ def create_first_admin(
 ) -> User:
     """For the command line. Works only without an active admin."""
     with connection.transaction():
-        _lock(connection)
+        sessions.lock(connection)
         if has_active_admin(connection):
             raise Refused("conflict", "There is already an active admin.")
         return add(
@@ -126,7 +99,7 @@ def create_first_admin(
 
 def create(
     connection: psycopg.Connection,
-    actor: int,
+    by: Login,
     *,
     username: str,
     display_name: str,
@@ -134,11 +107,10 @@ def create(
     password_hash: str,
 ) -> User:
     """Create a user with a temporary password."""
-    with connection.transaction():
-        _lock_as_admin(connection, actor)
+    with sessions.change_by(connection, by, "admin") as admin:
         return add(
             connection,
-            actor,
+            admin.id,
             username=username,
             display_name=display_name,
             role=role,
@@ -148,11 +120,10 @@ def create(
 
 
 def change(
-    connection: psycopg.Connection, actor: int, user_id: int, changes: Mapping[str, object]
+    connection: psycopg.Connection, by: Login, user_id: int, changes: Mapping[str, object]
 ) -> User:
     """Change `display_name`, `role` or `active`."""
-    with connection.transaction():
-        _lock_as_admin(connection, actor)
+    with sessions.change_by(connection, by, "admin") as admin:
         user = get(connection, user_id)
         new = {
             name: changes.get(name, getattr(user, name))
@@ -174,57 +145,61 @@ def change(
             {**new, "id": user_id},
         )
         if "role" in different or not new["active"]:
-            end_sessions(connection, user_id)
+            sessions.end_all(connection, user_id)
         audit.record(
             connection,
             "user.changed",
-            actor=actor,
+            actor=admin.id,
             target=user.target,
             details={"username": user.username, "changes": different},
         )
         return get(connection, user_id)
 
 
-def set_temporary_password(
-    connection: psycopg.Connection, actor: int | None, user_id: int, password_hash: str
+def reset_password(
+    connection: psycopg.Connection, by: Login, user_id: int, password_hash: str
 ) -> None:
-    """`actor` is an admin, or None for the command line."""
+    """Give a user a temporary password."""
+    with sessions.change_by(connection, by, "admin") as admin:
+        _reset_password(connection, admin.id, user_id, password_hash)
+
+
+def reset_password_by_command(
+    connection: psycopg.Connection, user_id: int, password_hash: str
+) -> None:
+    """For the command line."""
     with connection.transaction():
-        if actor is not None:
-            _lock_as_admin(connection, actor)
-        user = get(connection, user_id)
-        _set_password(connection, user_id, password_hash, must_change=True)
-        audit.record(connection, "password.reset", actor=actor, target=user.target)
+        sessions.lock(connection)
+        _reset_password(connection, None, user_id, password_hash)
 
 
-def set_own_password(connection: psycopg.Connection, user: User, password_hash: str) -> bool:
-    """Return False if the password was changed by someone else in the meantime.
-
-    The caller opens the transaction, because it also creates the new session.
-    """
-    if not is_unchanged(connection, user):
-        return False
+def set_own_password(connection: psycopg.Connection, user: User, password_hash: str) -> None:
+    """The caller has checked the old password and opened the transaction."""
     _set_password(connection, user.id, password_hash, must_change=False)
     audit.record(connection, "password.changed", actor=user.id, target=user.target)
-    return True
 
 
 def is_unchanged(connection: psycopg.Connection, user: User) -> bool:
-    """Return whether the user is still active and has the same password, and keep it so.
+    """Return whether the user is still active and has the same password.
 
-    Checking a password takes a while, and an admin can lock the user in this time.
+    Checking a password takes a while, and an admin can lock the user in this time. The caller
+    has called `sessions.lock`, so it also stays like this until the end of the transaction.
     """
     return (
         connection.execute(
-            "SELECT FROM users WHERE id = %s AND active AND password_changed_at = %s FOR UPDATE",
+            "SELECT FROM users WHERE id = %s AND active AND password_changed_at = %s",
             [user.id, user.password_changed_at],
         ).fetchone()
         is not None
     )
 
 
-def end_sessions(connection: psycopg.Connection, user_id: int) -> None:
-    connection.execute("DELETE FROM sessions WHERE user_id = %s", [user_id])
+def _reset_password(
+    connection: psycopg.Connection, actor: int | None, user_id: int, password_hash: str
+) -> None:
+    user = get(connection, user_id)
+    _set_password(connection, user_id, password_hash, must_change=True)
+    audit.record(connection, "password.reset", actor=actor, target=user.target)
 
 
 def _set_password(
@@ -235,7 +210,7 @@ def _set_password(
         "must_change_password = %s WHERE id = %s",
         [password_hash, must_change, user_id],
     )
-    end_sessions(connection, user_id)
+    sessions.end_all(connection, user_id)
 
 
 def _select(connection: psycopg.Connection, condition: str, value: object) -> User | None:
@@ -244,17 +219,3 @@ def _select(connection: psycopg.Connection, condition: str, value: object) -> Us
             f"SELECT {USER_COLUMNS} FROM users WHERE {condition}",  # noqa: S608
             [value],
         ).fetchone()
-
-
-def _lock(connection: psycopg.Connection) -> None:
-    connection.execute("SELECT pg_advisory_xact_lock(%s)", [LOCK])
-
-
-def _lock_as_admin(connection: psycopg.Connection, actor: int) -> None:
-    """Also check the actor again: another admin may have changed the role a moment ago."""
-    _lock(connection)
-    row = connection.execute(
-        "SELECT FROM users WHERE id = %s AND active AND role = 'admin'", [actor]
-    ).fetchone()
-    if row is None:
-        raise Refused("forbidden", "You are no longer an admin.")

@@ -1,18 +1,21 @@
-"""Who may do what. Each endpoint asks for one of the three types at the end of this file."""
+"""Who may do what. Each endpoint asks for one of the types `AnySession`, `Resident` or `Admin`.
+
+If it changes something, it must also use `sessions.change_by`, which checks again.
+"""
 
 import hmac
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from typing import Annotated
 
 from fastapi import Depends, Request, Response
+from fastapi.dependencies.models import Dependant
 from psycopg_pool import ConnectionPool
 
 from home_control_room.server import sessions
-from home_control_room.server.accounts import User
 from home_control_room.server.api.guard import SAFE_METHODS
-from home_control_room.server.errors import Refused
+from home_control_room.server.errors import Refused, invalid_fields
 from home_control_room.server.passwords import Passwords
+from home_control_room.server.sessions import Login
 
 COOKIE = "__Host-hcr_session"
 
@@ -35,10 +38,16 @@ PasswordChecks = Annotated[Passwords, Depends(_passwords)]
 ClientAddress = Annotated[str, Depends(_address)]
 
 
-@dataclass(frozen=True, slots=True)
-class Login:
-    user: User
-    token: str = field(repr=False)
+def only_known_parameters(request: Request) -> None:
+    """Refuse parameters in the address that the endpoint does not have, for example a typo."""
+    unknown = request.query_params.keys() - _parameters(request.scope["route"].dependant)
+    if unknown:
+        raise invalid_fields("This address does not have these parameters.", sorted(unknown))
+
+
+def _parameters(dependant: Dependant) -> set[str]:
+    own = {parameter.alias for parameter in dependant.query_params}
+    return own.union(*(_parameters(one) for one in dependant.dependencies))
 
 
 def _any_session(request: Request, pool: Database) -> Login:
@@ -48,7 +57,7 @@ def _any_session(request: Request, pool: Database) -> Login:
         with pool.connection() as connection:
             user = sessions.use(connection, token)
     if user is None:
-        raise Refused("not_logged_in", "There is no valid session.")
+        raise sessions.not_logged_in()
     if request.method not in SAFE_METHODS:
         sent = request.headers.get("x-csrf-token", "")
         if not hmac.compare_digest(sent.encode(), sessions.csrf_token(token).encode()):
@@ -58,10 +67,7 @@ def _any_session(request: Request, pool: Database) -> Login:
 
 def _role(*roles: str) -> Callable[[Login], Login]:
     def check(login: Annotated[Login, Depends(_any_session)]) -> Login:
-        if login.user.must_change_password:
-            raise Refused("password_change_required", "Change the temporary password first.")
-        if login.user.role not in roles:
-            raise Refused("forbidden", "This needs another role.")
+        sessions.require_role(login.user, *roles)
         return login
 
     return check

@@ -1,7 +1,7 @@
 import threading
 
 import pytest
-from support.browser import Browser, password_of, problem
+from support.browser import Browser, problem
 
 NEW = {"username": "Kim.K-1", "display_name": " Kim ", "role": "resident"}
 NEW["password"] = "invented first word"
@@ -168,33 +168,3 @@ def test_all_admins_leave_by_themselves_at_the_same_time(api, add_user, owner, r
         thread.join()
     assert sorted(answer.status_code for answer in answers) == [200] * (count - 1) + [409]
     assert owner.execute("SELECT count(*) FROM users WHERE active").fetchone() == (1,)
-
-
-def test_login_during_a_password_reset_does_not_survive(api, admin, resident, owner, passwords):
-    """An admin locks a user while the old password of the user is being checked."""
-    entered, may_go_on = threading.Event(), threading.Event()
-    real = passwords._hasher.verify
-
-    def slow(password, stored):
-        result = real(password, stored)
-        entered.set()
-        may_go_on.wait(5)
-        return result
-
-    passwords._hasher.verify = slow
-    try:
-        answers = []
-        thread = threading.Thread(
-            target=lambda: answers.append(Browser(api, "192.0.2.9").try_login("sam"))
-        )
-        thread.start()
-        assert entered.wait(5)
-        new = {"password": "invented reset word"}
-        assert admin.put("/api/users/2/password", new).status_code == 204
-        may_go_on.set()
-        thread.join()
-    finally:
-        del passwords._hasher.verify
-    assert problem(answers[0]) == (401, "wrong_login")
-    assert password_of("sam") != new["password"]
-    assert owner.execute("SELECT count(*) FROM sessions WHERE user_id = 2").fetchone() == (0,)

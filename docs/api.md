@@ -24,7 +24,8 @@ the code follows. The backend also creates an exact description in the OpenAPI f
 The web app translates `code`. `message` is English and only for developers.
 
 The codes in `fields` are `required`, `too_short`, `too_long` and `invalid`. An unknown field is
-`invalid`. This is also the format for wrong parameters in the address, for example `range`.
+`invalid`. This is also the format for wrong or unknown parameters in the address, for example
+`range`.
 
 | Status | `code` |
 |---|---|
@@ -48,6 +49,8 @@ The codes in `fields` are `required`, `too_short`, `too_long` and `invalid`. An 
   only the right `Origin`. Both problems are 403 `csrf`.
 - Every request must use one of our own names in `Host`. This stops other websites that point
   their name to this server.
+- Every change checks the session and the role again when it is saved, in one transaction with the
+  change. So a session that ended in the meantime changes nothing.
 - A user with `must_change_password` can only use `/api/session` and `/api/me/password`.
 
 ## Roles
@@ -92,7 +95,8 @@ a temporary one. Both are in the audit log with `actor: null`.
 
 `wrong_login` is the answer to an unknown user, a wrong password and an inactive user, and
 takes equally long. A wrong `current_password` is also 401 `wrong_login`, and it counts as a
-failed login. Passwords have 12 to 128 characters.
+failed login. Passwords have 12 to 128 characters. If `new_password` is the same as the current
+one, the answer is 422, and the code of the field `new_password` is `invalid`.
 
 Limits for failed logins, counted in the database: 5 in 15 minutes for the same user name and
 network address, 20 in 15 minutes for the same address, and 50 in 15 minutes for the same user

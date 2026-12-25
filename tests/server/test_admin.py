@@ -84,6 +84,20 @@ def test_reset_a_password(run, add_user, owner):
     ).fetchone() == (None, "password.reset", "user:1")
 
 
+@pytest.mark.parametrize("name", ["-sam", "--help", "--"])
+def test_names_that_look_like_options(run, owner, passwords, name):
+    with passwords.slot() as hasher:
+        password_hash = hasher.hash("invented old word")
+    with owner.transaction():
+        accounts.add(
+            owner, None, username=name.ljust(3, "-"), display_name="Sam", role="resident",
+            password_hash=password_hash, must_change_password=False,
+        )  # fmt: skip
+    code, shown = run("reset-password", "--", name.ljust(3, "-"), answers=[PASSWORD, PASSWORD])
+    assert code == 0, shown
+    assert "The password is changed" in shown
+
+
 def test_refused_resets(run, add_user):
     add_user("robin", active=False)
     for name, reason in (("nobody", "no such user"), ("robin", "inactive"), ("a b", "no such")):

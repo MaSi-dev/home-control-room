@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import psycopg
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from psycopg_pool import ConnectionPool
 
 from home_control_room.server import login_limit, sessions
@@ -18,7 +18,7 @@ from home_control_room.server.api import (
     session_routes,
     user_routes,
 )
-from home_control_room.server.api.access import Database
+from home_control_room.server.api.access import Database, only_known_parameters
 from home_control_room.server.api.answers import add_error_handlers
 from home_control_room.server.api.guard import Guard
 from home_control_room.server.api.models import ErrorBody, Health
@@ -87,7 +87,7 @@ def create_api(
     app.state.passwords = passwords
     add_error_handlers(app)
     for router in ROUTERS:
-        app.include_router(router, prefix="/api")
+        app.include_router(router, prefix="/api", dependencies=[Depends(only_known_parameters)])
     if pool is not None:
         web_app = WebApp(web_folder)
         app.add_route("/{path:path}", web_app.answer, methods=["GET"], include_in_schema=False)

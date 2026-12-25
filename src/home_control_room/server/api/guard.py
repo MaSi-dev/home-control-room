@@ -6,7 +6,6 @@ from collections.abc import Collection
 from urllib.parse import urlsplit
 
 from starlette.datastructures import Headers, MutableHeaders
-from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from home_control_room.server.api.answers import refusal
@@ -61,11 +60,17 @@ class Guard:
             await send(message)
 
         problem = self._problem(scope)
+        if problem is None:
+            # Not every endpoint reads the body, and a client does not have to say how large it
+            # is. So it is read here, for all of them.
+            body, lost = await _read(receive)
+            if len(body) > MAX_BODY:
+                problem = _too_large()
         if problem:
             await refusal(problem)(scope, receive, send_with_headers)
             return
         try:
-            await self._app(scope, _limited(receive), send_with_headers)
+            await self._app(scope, _again(body, lost, receive), send_with_headers)
         except Exception as error:  # the answer was already sent, in `answers.py`
             _log(error)
 
@@ -90,19 +95,26 @@ def _too_large() -> Refused:
     return Refused("bad_request", "The request is too large.")
 
 
-def _limited(receive: Receive) -> Receive:
-    """Stop reading a body that is too large and did not say so."""
-    size = 0
-
-    async def receive_limited() -> Message:
-        nonlocal size
+async def _read(receive: Receive) -> tuple[bytes, Message | None]:
+    """Return the body, at most one part more than allowed. The message is a lost connection."""
+    body = b""
+    while True:
         message = await receive()
-        size += len(message.get("body", b""))
-        if size > MAX_BODY:
-            raise HTTPException(400)
-        return message
+        if message["type"] != "http.request":
+            return body, message
+        body += message.get("body", b"")
+        if len(body) > MAX_BODY or not message.get("more_body", False):
+            return body, None
 
-    return receive_limited
+
+def _again(body: bytes, lost: Message | None, receive: Receive) -> Receive:
+    """Give the app the body that was already read, and after that whatever really comes."""
+    messages = [lost or {"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive_again() -> Message:
+        return messages.pop() if messages else await receive()
+
+    return receive_again
 
 
 def _log(error: Exception) -> None:

@@ -76,7 +76,7 @@ def reset_password(connection: psycopg.Connection, username: str) -> None:
     if not user.active:
         raise Refused("conflict", "This user is inactive. An admin can change that in the web app.")
     password_hash = _hash(_ask_password(f"Temporary password for {user.username}"))
-    accounts.set_temporary_password(connection, None, user.id, password_hash)
+    accounts.reset_password_by_command(connection, user.id, password_hash)
     print("The password is changed and all sessions are ended.")
     print("After the next login, the web app asks for a new password.")
 

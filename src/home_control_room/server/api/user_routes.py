@@ -40,7 +40,7 @@ def create_user(
     with pool.connection() as connection:
         user = accounts.create(
             connection,
-            current.user.id,
+            current,
             username=body.username,
             display_name=body.display_name,
             role=body.role,
@@ -52,7 +52,7 @@ def create_user(
 @router.patch("/users/{user_id}")
 def change_user(user_id: int, body: UserChangeRequest, current: Admin, pool: Database) -> User:
     with pool.connection() as connection:
-        return User.of(accounts.change(connection, current.user.id, user_id, body))
+        return User.of(accounts.change(connection, current, user_id, body))
 
 
 @router.put("/users/{user_id}/password", status_code=204)
@@ -66,4 +66,4 @@ def reset_password(
     with passwords.slot() as hasher:
         password_hash = hasher.hash(body.password)
     with pool.connection() as connection:
-        accounts.set_temporary_password(connection, current.user.id, user_id, password_hash)
+        accounts.reset_password(connection, current, user_id, password_hash)

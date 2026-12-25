@@ -61,6 +61,14 @@ def test_too_large_requests_are_refused(admin):
     for content in (body, iter([body[:40_000], body[40_000:]])):  # the second one hides its size
         answer = admin.request("POST", "/api/session", content=content, headers=JSON)
         assert problem(answer) == (400, "bad_request")
+    # Also if nobody reads it.
+    parts = [b" " * 65_536, b" "]
+    assert problem(admin.request("DELETE", "/api/session", content=iter(parts))) == (
+        400,
+        "bad_request",
+    )
+    assert admin.get("/api/session").status_code == 200
+    assert admin.request("DELETE", "/api/session", content=iter(parts[:1])).status_code == 204
     for length in ("-1", "x", "1e9"):
         answer = admin.request(
             "POST", "/api/session", content=b"{}", headers={**JSON, "Content-Length": length}
@@ -86,6 +94,21 @@ def test_too_large_requests_are_refused(admin):
 def test_only_json_objects_are_accepted(browser, content, headers):
     answer = browser.request("POST", "/api/session", content=content, headers=headers)
     assert problem(answer) == (400, "bad_request")
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("GET", "/users"), ("GET", "/audit-log"), ("GET", "/health"), ("DELETE", "/session"),
+     ("GET", "/rooms/1/history")],
+)  # fmt: skip
+def test_unknown_parameters_are_named(admin, method, path):
+    answer = admin.request(method, f"/api{path}?range=24h&limit=5&Before=3&x=")
+    known = {"/audit-log": {"limit"}, "/rooms/1/history": {"range"}}.get(path, set())
+    assert problem(answer) == (422, "invalid")
+    assert answer.json()["error"]["fields"] == dict.fromkeys(
+        {"range", "limit", "Before", "x"} - known, "invalid"
+    )
+    assert admin.get("/api/session").status_code == 200
 
 
 def test_unknown_methods_and_paths(admin):

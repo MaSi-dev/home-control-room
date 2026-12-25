@@ -1,6 +1,6 @@
 """The one error for everything that the rules in docs/api.md do not allow."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 
 class Refused(Exception):
@@ -19,3 +19,7 @@ class Refused(Exception):
         self.message = message
         self.fields = fields
         self.retry_after = retry_after
+
+
+def invalid_fields(message: str, names: Iterable[str]) -> Refused:
+    return Refused("invalid", message, fields=dict.fromkeys(names, "invalid"))

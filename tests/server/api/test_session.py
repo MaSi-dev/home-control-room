@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 
+import argon2
 import pytest
 from support.browser import Browser, password_of, problem
 
@@ -73,6 +74,27 @@ def test_all_wrong_logins_look_the_same(browser, add_user, owner, username, pass
     assert owner.execute("SELECT count(*) FROM login_attempts").fetchone() == (1,)
     logins = "SELECT action FROM audit_log WHERE action LIKE 'login%'"
     assert owner.execute(logins).fetchall() == [("login.failed",)]
+
+
+def test_all_wrong_logins_cost_the_same_work(browser, add_user, passwords, monkeypatch):
+    """Otherwise the time of the answer shows which users exist."""
+    add_user("alex", "admin")
+    add_user("robin", active=False)
+    checked = []
+    argon = passwords._hasher._argon
+
+    class Recorder:
+        check_needs_rehash = argon.check_needs_rehash
+
+        def verify(self, stored, password):
+            checked.append(argon2.extract_parameters(stored))
+            return argon.verify(stored, password)
+
+    monkeypatch.setattr(passwords._hasher, "_argon", Recorder())
+    for username in ("nobody", "not a name", "robin", "alex"):
+        browser.try_login(username, "invented but wrong")
+    assert problem(browser.try_login("robin")) == (401, "wrong_login")
+    assert checked == [checked[0]] * 5
 
 
 def test_headers_cannot_change_the_address_of_the_client(browser):
@@ -170,6 +192,21 @@ def test_temporary_password_must_be_changed_first(api, add_user):
     )
     assert answer.json()["user"]["must_change_password"] is False
     assert kim.get("/api/rooms").status_code == 200
+
+
+def test_the_new_password_must_be_another_one(api, add_user, owner):
+    """Otherwise a temporary password that an admin knows could stay."""
+    add_user("kim", must_change_password=True)
+    kim = Browser(api).log_in("kim")
+    body = {"current_password": password_of("kim"), "new_password": password_of("kim")}
+    answer = kim.put("/api/me/password", body)
+    assert problem(answer) == (422, "invalid")
+    assert answer.json()["error"]["fields"] == dict.fromkeys(["new_password"], "invalid")
+    assert kim.get("/api/session").json()["user"]["must_change_password"] is True
+    assert owner.execute("SELECT count(*) FROM login_attempts").fetchone() == (0,)
+    # Whoever does not know the password does not learn it from the answer.
+    body = dict.fromkeys(body, "invented but wrong")
+    assert problem(kim.put("/api/me/password", body)) == (401, "wrong_login")
 
 
 def test_wrong_current_password_changes_nothing_and_counts(admin):
