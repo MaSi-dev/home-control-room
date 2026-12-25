@@ -66,7 +66,7 @@ def simulated_sensors() -> list[SimulatedSensor]:
     return [
         SimulatedSensor("GVH5075_AB12", "bedroom", 18.5, 52.0, 100, -58),
         SimulatedSensor("GVH5075_CD34", "living_room", 21.5, 45.0, 87, -66),
-        SimulatedSensor("GVH5075_EF56", "bathroom", 22.5, 58.0, 64, -74, has_shower=True),
+        SimulatedSensor("GVH5075_EF56", "bathroom", 22.5, 62.0, 64, -74, has_shower=True),
     ]
 
 

@@ -1,10 +1,12 @@
 import itertools
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
 from home_control_room.collectors.govee.simulator import simulated_sensors
 from home_control_room.server import accounts, demo
+from home_control_room.server.humidity import Limits, evaluate
 
 NOW = datetime(2030, 6, 15, 12, 0, 30, tzinfo=UTC)
 LOGINS = {"alex": "invented hash", "sam": "invented hash"}
@@ -46,6 +48,42 @@ def test_live_readings_continue_without_a_jump(rooms):
             if later - time == timedelta(minutes=1):
                 assert abs(after[0] - before[0]) < 0.6
                 assert abs(after[1] - before[1]) < 9
+
+
+@pytest.mark.parametrize("hours", range(0, 24, 3))
+def test_there_is_always_an_open_ticket_in_the_bathroom(hours):
+    now = NOW + timedelta(days=hours, hours=hours)
+    for sensor in simulated_sensors():
+        rows = [(row[0], Decimal(str(row[2]))) for row in demo.history(sensor, now)]
+        episodes = evaluate(rows, Limits(Decimal(65), Decimal(60), 30), is_open=False)
+        if sensor.room != "bathroom":
+            assert episodes == []
+            continue
+        assert len(episodes) > 5
+        assert [one.closed_at is None for one in episodes] == [False] * (len(episodes) - 1) + [True]
+        assert episodes[-1].opened_at > now - timedelta(hours=1)
+        # The live readings start here. They neither close the ticket nor open another one.
+        assert 60 < sensor.typical_humidity < 65
+
+
+def test_the_command_fills_the_database_and_checks_it(app, owner, monkeypatch, tmp_path):
+    for name in ("ADMIN", "RESIDENT"):
+        (tmp_path / name).write_text("invented demo word", encoding="utf-8")
+        monkeypatch.setenv(f"HCR_DEMO_{name}_PASSWORD_FILE", str(tmp_path / name))
+    monkeypatch.setenv("HCR_DEMO", "yes")
+    options = {"conninfo": app.info.dsn, "password": app.info.password, "autocommit": True}
+    monkeypatch.setattr(demo, "connection_options", lambda _: options)
+    tickets = "SELECT status, count(*) FROM tickets GROUP BY status ORDER BY status DESC"
+    for _ in range(2):  # the second time changes nothing
+        assert demo.main() == 0
+        (new, closed) = owner.execute(tickets).fetchall()
+        assert new == ("new", 1)
+        assert closed[1] > 5
+        entries = "SELECT count(*) FROM audit_log WHERE action LIKE 'ticket.%'"
+        assert owner.execute(entries).fetchone() == (2 * closed[1] + 1,)
+    assert owner.execute(
+        "SELECT rooms.name FROM tickets JOIN rooms ON rooms.id = room_id WHERE status = 'new'"
+    ).fetchone() == ("bathroom",)
 
 
 def test_fill_an_empty_database_once(app, owner):
