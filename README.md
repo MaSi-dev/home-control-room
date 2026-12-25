@@ -64,6 +64,16 @@ If you take the batteries out of a sensor, its count must drop to 0 and the seco
 keep growing. At most one more line is printed for its room, for the minute in which it
 stopped.
 
+### Known limits
+
+- In the first 60 seconds after the start, the first signal of each sensor is skipped. It
+  could be a leftover from before the start.
+- Linux passes on all data of a Bluetooth device together. If a sensor stops sending
+  readings but still sends other data, its last reading is repeated as if it were new, and
+  there is no silence warning. A sensor without power sends nothing, so it is noticed.
+- Bluetooth names are no proof of identity. Someone nearby could imitate a sensor.
+- The collector may not recover if the Bluetooth service restarts. Restart it in this case.
+
 ## Output
 
 One JSON line per sensor every 60 seconds on stdout:

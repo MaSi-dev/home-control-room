@@ -36,10 +36,21 @@ A faulty or imitated sensor that alternates between both could fill the log.
 
 - Lock the version of the build tool (Hatchling). Today only a range is set.
 
-## Before step 4: imitated sensors
+## Before step 4
+
+### Imitated sensors
 
 Bluetooth names are no proof of identity. Someone nearby could imitate a sensor and send
 false readings, or keep a missing sensor looking alive.
 
 Goal: decide how to detect and handle this, and build it, before readings can create
 incidents. Step 4 must not start earlier.
+
+### Repeated readings
+
+Linux passes on all data of a Bluetooth device together. If a sensor stops sending readings
+but still sends other data, its last reading looks new and there is no silence warning. The
+Product Owner accepted this limit for step 1.
+
+Goal: check again whether this happens with the real sensors, and whether humidity
+incidents need protection against it.
