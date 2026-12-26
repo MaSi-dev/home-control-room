@@ -15,12 +15,17 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 class Settings:
     origins: tuple[str, ...]  # the addresses at which people open the web app
     web_folder: Path | None
+    socket: str | None  # the Unix socket for the proxy. Without it, the API listens on a port
 
 
 def load_settings(environment: Mapping[str, str]) -> Settings:
     origins = environment.get("HCR_PUBLIC_ORIGINS", "").split() or [DEFAULT_ORIGIN]
     folder = environment.get("HCR_WEB_FOLDER", "")
-    return Settings(tuple(_origin(text) for text in origins), Path(folder) if folder else None)
+    return Settings(
+        origins=tuple(_origin(text) for text in origins),
+        web_folder=Path(folder) if folder else None,
+        socket=environment.get("HCR_API_SOCKET") or None,
+    )
 
 
 def _origin(text: str) -> str:

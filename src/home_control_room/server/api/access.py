@@ -29,8 +29,15 @@ def _passwords(request: Request) -> Passwords:
 
 
 def _address(request: Request) -> str:
-    # The address of the connection. Headers like X-Forwarded-For can contain anything.
-    return request.client.host if request.client else ""
+    """Return the network address of the client, or nothing if it is not known.
+
+    Only a connection through the Unix socket has no address. Nobody but our proxy can reach the
+    socket, and the proxy replaces this header. On a port, the header can contain anything.
+    """
+    if request.client:
+        return request.client.host
+    addresses = request.headers.getlist("x-forwarded-for")
+    return addresses[0] if len(addresses) == 1 else ""
 
 
 Database = Annotated[ConnectionPool, Depends(_pool)]
