@@ -69,7 +69,8 @@ jobs:
       matrix:
         test:
           - test_server.sh
-          - test_https.sh
+          - test_https.sh network
+          - test_https.sh authority
           - test_browsers.sh
           - test_bosch.sh
           - test_ikea.sh

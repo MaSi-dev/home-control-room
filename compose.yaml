@@ -257,9 +257,15 @@ services:
       - api-socket:/run/api:ro
       - type: bind # the certificate authority with its key, see deploy/authority.sh
         source: ${HCR_AUTHORITY:-./authority}
-        target: /data
+        target: /authority
+        read_only: true
         bind: {create_host_path: false}
-    tmpfs: ["/config:size=1m"] # not used, but Caddy looks for it
+    tmpfs:
+      # What Caddy makes with the authority. It writes a key and its certificate one after the other, so
+      # after a power failure on a disk, they may not fit and Caddy would never start again. In memory,
+      # each start makes new ones. Phones do not notice, because they only know the authority.
+      - /data:uid=10002,gid=10002,mode=0700,size=1m
+      - /config:size=1m # not used, but Caddy looks for it
     healthcheck:
       test: [CMD, sh, /etc/caddy/healthcheck.sh]
       interval: 60s

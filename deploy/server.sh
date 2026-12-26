@@ -9,6 +9,7 @@
 #   data/installed    a link to the version that is in use
 #   data/tried        a link to the last version that wanted to change the tables, until an update works
 #   data/restoring    exists while a restore exchanges the databases
+#   data/tmp/         a private copy of a backup while it is restored
 #
 # An update or restore first prepares everything, starts it closed, and checks it. Then it changes the
 # link data/installed, which is one step that happens or does not. Before it, each error and each
@@ -36,6 +37,7 @@ VERSIONS=$ROOT/data/versions
 INSTALLED=$ROOT/data/installed
 TRIED=$ROOT/data/tried
 JOURNAL=$ROOT/data/restoring
+TEMPORARY=$ROOT/data/tmp # nothing of the user is in it, so each command may empty it
 
 # shellcheck source=deploy/collector-account.sh
 source "$ROOT/deploy/collector-account.sh"
@@ -198,8 +200,9 @@ replaced_databases() {
 }
 
 remove_replaced() {
-    local name
-    for name in $(replaced_databases); do
+    local names name
+    names=$(replaced_databases) || return 1
+    for name in $names; do
         admin_query --command="DROP DATABASE $name WITH (FORCE)"
     done
 }
@@ -212,7 +215,9 @@ rename_databases() {
 
 restore_is_pending() {
     local version
-    [[ -e $JOURNAL ]] && read -r _ version <"$JOURNAL" && [[ $version != "$(version_of "$INSTALLED")" ]]
+    [[ -e $JOURNAL ]] || return 1
+    read -r _ version <"$JOURNAL" || fail "$JOURNAL cannot be read, so it is not certain which data is right."
+    [[ $version != "$(version_of "$INSTALLED")" ]]
 }
 
 # Nobody knows how far a restore came that failed or was interrupted. So this looks.
@@ -253,8 +258,9 @@ settle() {
 }
 
 tell_about_replaced() {
-    local name
-    for name in $(replaced_databases); do
+    local names name
+    names=$(replaced_databases) || return 1
+    for name in $names; do
         echo "The active data is from a backup that was restored. The data from before that restore is"
         echo "still in the database $name. It is deleted as soon as a new version runs."
     done
@@ -273,8 +279,11 @@ check_space() {
 docker_folder() { "${DOCKER[@]}" info --format '{{.DockerRootDir}}'; }
 
 check_port() {
-    if [[ -n $(compose ps --quiet --status running caddy) ]]; then return; fi # it is ours
-    if [[ -n $(ss --listening --tcp --numeric --no-header "sport = :443") ]]; then
+    local ours used
+    { ours=$(compose ps --quiet --status running caddy) &&
+        used=$(ss --listening --tcp --numeric --no-header "sport = :443"); } ||
+        fail "cannot find out who uses the port 443. $NOTHING_CHANGED"
+    if [[ -z $ours && -n $used ]]; then
         fail "another program uses the port 443. Stop it first. $NOTHING_CHANGED"
     fi
 }
@@ -346,7 +355,7 @@ start_version() {
 
 # Each program was healthy after its start, but maybe not for long. This only looks: a command like
 # `compose up` would start a dead container again and hide the problem.
-check_version() {
+check_programs() {
     local service now
     for service in db mqtt "${PROGRAMS[@]}"; do
         now=$(state "$service")
@@ -357,7 +366,6 @@ check_version() {
     # Docker looks only every 30 seconds.
     compose exec -T api python -m home_control_room.server.api.healthcheck ||
         fail "the API does not answer any more."
-    try_proxy || fail "the proxy does not start, or cannot open the web app."
 }
 
 # An error of the proxy would otherwise only appear when nothing can be undone any more. So this starts
@@ -399,7 +407,10 @@ install_version() {
     local name
     start_version
     tables_version >"$VERSIONS/$NEW/tables"
-    check_version
+    check_programs
+    try_proxy || fail "the proxy does not start, or cannot open the web app."
+    sudo touch "$AUTHORITY/used" # from here on, it can become the one that the devices know
+    check_programs # again, because the trial takes some seconds
     point "$INSTALLED" "$NEW"
     # From here on, nothing is undone.
     open_version || fail "the server could not be opened."
@@ -408,10 +419,10 @@ install_version() {
     "${DOCKER[@]}" network rm "${PROJECT}_web" >/dev/null 2>&1 || true
     rm -f "${JOURNAL:?}" "${TRIED:?}"
     remove_replaced
-    remove_other_authorities
-    AUTHORITY=
     update_paired_collectors
     remove_remains
+    remove_other_authorities
+    AUTHORITY=
     remove_other_versions
 }
 
@@ -422,17 +433,26 @@ remove_remains() {
     "${DOCKER[@]}" image prune --force --filter label=home-control-room=server >/dev/null
 }
 
+# The folders and files that our containers use, also stopped ones. After an interruption, these can
+# belong to a version that was never installed.
+mounted_paths() {
+    local containers
+    containers=$("${DOCKER[@]}" ps --all --quiet --filter "label=com.docker.compose.project=$PROJECT") &&
+        xargs -r "${DOCKER[@]}" inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' \
+            <<<"$containers"
+}
+
 # Versions that are not in use, with their images.
 remove_other_versions() {
-    local folder name image
-    # Without an answer, nobody knows whether a container still needs one of the folders.
-    "${DOCKER[@]}" version >/dev/null 2>&1 || return 0
+    local folder name image used
+    used=$(mounted_paths) || return 0 # nobody knows, so nothing is deleted
     for folder in "$VERSIONS"/*/; do
         name=$(basename "$folder")
         image=$PROJECT-server:$name
         if [[ ! -d $folder || $name == "$(version_of "$INSTALLED")" || $name == "$(version_of "$TRIED")" ]]; then
             continue
         fi
+        if [[ $used == *"/data/versions/$name/"* ]]; then continue; fi
         # An image that a container still uses stays, and its folder too, for the next time.
         if "${DOCKER[@]}" image inspect "$image" >/dev/null 2>&1; then
             "${DOCKER[@]}" image rm "$image" >/dev/null 2>&1 || continue
@@ -515,7 +535,7 @@ PRIVATE_COPY= # of the backup that is restored
 NEW=          # the version that is being installed
 CHANGING=     # the containers are not those of the installed version
 RESTORING=    # hcr_restore may exist
-STARTED=      # see check_version
+STARTED=      # see check_programs
 NOTHING_CHANGED="Nothing was changed."
 
 # In a trap, a `return` without a number returns the error from before the trap.
@@ -548,9 +568,9 @@ trap clean_up EXIT
 # --- Files ---
 
 create_secrets() {
-    local name bytes
-    if [[ ! -e $SECRETS_DIR/db_owner_password ]] &&
-        "${DOCKER[@]}" volume inspect "${PROJECT}_db-data" >/dev/null 2>&1; then
+    local name bytes volumes
+    volumes=$("${DOCKER[@]}" volume ls --quiet) || fail "Docker does not answer."
+    if [[ ! -e $SECRETS_DIR/db_owner_password ]] && grep -qx "${PROJECT}_db-data" <<<"$volumes"; then
         fail "there is already a database, but its passwords are missing in $SECRETS_DIR."
     fi
     install -d -m 0700 "$ROOT/secrets" "$SECRETS_DIR"
@@ -712,37 +732,45 @@ save_before_update() {
 
 # A copy without the key, at a place that the user can reach from another computer.
 certificate() {
-    local folder file=$ROOT/data/certificate/home-control-room.crt
+    local folder name dates fingerprint file=$ROOT/data/certificate/home-control-room.crt
     require_installation
-    folder=$(current_authority)
+    folder=$(current_authority) || exit 1
     { [[ -n $folder ]] && sudo test -e "$folder/root.crt"; } ||
         fail "there is no certificate yet. Run: deploy/server.sh install"
     install -d -m 0700 "$ROOT/data" "$ROOT/data/certificate"
-    sudo cat "$folder/root.crt" | openssl x509 -out "$file"
+    # Through cat, because openssl does not notice a full disk.
+    { sudo cat "$folder/root.crt" | openssl x509 | cat >"$file" && name=$(authority_name "$folder") &&
+        dates=$(certificate_info "$folder" -startdate -enddate) &&
+        fingerprint=$(authority_fingerprint "$folder"); } || fail "the certificate could not be copied."
     cat <<TEXT
 Certificate for your devices: $file
-Only valid for:               $(authority_name "$folder")
-$(certificate_info "$folder" -startdate -enddate | sed 's/^notBefore=/Valid from:                   /
-    s/^notAfter=/Valid until:                  /')
+Only valid for:               $name
+$(sed 's/^notBefore=/Valid from:                   /; s/^notAfter=/Valid until:                  /' <<<"$dates")
 SHA-256 fingerprint:
-  $(authority_fingerprint "$folder")
+  $fingerprint
 
 It contains no secret. How to install it: docs/guides/phone.en.md or phone.de.md
 TEXT
 }
 
 backup_authority() {
-    local folder file=${1:-$ROOT/data/authority-$(date +%Y%m%d-%H%M%S).pem}
+    local folder password again file=${1:-$ROOT/data/authority-$(date +%Y%m%d-%H%M%S).pem}
     require_installation
     [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
     [[ ! -e $file && ! -L $file ]] || fail "$file already exists."
-    folder=$(current_authority)
+    folder=$(current_authority) || exit 1
     { [[ -n $folder ]] && sudo test -e "$folder/root.key"; } ||
         fail "there is no certificate authority yet."
     UNFINISHED_BACKUP=$(mktemp "$file.unfinished.XXXXXX") || fail "cannot create $file."
     echo "Choose a password for the file, with at least 5 words. Without it, the file is useless."
-    write_authority_backup "$folder" >"$UNFINISHED_BACKUP" || fail "the backup failed."
-    sync
+    IFS= read -r -s -p "Password: " password <&3 || fail "no password."
+    echo
+    IFS= read -r -s -p "Repeat the password: " again <&3 || fail "no password."
+    echo
+    [[ $password == "$again" ]] || fail "the passwords are different."
+    ((${#password} >= 12)) || fail "the password needs at least 12 characters."
+    write_authority_backup "$folder" "$UNFINISHED_BACKUP" "$password" ||
+        fail "the backup could not be written, or not be read again. Is the disk full?"
     mv --no-target-directory --update=none-fail "$UNFINISHED_BACKUP" "$file" ||
         fail "$file already exists."
     UNFINISHED_BACKUP=
@@ -754,6 +782,8 @@ restore_authority() {
     require_installation
     only_one_at_a_time
     [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
+    find_docker
+    require_certainty
     set_hostname
     read_authority_backup "$1" "$(setting HCR_HOSTNAME)"
     install_server
@@ -770,6 +800,8 @@ replace_authority() {
         read -r -p "Type yes to continue: " answer <&3 || true
         [[ ${answer:-} == yes ]] || fail "stopped. Nothing was changed."
     fi
+    find_docker
+    require_certainty
     set_hostname
     make_authority "$(setting HCR_HOSTNAME)"
     install_server
@@ -825,9 +857,10 @@ write_backup() {
 # Files of commands that were killed. Only names that this script gives, and no links.
 remove_temporary_files() {
     local own='(before-update-)?[0-9]{8}-[0-9]{6}\.tar\.gz\.unfinished'
+    rm -rf "${TEMPORARY:?}"
     if [[ ! -d $BACKUPS ]]; then return; fi
     find "$BACKUPS" -maxdepth 1 -type f -regextype posix-extended \
-        -regex ".*/($own|restoring)\.[A-Za-z0-9]{6}" -delete
+        -regex ".*/$own\.[A-Za-z0-9]{6}" -delete
 }
 
 backup() {
@@ -863,9 +896,9 @@ restore() {
     only_one_at_a_time
     find_docker
     # From now on only this copy, which nobody else changes. So what was checked is what is loaded.
-    install -d -m 0700 "$ROOT/data" "$BACKUPS"
-    check_space "$BACKUPS" $(($(stat --dereference --format=%s "$file") + 10000000))
-    PRIVATE_COPY=$(mktemp "$BACKUPS/restoring.XXXXXX") || fail "cannot create a file in $BACKUPS."
+    install -d -m 0700 "$ROOT/data" "$TEMPORARY"
+    check_space "$TEMPORARY" $(($(stat --dereference --format=%s "$file") + 10000000))
+    PRIVATE_COPY=$(mktemp "$TEMPORARY/restore.XXXXXX") || fail "cannot create a file in $TEMPORARY."
     cat "$file" >"$PRIVATE_COPY" || fail "$file cannot be copied. $NOTHING_CHANGED"
     create_secrets # an older version can need others
     prepare_version
@@ -917,7 +950,8 @@ uninstall() {
         sudo rm -rf "${AUTHORITIES:?}"
     else
         compose down --remove-orphans
-        remove_other_authorities # as long as the link says which one is right
+        # As long as the link says which one is right.
+        if is_installed; then remove_other_authorities || echo "All certificate authorities stay."; fi
     fi
     # If a restore is not complete, the next install needs the journal.
     if [[ -n $delete_data ]] || ! restore_is_pending; then rm -f "${JOURNAL:?}"; fi

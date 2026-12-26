@@ -243,6 +243,12 @@ test_failed_restores() {
         expect "it noticed it" says "api stopped, was started again"
         old_data_is_back
     done
+    for action in stop restart; do
+        refuse "a restore during whose last check the worker does a $action fails" before "caddy run" \
+            "sudo /usr/bin/docker $action $(container worker)" restore "$BACKUPS/first.tar.gz" --yes
+        expect "it noticed it" says "worker stopped, was started again"
+        old_data_is_back
+    done
     in_docker stop "$(container worker)" >/dev/null
     reading test_waiting 1 | publish
     refuse "a restore whose API stops after the start of the worker fails" before "exec -T api" \
@@ -286,7 +292,7 @@ test_failed_restores() {
     expect "the web app is open" web_app_answers
     expect "nothing is left behind" test "$(databases) $(versions)" = "hcr 1 1"
 }
-private_copy_exists() { compgen -G "$BACKUPS/restoring.??????" >/dev/null; }
+private_copy_exists() { compgen -G "$CHECKOUT/data/tmp/*" >/dev/null; }
 
 test_interruptions() {
     echo "== Interrupted before the restore is final"
@@ -302,6 +308,14 @@ test_interruptions() {
         expect "nothing is left behind" test "$(databases) $(versions)" = "hcr 1 1"
         refuse "also no copy of the file" private_copy_exists
     done
+
+    echo "== A command that changes nothing after an interruption"
+    interrupted KILL "self_test api" install
+    refuse "a file that is no backup" quietly script restore "$CHECKOUT/README.md" --yes
+    in_docker restart "$(container mqtt)" >/dev/null
+    expect "the broker of the interrupted update still has its files" wait_for 60 healthy mqtt
+    expect "install works" quietly script install
+    expect "nothing is left behind" test "$(databases) $(versions)" = "hcr 1 1"
 
     echo "== Docker fails, also on the way back"
     local command
@@ -325,13 +339,13 @@ test_interruptions() {
     refuse "nobody can save data that is not final" quietly script backup
     expect "it says why" says "an earlier restore was interrupted"
     refuse "the status says it too" quietly script status
-    echo "keep" >"$BACKUPS/restoring.notes"
+    echo "keep" >"$BACKUPS/restoring.backup"
     break_worker
     refuse "an install that fails" quietly script install
     repair_worker
     expect "it says what happened" says "An earlier restore was interrupted before it was complete"
     old_data_is_back
-    expect "a file of the user is still there" grep -q keep "$BACKUPS/restoring.notes"
+    expect "a file of the user is still there" grep -q keep "$BACKUPS/restoring.backup"
 
     break_worker
     interrupted KILL "RENAME TO hcr_restore" restore "$BACKUPS/first.tar.gz" --yes

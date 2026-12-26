@@ -448,15 +448,31 @@ yourself out.**
    sudo ufw default deny incoming
    sudo ufw default allow outgoing
    sudo ufw show added
+   ```
+
+   `show added` must show the rule for port 22 with your network. Nothing is blocked yet.
+
+3. **Check that this rule fits your computer.** Your connection can use IPv6 or another network, and
+   then it would be blocked. So keep it open, and make a second one from your computer with IPv4:
+
+   ```sh
+   ssh -4 USER@PI
+   echo $SSH_CONNECTION
+   ```
+
+   The first address in the answer is the one of your computer. It must be in your network: if that ends
+   with `.0/24`, the first three numbers must be the same. **If they are different, or if `ssh -4` does not
+   work, do not go on.** First correct the rule, or connect a screen and a keyboard to the Pi.
+
+4. Turn the firewall on in the first connection:
+
+   ```sh
    sudo ufw enable
    ```
 
-   Look at the output of `show added` before the last command: the rule for port 22 must be there, with
-   your network.
-
-3. **Keep this SSH connection open** and try a second one from your computer: `ssh -4 USER@PI`.
-   If it does not work, run `sudo ufw disable` in the first one.
-4. `sudo ufw status verbose` must show `Default: deny (incoming)` and only your two rules.
+5. Keep both connections open and make a third one with `ssh -4 USER@PI`. If it does not work, turn the
+   firewall off again: `sudo ufw disable` in an open connection, or with a screen and a keyboard.
+6. `sudo ufw status verbose` must show `Default: deny (incoming)` and only your two rules.
 
 - The rules are for IPv4. With only `ssh`, your computer may try IPv6 first and wait a while.
 - The name `raspberrypi.local` keeps working, because ufw lets these questions (mDNS) through.
@@ -508,7 +524,8 @@ At the first installation, the Pi creates its own certificate authority. Its **c
 devices and is no secret. Its **key** stays in `/var/lib/home-control-room/authorities`, where only root and
 the container of `caddy` can read it. With this key, somebody in your network could pretend to be your Pi, but
 no other website: the certificate is valid only for the name of the Pi. It ends after 10 years. The
-certificates that `caddy` makes with it last some hours or days, and it renews them by itself.
+certificates that `caddy` makes with it last some hours or days. They are only in memory, and `caddy` makes
+new ones after each start. Your devices do not notice this.
 
 - **Save the key,** so that your devices do not need a new certificate after a broken SD card. The command
   asks for a password and encrypts the file with it. Keep the file and the password at two different places:
@@ -896,7 +913,8 @@ tests/deploy/in_throwaway_system.sh test_update.sh updates
 tests/deploy/in_throwaway_system.sh test_update.sh restores
 tests/deploy/in_throwaway_system.sh test_update.sh interruptions
 tests/deploy/in_throwaway_system.sh test_update.sh old-port
-tests/deploy/in_throwaway_system.sh test_https.sh
+tests/deploy/in_throwaway_system.sh test_https.sh network
+tests/deploy/in_throwaway_system.sh test_https.sh authority
 tests/deploy/in_throwaway_system.sh test_browsers.sh
 tests/deploy/in_throwaway_system.sh test_bosch.sh
 tests/deploy/in_throwaway_system.sh test_ikea.sh

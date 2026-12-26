@@ -97,7 +97,7 @@ stored() { # stored ROOM COUNT
     [[ $(query "SELECT count(*) FROM readings JOIN rooms ON rooms.id = room_id WHERE name = '$1'") == "$2" ]]
 }
 # The folder with the certificate authority of the installed version.
-authority() { sed -n 's/^HCR_AUTHORITY=//p' "$CHECKOUT/data/installed/.env"; }
+authority() { sed -n 's/^HCR_AUTHORITY=//p' "$CHECKOUT/data/installed/.env" | tail -n 1; }
 # api ADDRESS METHOD PATH [COOKIE [BODY]]   prints the status, and the cookie of a login
 # An address with a port has no HTTPS. Without a port, it is the real server, and only its own
 # certificate authority is trusted. More settings:

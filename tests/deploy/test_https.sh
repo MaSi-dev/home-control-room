@@ -3,6 +3,9 @@
 # test_server.sh, it needs a throwaway Debian 13 system and must NEVER run on the real Pi: it changes
 # the firewall.
 #
+# Usage: test_https.sh network|authority. The parts need separate systems, so that they can run at the
+# same time.
+#
 # Two network namespaces play other computers: "home" with two addresses in the home network, and
 # "internet" with a public address. Both know the way to the containers, like a neighbour who tries it.
 
@@ -10,6 +13,7 @@ set -euo pipefail
 
 # shellcheck source=tests/deploy/helpers.sh
 source "$(dirname "${BASH_SOURCE[0]}")/helpers.sh"
+PART=${1:?network or authority}
 AUTHORITIES=/var/lib/home-control-room/authorities
 PI=192.168.77.1
 PHONE=192.168.77.2
@@ -223,11 +227,38 @@ test_login_limit() {
 fingerprint() { sudo openssl x509 -in "$(authority)/root.crt" -noout -fingerprint -sha256 | cut -d= -f2; }
 in_terminal() { quietly python3 "$REPO/tests/support/terminal.py" "$@"; }
 authorities() { find "$AUTHORITIES" -mindepth 1 -maxdepth 1 | wc -l; }
+# The files in the memory of the running proxy.
+derived() { in_docker exec "$(container caddy)" find /data -name "$1"; }
 trusted_with() { # trusted_with FILE   whether a phone with this certificate can open the web app
     openssl s_client -connect 127.0.0.1:443 -servername "$ADDRESS" -verify_hostname "$ADDRESS" \
         -CAfile "$1" -verify_return_error </dev/null >/dev/null 2>&1
 }
 set_name() { sed -i "s/^HCR_HOSTNAME=.*/HCR_HOSTNAME=$1/" "$CHECKOUT/.env"; }
+
+test_broken_derived_files() {
+    echo "== A power failure while the proxy writes its own certificates"
+    local file key
+    quietly script certificate
+    key=$(derived intermediate.key)
+    # Without a certificate for the server, as at the first start. An existing one would hide the problem.
+    openssl ecparam -name prime256v1 -genkey -noout |
+        in_docker exec -i "$(container caddy)" sh -c "cat >'$key' && rm -r /data/caddy/certificates"
+    restart_after_power_failure
+    expect "it starts with a key that did not fit" wait_for 60 healthy caddy
+    for file in intermediate.key intermediate.crt; do
+        in_docker exec "$(container caddy)" rm "$(derived "$file")"
+        restart_after_power_failure
+        expect "it starts after $file was missing" wait_for 60 healthy caddy
+    done
+    expect "the phones notice nothing" \
+        trusted_with "$CHECKOUT/data/certificate/home-control-room.crt"
+    refuse "the proxy cannot change the certificate authority" \
+        in_docker exec "$(container caddy)" touch /authority/file
+}
+restart_after_power_failure() {
+    in_docker kill "$(container caddy)" >/dev/null
+    in_docker start "$(container caddy)" >/dev/null
+}
 
 test_certificate() {
     echo "== The certificate"
@@ -276,6 +307,22 @@ test_replace_authority() {
         <(grep -v ENCRYPTED "$file")
     refuse "an existing file is not replaced" in_terminal -- \
         "$CHECKOUT/deploy/server.sh" backup-authority "$file"
+    refuse "two different passwords" in_terminal "$password" "$password!" -- \
+        "$CHECKOUT/deploy/server.sh" backup-authority "$WORK/other.pem"
+    refuse "a short password" in_terminal short short -- \
+        "$CHECKOUT/deploy/server.sh" backup-authority "$WORK/other.pem"
+    refuse "without a space for the whole file" in_terminal "$password" "$password" -- \
+        bash -c 'ulimit -f 1; exec "$@"' bash \
+        "$CHECKOUT/deploy/server.sh" backup-authority "$WORK/other.pem"
+    sudo install -d "$WORK/full"
+    sudo mount -t tmpfs -o size=4k,mode=0777 full "$WORK/full"
+    head -c 4096 /dev/zero >"$WORK/full/file"
+    refuse "on a full disk" in_terminal "$password" "$password" -- \
+        "$CHECKOUT/deploy/server.sh" backup-authority "$WORK/full/other.pem"
+    refuse "it does not say that it is saved" says "Saved"
+    refuse "it leaves nothing behind" compgen -G "$WORK/full/other.pem*"
+    refuse "nowhere" compgen -G "$WORK/other.pem*"
+    sudo umount "$WORK/full"
 
     refuse "a new one needs a confirmation" quietly script replace-authority </dev/null
     echo "}" >>"$CHECKOUT/deploy/caddy/Caddyfile"
@@ -304,7 +351,7 @@ test_replace_authority() {
     expect "it says which one to remove" says "Its SHA-256 fingerprint: $second"
     expect "restore it once more" in_terminal "$password" -- \
         "$CHECKOUT/deploy/server.sh" restore-authority "$file"
-    refuse "nobody should remove the certificate that is in use" says "Remove the old one"
+    refuse "nobody should remove the certificate that is in use" says "remove it there"
     expect "there is only one" test "$(authorities)" = 1
 
     set_name other.example
@@ -326,7 +373,6 @@ install_as() { set_name "$1" && quietly script install; }
 test_interrupted_replacement() {
     echo "== Interrupted before the new certificate authority is final"
     local first step old=$WORK/old.crt new=$CHECKOUT/data/certificate/home-control-room.crt
-    install_interrupter
     first=$(fingerprint)
     quietly script certificate
     cp "$new" "$old"
@@ -338,7 +384,7 @@ test_interrupted_replacement() {
         expect "the certificate is still the old one" quietly script certificate
         expect "it says so" says "$first"
         expect "install repairs it" quietly script install
-        expect "it says what happened" says "Removed a certificate authority that was never in use"
+        expect "it says what happened" says "Deleting a certificate authority"
         expect "the phones work again" trusted_with "$old"
         expect "nothing is left behind" test "$(authorities)" = 1
     done
@@ -365,14 +411,54 @@ test_interrupted_replacement() {
         expect "both are still there" test "$(authorities)" = 2
         expect "install finishes it" quietly script install
         expect "it says that the devices need another certificate" \
-            says "The server has another certificate authority now"
+            says "The right one for all devices"
         expect "and which one to remove" says "Its SHA-256 fingerprint: $first"
         expect "only the new one is left" test "$(authorities)" = 1
-        refuse "it does not say this again" says_after_install "another certificate authority"
+        refuse "it does not say this again" says_after_install "Deleting a certificate authority"
         refuse "the old certificate is not enough" trusted_with "$old"
         quietly script certificate
         expect "the new one is" trusted_with "$new"
     done
+}
+
+# An error must never look like "there is no authority", or the script deletes the right one.
+test_uncertain_authority() {
+    echo "== It is not certain which certificate authority is the right one"
+    local installed second
+    interrupted KILL "network rm" replace-authority --yes
+    installed=$(authority)
+    second=$(find "$AUTHORITIES" -mindepth 1 -maxdepth 1 ! -path "$installed")
+    both_are_there() { [[ -d $installed && -d $second ]]; }
+
+    chmod 000 "$CHECKOUT/data/installed/.env"
+    refuse "settings that cannot be read" quietly script install
+    expect "nothing was deleted" both_are_there
+    expect "it says why" says "it is not certain which certificate authority"
+    refuse "also for a new authority" quietly script replace-authority --yes
+    refuse "also for the certificate" quietly script certificate
+    expect "nothing was deleted" both_are_there
+    chmod 600 "$CHECKOUT/data/installed/.env"
+    cp "$CHECKOUT/data/installed/.env" "$WORK/settings-of-installed"
+    sed -i "/^HCR_AUTHORITY=/d" "$CHECKOUT/data/installed/.env"
+    refuse "settings without the authority" quietly script install
+    expect "nothing was deleted" both_are_there
+    cp "$WORK/settings-of-installed" "$CHECKOUT/data/installed/.env"
+    mv "$CHECKOUT/data/installed" "$WORK/link"
+    refuse "two that were used, and no installed version" quietly script install
+    expect "it says why" says "there are several"
+    ln -s versions/missing "$CHECKOUT/data/installed"
+    refuse "a version that is gone" quietly script install
+    expect "nothing was deleted" both_are_there
+    mv --no-target-directory "$WORK/link" "$CHECKOUT/data/installed"
+
+    in_docker create --name other --label "com.docker.compose.project=$PROJECT" \
+        --volume "$second:/x" "$(in_docker inspect -f '{{.Config.Image}}' "$(container api)")" >/dev/null
+    expect "install finishes the replacement" quietly script install
+    expect "but it keeps a folder that a container uses" both_are_there
+    in_docker rm other >/dev/null
+    expect "until the container is gone" quietly script install
+    refuse "then it is deleted" test -e "$second"
+    expect "the installed one stays" test "$(authority) $(authorities)" = "$installed 1"
 }
 says_after_install() { quietly script install && says "$1"; }
 
@@ -382,6 +468,13 @@ test_uninstall() {
     before=$(fingerprint)
     quietly script uninstall
     expect "the authority is still there" test "$(authorities)" = 1
+    # shellcheck disable=SC2016 # the variables are those of the new program
+    printf '#!/bin/bash\n[[ $1 != find ]] || exit 1\nexec /usr/bin/sudo "$@"\n' >"$WORK/bin/sudo"
+    chmod +x "$WORK/bin/sudo"
+    refuse "an error while looking for it" quietly env PATH="$WORK/bin:$PATH" \
+        "$CHECKOUT/deploy/server.sh" install
+    rm "$WORK/bin/sudo"
+    expect "does not look like there is none" test "$(authorities)" = 1
     expect "install again" quietly script install
     expect "the phones do not need a new certificate" test "$(fingerprint)" = "$before"
     quietly script uninstall --delete-data
@@ -394,16 +487,22 @@ git clone --quiet "$REPO" "$CHECKOUT"
 expect "install the server" quietly script install
 expect "it says the address" says "https://$ADDRESS"
 expect "other users of the Pi cannot read .env" test "$(stat -c %a "$CHECKOUT/.env")" = 600
-ADMIN_PASSWORD="invented admin word"
-expect "create a user" in_terminal alex Alex "$ADMIN_PASSWORD" "$ADMIN_PASSWORD" \
-    -- "$CHECKOUT/deploy/server.sh" create-admin
-create_networks
-test_without_firewall
-test_proxy
-test_login_limit
-test_firewall
-test_certificate
-test_interrupted_replacement
-test_replace_authority
-test_uninstall
-echo "All tests of HTTPS passed in $SECONDS seconds."
+if [[ $PART == network ]]; then
+    ADMIN_PASSWORD="invented admin word"
+    expect "create a user" in_terminal alex Alex "$ADMIN_PASSWORD" "$ADMIN_PASSWORD" \
+        -- "$CHECKOUT/deploy/server.sh" create-admin
+    create_networks
+    test_without_firewall
+    test_proxy
+    test_login_limit
+    test_firewall
+else
+    install_interrupter
+    test_certificate
+    test_broken_derived_files
+    test_uncertain_authority
+    test_interrupted_replacement
+    test_replace_authority
+    test_uninstall
+fi
+echo "All tests of the part $PART passed in $SECONDS seconds."

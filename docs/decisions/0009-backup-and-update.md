@@ -20,7 +20,8 @@ The commands are in the [README](../../README.md#backup-and-restore).
    get lost.
 3. **Check:** each program tries its rights. At the end, all containers must still be the ones that were
    started, without a restart in between, and healthy. The proxy starts for a moment in a container without
-   a network, with its real settings and certificate, and opens the web app from inside.
+   a network, with its real settings and certificate, and opens the web app from inside. After that, the
+   containers are checked once more, because a program can stop while the proxy is tried.
 4. **Commit:** the link `data/installed` changes to the new version, which is one step. Before it, every
    error and interruption leads back. After it, nothing is undone. The exception is an update that
    already changed the tables: then the server stays stopped until the user decides.
