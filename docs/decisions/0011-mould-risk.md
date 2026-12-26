@@ -107,16 +107,18 @@ before the change (3.5 ms both).
   20 °C, 3 % more are 4 % more at the spot. So near a limit, the risk can be one level wrong.
 - **One day** is a short time, and the source for the 12 hours speaks of five days [7]. So "high" is an early
   sign, and says nothing about whether there is mould.
-- **The hours** are counted back from now, and not from the full hour. So near a limit, their number can
-  change by one from minute to minute.
+- **The hours** are counted back from now, and not from the full hour. So the same reading can move into
+  another hour a minute later. If several hours are near 80 %, their number can change by more than one at
+  once, and with it the risk. In a test, 12 damp hours became 10, and "high" became "medium".
 - Rooms without an outside wall have no such cold spot. A sensor on a balcony gets a risk too, which
   means nothing there.
 - The standards themselves cost money. We know what they say from the public sources below.
 
 ## Sources
 
-1. O. Alduchov, R. Eskridge: Improved Magnus' form approximation of saturation vapor pressure, 1996.
-   [Report](https://www.osti.gov/biblio/548871), formula "AEKR", table III.
+1. O. Alduchov, R. Eskridge: Improved Magnus' form approximation of saturation vapor pressure. Journal of Applied
+   Meteorology 35, 1996, page 601. We used the free [report](https://www.osti.gov/biblio/548871) of 1997 with
+   the same title, formula "AEKR", table III.
 2. HyperPhysics, Georgia State University:
    [Saturated vapor pressure and density](http://hyperphysics.phy-astr.gsu.edu/hbase/Kinetic/watvap.html)
 3. Umweltbundesamt:
