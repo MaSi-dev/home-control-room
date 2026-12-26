@@ -20,9 +20,9 @@ RANGES = {
     "30d": Range(timedelta(days=30), timedelta(hours=2)),
 }
 
-# One search per room, because the primary key of the readings starts with the room. The worker
-# accepts times up to 5 minutes in the future. Later ones are from a time in which the clock was
-# wrong, and would hide everything that is new.
+# One search per room, because the primary key of the readings starts with the room. Clocks may
+# differ by 5 minutes. Readings from later are from a time in which the clock was wrong, and would
+# hide everything that is new.
 _ROOMS = """
     SELECT id, name, measured_at, temperature::float8, humidity::float8, battery, rssi,
         CASE WHEN last_rejected_at <= now() + interval '5 minutes' THEN last_rejected_at END

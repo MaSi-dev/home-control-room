@@ -359,6 +359,22 @@ def test_a_wrong_time_does_not_stop_the_tickets_for_long(app, owner, now, add, s
     assert found(owner, now) == [(-1, None, 70)]
 
 
+def test_readings_from_the_future_never_count_after_the_clock_was_steady(
+    app, owner, now, add, set_clock
+):
+    """The worker stored them while the clock was wrong, but the check never saw that time."""
+    add((-YEAR, -YEAR - 60, 70), (3, 0, 50), (-4, -4, 50))
+    marked = "SELECT count(*), min(measured_at) FROM readings WHERE clock_was_wrong"
+    check_all(app)
+    assert owner.execute(marked).fetchone() == (0, None)  # the clock can still be corrected
+    check_steady(app, batch=2)
+    # The reading in 4 minutes is normal, because clocks differ a little.
+    assert owner.execute(marked).fetchone() == (61, now + timedelta(minutes=YEAR))
+    set_clock(YEAR + 70)
+    check_all(app)
+    assert found(owner, now) == []
+
+
 def test_a_small_correction_of_the_clock_loses_nothing(app, owner, now, add, set_clock):
     add((25, 0, 70))
     check_all(app)

@@ -8,6 +8,7 @@ Date: 2026-12-25. Status: proposed by the lead developer, open for the Product O
 | The collector uses a Unix socket, a file, to reach the broker | Its service keeps running without any network access | Open a port on the Pi |
 | PostgreSQL 18 | Also fits tickets, users and the audit log of later steps | SQLite, a special time series database |
 | A reading is confirmed only after the commit | An outage of the database loses nothing | Keep readings in the memory of the worker |
+| Until the clock was not set for an hour, the worker also stores readings that seem to be too old or from the future. Later it skips them. Only a time before 2020 or after 2099 is always wrong | After a start without network, the clock of a Pi can be behind by days. Then the readings that waited in the broker seem to be from the future, but they are right | Leaving them in the broker, which would hold back the new ones |
 | Room and time are the primary key | A message that arrives twice is stored once | Look for duplicates in the program |
 | Numbered SQL files and a small runner of our own | About 100 lines, no ORM, no big dependency | SQLAlchemy, Alembic |
 | Two database roles, rights for each table by name | A bug in a program cannot change the tables. The audit log can become append-only | One role for everything |
@@ -23,6 +24,9 @@ Details that are easy to break:
 - The worker subscribes before it opens the database. A new broker drops messages until then.
 - A restore fills and migrates a second database. Two renames in one transaction replace the
   real one at the end.
+- Everything that reads readings must ignore those from more than 5 minutes in the future. If they are
+  still in the future when the clock was not set for an hour, they never count for tickets, see
+  [0006](0006-humidity-tickets.md).
 - Old readings are deleted only after the clock was not set for an hour. A clock that is already
   wrong when the worker starts, and stays wrong for an hour, is not noticed.
 

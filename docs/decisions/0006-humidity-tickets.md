@@ -13,6 +13,7 @@ for 30 minutes, with limits per room. The exact rules are in
 | This time is stored after each check with new readings, one small change per room and minute | Otherwise changed limits or late readings could change what was already decided | Store it only every 5 minutes |
 | The worker checks one room at a time, and takes new messages in between | A room that is locked delays them by 0.2 seconds at most | A second thread |
 | After the clock was set back, the check waits. When the clock was not set for an hour, it marks all readings from the future as wrong and goes on | At first, nobody can know which time is wrong. After a start without network, it is often the new one, and is soon corrected | A fixed limit in minutes, or deleting the readings |
+| The same happens to readings that are more than 5 minutes ahead, also if the clock was never set back | The worker stores them while it does not trust the clock, see [0001](0001-storage.md). They must not open a ticket when their time really comes | Refusing them, which could lose right readings |
 | A room with old readings that were not checked keeps them | Deleting could remove a series before it opened a ticket | Delete them anyway |
 | The highest humidity is read again once, when the ticket opens and when it closes | It includes older parts of the series and late readings | Read all readings of the ticket each minute |
 | A gap of 10 minutes ends a series, as for a silent sensor | Nobody knows what happened in the gap | Assume that nothing changed |

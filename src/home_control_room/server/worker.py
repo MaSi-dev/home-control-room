@@ -40,6 +40,7 @@ from home_control_room.server.readings import (
     Rejection,
     parse,
     parse_rejection,
+    problem_with_time,
 )
 from home_control_room.server.store import ReadingStore
 
@@ -52,7 +53,7 @@ HEALTHY_FILE = Path("/tmp/healthy")  # noqa: S108 - a private folder in the cont
 CHECK_INTERVAL = 30.0  # seconds
 HUMIDITY_INTERVAL = 60.0  # seconds
 CLEANUP_INTERVAL = 24 * 3600.0  # seconds
-STEADY_TIME = 3600.0  # seconds without a change of the clock before old readings are deleted
+STEADY_TIME = 3600.0  # seconds without a change of the clock before it is trusted
 MAX_CLOCK_CHANGE = 60.0  # seconds; smaller corrections are normal
 SUBSCRIBE_TIMEOUT = 30.0  # seconds
 MAX_BATCH = 100  # messages in one transaction
@@ -163,12 +164,12 @@ class Worker:
     ) -> None:
         while not self._stop.is_set():
             self._receive(client, messages)
+            clock_is_steady = self._clock.is_steady(self._utc_now(), self._monotonic())
             if messages:
-                self._save(store, messages)
+                self._save(store, messages, clock_is_steady)
                 for message in messages:
                     client.ack(message.mid, message.qos)
                 messages.clear()
-            clock_is_steady = self._clock.is_steady(self._utc_now(), self._monotonic())
             self._maintain(store, clock_is_steady)
             self._check_humidity(store, clock_is_steady)
 
@@ -224,15 +225,30 @@ class Worker:
             self._loop(client, timeout)
             timeout = 0.0
 
-    def _save(self, store: ReadingStore, messages: list[MQTTMessage]) -> None:
-        """Store all valid messages. The others are logged and must not come back."""
+    def _save(
+        self, store: ReadingStore, messages: list[MQTTMessage], clock_is_steady: bool
+    ) -> None:
+        """Store all valid messages. The others are logged and must not come back.
+
+        After a start without network, the clock can be behind by days. Then right readings that
+        waited in the broker seem to be from the future. So until the clock was steady for a
+        while, their time is no reason to lose them. Everything that reads them ignores the
+        future, and the deletion of old readings also waits for a steady clock.
+        """
         valid = []
+        now = self._utc_now()
         for message in messages:
             read = parse_rejection if message.topic.endswith(REJECTED) else parse
             try:
-                valid.append(read(message.payload, now=self._utc_now(), max_age=self._retention))
+                content = read(message.payload)
             except InvalidMessage as error:
                 logger.warning("skipping an invalid message: %s", error)
+                continue
+            problem = problem_with_time(content, now=now, max_age=self._retention)
+            if problem and clock_is_steady:
+                logger.warning("skipping a message: %s", problem)
+            else:
+                valid.append(content)
         if not valid:
             return
         try:

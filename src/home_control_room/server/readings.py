@@ -2,12 +2,16 @@
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from home_control_room.mqtt import MAX_ROOM_LENGTH, names_a_device
 
 # The clocks of the sender and the server may differ a little.
 MAX_FUTURE = timedelta(minutes=5)
+
+# No clock of this project was ever right outside of this time.
+FIRST_TIME = datetime(2020, 1, 1, tzinfo=UTC)
+END_OF_TIME = datetime(2100, 1, 1, tzinfo=UTC)
 
 
 class InvalidMessage(Exception):
@@ -32,12 +36,12 @@ class Rejection:
     rejected_at: datetime
 
 
-def parse(payload: bytes, *, now: datetime, max_age: timedelta) -> Reading:
+def parse(payload: bytes) -> Reading:
     """Return the reading in a message that a collector sent."""
     document = _document(payload)
     return Reading(
         room=_room(document),
-        measured_at=_time(document, now=now, max_age=max_age),
+        measured_at=_time(document),
         temperature=_number(document, "temperature", -100, 100),
         humidity=_number(document, "humidity", 0, 100),
         battery=_whole_number(document, "battery", 0, 100),
@@ -45,10 +49,25 @@ def parse(payload: bytes, *, now: datetime, max_age: timedelta) -> Reading:
     )
 
 
-def parse_rejection(payload: bytes, *, now: datetime, max_age: timedelta) -> Rejection:
+def parse_rejection(payload: bytes) -> Rejection:
     """Return the content of a message about rejected readings. Its reason is not stored."""
     document = _document(payload)
-    return Rejection(room=_room(document), rejected_at=_time(document, now=now, max_age=max_age))
+    return Rejection(room=_room(document), rejected_at=_time(document))
+
+
+def problem_with_time(
+    message: Reading | Rejection, *, now: datetime, max_age: timedelta
+) -> str | None:
+    """Return why the time of a message does not fit to `now`, or None.
+
+    The message can still be right, because the clock that says `now` can be wrong.
+    """
+    time = message.measured_at if isinstance(message, Reading) else message.rejected_at
+    if time > now + MAX_FUTURE:
+        return "its time is in the future"
+    if time < now - max_age:
+        return "its time is too long ago"
+    return None
 
 
 def _document(payload: bytes) -> dict:
@@ -72,7 +91,7 @@ def _room(document: dict) -> str:
     return room
 
 
-def _time(document: dict, *, now: datetime, max_age: timedelta) -> datetime:
+def _time(document: dict) -> datetime:
     text = document.get("time")
     try:
         time = datetime.fromisoformat(text)
@@ -80,10 +99,8 @@ def _time(document: dict, *, now: datetime, max_age: timedelta) -> datetime:
         raise InvalidMessage("time is not a date and time") from None
     if time.tzinfo is None:
         raise InvalidMessage("time has no time zone")
-    if time > now + MAX_FUTURE:
-        raise InvalidMessage("time is in the future")
-    if time < now - max_age:
-        raise InvalidMessage("time is too long ago")
+    if not FIRST_TIME <= time < END_OF_TIME:
+        raise InvalidMessage("time is impossible")
     return time
 
 

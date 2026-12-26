@@ -277,7 +277,8 @@ than all that were checked before, can open or close a ticket.
 - **After an interruption**, all new readings are checked in the order of their times, with the
   current limits. So a room that was too humid only in between gets a ticket that is already closed.
 - **Late readings**, from a time that was already checked, do not open or close a ticket. They only
-  count as the beginning of a series. Readings in the future wait until it is their time.
+  count as the beginning of a series. Readings in the future wait until it is their time. If the
+  clock was not set for an hour and they are still more than 5 minutes ahead, they never count.
 - **A wrong clock:** if somebody sets the clock back, the check waits until the time of the last
   checked reading comes again. If that takes longer, it goes on when the clock was not set for an
   hour. Readings from later than the time at that moment then never count.

@@ -89,7 +89,7 @@ def test_message_about_rejected_readings_makes_a_room_suspicious(resident, app):
     """From the message of the collector to the answer of the API."""
     now = datetime.now(UTC)
     message = json.dumps({"time": now.isoformat(), "room": "bedroom", "reason": "address"})
-    rejection = parse_rejection(message.encode(), now=now, max_age=timedelta(days=1))
+    rejection = parse_rejection(message.encode())
     ReadingStore(app).save([rejection])
     (room,) = resident.get("/api/rooms").json()["items"]
     assert (room["name"], room["status"], room["latest"]) == ("bedroom", "suspicious", None)

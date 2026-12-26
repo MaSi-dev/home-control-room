@@ -13,7 +13,7 @@ from decimal import Decimal
 import psycopg
 from psycopg.rows import dict_row
 
-from home_control_room.server import tickets
+from home_control_room.server import readings, tickets
 from home_control_room.server.humidity import MAX_GAP, Limits, evaluate
 
 # New readings of one room in one transaction: a week, with one reading per minute.
@@ -43,10 +43,10 @@ _READINGS_BACKWARDS = """
     SELECT measured_at, humidity FROM readings
     WHERE room_id = %s AND measured_at <= %s AND NOT clock_was_wrong ORDER BY measured_at DESC
 """
-_MARK_FUTURE_READINGS = """
+_MARK_READINGS_AFTER = """
     UPDATE readings SET clock_was_wrong = true WHERE room_id = %(room)s AND measured_at IN (
         SELECT measured_at FROM readings
-        WHERE room_id = %(room)s AND measured_at > %(now)s AND NOT clock_was_wrong
+        WHERE room_id = %(room)s AND measured_at > %(time)s AND NOT clock_was_wrong
         ORDER BY measured_at LIMIT %(batch)s
     )
 """
@@ -95,6 +95,12 @@ def check_room(
             # The clock is wrong now, or it was wrong before. Nobody can know this at once, for
             # example after a start without network, so this waits.
             return clock_is_steady and _forget_wrong_time(connection, room_id, now, batch)
+        # Readings that were stored while the clock was wrong. They must not count when their time
+        # really comes.
+        if clock_is_steady and _mark_readings_after(
+            connection, room_id, now + readings.MAX_FUTURE, batch
+        ):
+            return True
 
         # Readings can be a few minutes in the future. They wait until it is their time.
         new = connection.execute(_NEW_READINGS, [room_id, checked_until, now, batch]).fetchall()
@@ -102,14 +108,14 @@ def check_room(
             return False
         first = checked_until - limits.duration - MAX_GAP
         before = connection.execute(_READINGS_BEFORE, [room_id, first, checked_until]).fetchall()
-        readings = before + new
+        series = before + new
         episodes = evaluate(
-            readings,
+            series,
             limits,
             is_open=ticket is not None,
             checked_until=checked_until,
             only_after=tickets.last_closed_by_person(
-                connection, room_id, after=readings[0][0], until=now
+                connection, room_id, after=series[0][0], until=now
             ),
         )
         for episode in episodes:
@@ -158,11 +164,18 @@ def _forget_wrong_time(
     connection: psycopg.Connection, room_id: int, now: datetime, batch: int
 ) -> bool:
     """Go on from now, and never again use readings from the wrong time. Return as `check_room`."""
-    parameters = {"room": room_id, "now": now, "batch": batch}
-    if connection.execute(_MARK_FUTURE_READINGS, parameters).rowcount == batch:
+    if _mark_readings_after(connection, room_id, now, batch):
         return True
     _set_checked_until(connection, room_id, now)
     return False
+
+
+def _mark_readings_after(
+    connection: psycopg.Connection, room_id: int, time: datetime, batch: int
+) -> bool:
+    """Note that these readings have a wrong time. Return whether there may be more."""
+    parameters = {"room": room_id, "time": time, "batch": batch}
+    return connection.execute(_MARK_READINGS_AFTER, parameters).rowcount == batch
 
 
 def _set_checked_until(connection: psycopg.Connection, room_id: int, time: datetime) -> None:

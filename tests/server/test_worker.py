@@ -10,6 +10,7 @@ import pytest
 from support.fake_broker import wait_until
 
 from home_control_room.mqtt import SettingsError
+from home_control_room.server import humidity_check
 from home_control_room.server import worker as worker_module
 from home_control_room.server.readings import Reading, Rejection
 from home_control_room.server.store import ReadingStore
@@ -21,8 +22,8 @@ NOW = datetime(2030, 1, 1, 12, tzinfo=UTC)
 pytestmark = pytest.mark.filterwarnings("ignore:unclosed <socket:ResourceWarning")
 
 
-def message(second, room="bedroom"):
-    time = (NOW - timedelta(hours=1) + timedelta(seconds=second)).isoformat()
+def message(second, room="bedroom", *, now=NOW):
+    time = (now - timedelta(hours=1) + timedelta(seconds=second)).isoformat()
     values = {"temperature": 20.5, "humidity": 50.0, "battery": 100, "rssi": -60}
     return json.dumps({"time": time, "room": room} | values).encode()
 
@@ -378,6 +379,63 @@ def test_nothing_is_deleted_after_the_clock_was_set(start, broker, store, caplog
     assert store.limits == [clocks.utc - timedelta(days=31)]
 
 
+@pytest.mark.parametrize("wrong", [timedelta(days=-3), timedelta(days=3650)])
+def test_waiting_readings_survive_a_wrong_clock_after_a_start(start, broker, store, caplog, wrong):
+    """Without network, a Pi starts with an old time. Nobody knows this yet."""
+    rejection = json.dumps({"time": NOW.isoformat(), "room": "attic", "reason": "jump"}).encode()
+    subscribe_once(start, broker)
+    broker.deliver(message(1), b"{}", message(2))
+    broker.deliver(rejection, topic="hcr/readings/govee/rejected")
+    clocks = Clocks()
+    clocks.utc += wrong
+    start(**clocks.options())
+    wait_until(lambda: len(broker.confirmed) == 4)
+    begin = NOW - timedelta(hours=1)
+    assert [one.measured_at - begin for one in store.saved[:2]] == [
+        timedelta(seconds=1),
+        timedelta(seconds=2),
+    ]
+    assert store.saved[2:] == [Rejection("attic", NOW)]
+    assert not any("time" in text for text in caplog.messages if "invalid" in text)
+    assert store.limits == []
+
+
+def test_a_wrong_time_is_only_refused_while_the_clock_is_trusted(start, broker, store, caplog):
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: broker.subscribed)
+    after_some_messages(broker)
+
+    def saved(second, *, now):
+        """Whether the worker stores a reading from about this time."""
+        before = len(store.saved)
+        count = len(broker.confirmed)
+        broker.deliver(message(second, now=now))
+        wait_until(lambda: len(broker.confirmed) > count)
+        return len(store.saved) > before
+
+    clocks.pass_time(3500)
+    assert saved(100, now=clocks.utc + timedelta(hours=2))
+    assert saved(100, now=clocks.utc - timedelta(days=40))
+    clocks.pass_time(200)
+    assert not saved(101, now=clocks.utc + timedelta(hours=2))
+    assert not saved(101, now=clocks.utc - timedelta(days=40))
+    assert saved(101, now=clocks.utc)
+    hour = timedelta(hours=1)
+    assert saved(300, now=clocks.utc + hour)  # exactly 5 minutes ahead is normal
+    assert not saved(301, now=clocks.utc + hour)
+    texts = [text for text in caplog.messages if "skipping" in text]
+    assert texts == [
+        "skipping a message: its time is in the future",
+        "skipping a message: its time is too long ago",
+        "skipping a message: its time is in the future",
+    ]
+    # Somebody sets the clock back, and the next message comes before the worker looks at it.
+    now = clocks.utc
+    clocks.utc -= timedelta(days=3)
+    assert saved(102, now=now)
+
+
 def test_each_room_is_checked_once_a_minute(start, broker, store):
     clocks = Clocks()
     store.room_ids = [1, 2, 3]
@@ -529,6 +587,30 @@ def test_the_worker_opens_a_ticket(start_real, broker, owner, monkeypatch):
             "temperature": 20.5, "humidity": 70.0, "battery": 100, "rssi": -60}).encode()
         for minute in range(40, 0, -1)
     ])  # fmt: skip
+    wait_until(lambda: owner.execute("SELECT count(*) FROM tickets").fetchone() == (1,))
+
+
+def test_a_backlog_from_the_future_opens_its_ticket_when_the_clock_is_right_again(
+    start_real, broker, owner, monkeypatch
+):
+    """An outage with waiting readings, then a start with a clock that is two days behind."""
+    monkeypatch.setattr(worker_module, "HUMIDITY_INTERVAL", 0.01)
+    now = datetime.now(UTC)
+    owner.execute(
+        "INSERT INTO rooms (name, humidity_checked_until) VALUES ('bedroom', %s)",
+        [now - timedelta(days=4)],
+    )
+    behind = "SELECT clock_timestamp() - interval '2 days'"
+    with monkeypatch.context() as clock:
+        clock.setattr(humidity_check, "_NOW", behind)
+        start_real(utc_now=lambda: datetime.now(UTC) - timedelta(days=2))
+        wait_until(lambda: broker.subscribed)
+        for minute in range(50, 5, -1):
+            document = json.loads(message(0)) | {"humidity": 70.0}
+            document["time"] = (now - timedelta(minutes=minute)).isoformat()
+            broker.deliver(json.dumps(document).encode())
+        wait_until(lambda: len(broker.confirmed) == 45)
+        assert owner.execute("SELECT count(*) FROM tickets").fetchone() == (0,)
     wait_until(lambda: owner.execute("SELECT count(*) FROM tickets").fetchone() == (1,))
 
 
