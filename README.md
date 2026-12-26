@@ -1,11 +1,79 @@
-# home-control-room
+# Home Control Room
 
-Smart home control room on a Raspberry Pi 5, with ITSM processes and human-approved AI.
+A control room for a home, on a Raspberry Pi 5. It watches the rooms, opens a ticket when something is
+wrong, and shows everything in a web app for the phone. It handles these events like an IT department
+does: with the ITIL practices for incidents, target times and an audit log. Everything runs at home,
+without a cloud or an account.
 
-**Status:** steps 1 to 4 of the [roadmap](docs/roadmap.md). The collector reads Govee H5075
-temperature and humidity sensors. The [server](#server) stores the readings and opens a
-[ticket](#humidity-tickets) if a room is too humid. What is tested and what is open is in
-[docs/status.md](docs/status.md), and the project rules are in [AGENTS.md](AGENTS.md).
+| Overview | Room | Heating and lights | Ticket |
+|---|---|---|---|
+| ![Overview of the rooms. The bathroom is too humid and has a ticket](docs/screenshots/overview.png) | ![Charts of temperature and humidity in the bathroom](docs/screenshots/room.png) | ![Values of the heating and the state of three lights, as text](docs/screenshots/devices.png) | ![A ticket with its status, priority and target time](docs/screenshots/ticket.png) |
+
+The pictures show invented data. You can [try all of this](#try-it-without-a-pi) on your own computer with
+one command, without a Pi.
+
+## What it does
+
+- **Reads sensors and devices:** temperature and humidity from Bluetooth sensors, heating values from a
+  Bosch controller, and lights from an IKEA gateway. It can only read the devices, and tests prove it.
+- **Opens and closes tickets by itself** if a room stays too humid. People handle them in the web app, with
+  priorities, target times and comments. Every change is in the audit log.
+- **Estimates the risk of mould** for each room, says how, and gives advice about airing.
+- **Notices what is wrong with its own data:** silent sensors, imitated ones, old values and a wrong clock.
+- **Is made for the whole family:** several users with two roles, in English and German, on phones and
+  computers, with [HTTPS](#open-the-web-app) in the home network only.
+
+Planned is an AI adviser. It will only suggest: a person approves, and a separate service with fixed limits
+acts.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph devices [Devices at home]
+        govee[Govee sensors]
+        bosch[Bosch controller]
+        ikea[IKEA gateway]
+    end
+    subgraph pi [Raspberry Pi 5]
+        collectors[Collectors<br>read-only]
+        mqtt[MQTT broker<br>Mosquitto]
+        worker[Worker<br>rules and tickets]
+        db[(PostgreSQL<br>readings, tickets,<br>audit log)]
+        api[Web API<br>FastAPI]
+        caddy[Caddy<br>HTTPS]
+    end
+    phone[Web app<br>on phones and computers]
+    ai[AI adviser]
+    approval[Approval<br>by a person]
+    action[Action service<br>fixed limits]
+
+    govee -- Bluetooth --> collectors
+    bosch -- TLS --> collectors
+    ikea -- DTLS --> collectors
+    collectors --> mqtt --> worker --> db
+    db <--> api <--> caddy <--> phone
+    db -.-> ai -.-> approval -.-> action
+
+    classDef planned stroke-dasharray: 5 5
+    class ai,approval,action planned
+```
+
+Dashed parts are planned and do not exist yet.
+
+| Part | Made with |
+|---|---|
+| Collectors, worker, API | Python 3.13, FastAPI, psycopg |
+| Web app | TypeScript, Preact and Vite: about 40 KB of code, installable |
+| Operation | Docker Compose, systemd, one script to install, update, save and restore |
+| Tests | pytest, Playwright with Chromium, WebKit and Firefox, and complete installations on throwaway Debian systems in GitHub Actions |
+
+**How it is made:** a human Product Owner decides and accepts. AI agents plan, write and review the code in
+small pull requests, by [fixed rules](AGENTS.md). The reasons for each larger choice are in the
+[decision records](docs/decisions).
+
+**Status:** built and tested with simulated data. What was tested, what is open and what comes next is in
+[docs/status.md](docs/status.md) and the [roadmap](docs/roadmap.md).
 
 ## Try it without a Pi
 
@@ -763,6 +831,7 @@ This starts the app with invented rooms, tickets and users. The backend is not n
 | The same with the browser of the iPhone, or with Firefox | `npm run test:webkit`, `npm run test:firefox` |
 | Correct the formatting | `npm run format` |
 | Draw the icons again | `npm run icons` |
+| Take the pictures of this README again, after a build | `npm run screenshots` |
 
 The tests with WebKit and Firefox first need `npx playwright install webkit firefox`, about 600 MB on the disk.
 
