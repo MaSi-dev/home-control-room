@@ -104,14 +104,24 @@ export const en = {
     unknown: "not known",
     surface: (humidity: string) =>
       `We estimate that the air at a cold spot of the wall had a humidity of about ${humidity} on average in the last 24 hours. Mould can grow there from about 80%, and more rarely from 70%.`,
-    notEnough:
-      "There is not enough data yet. We need readings from at least 12 of the last 24 hours.",
+    damp: (hours: number, known: number) =>
+      `${
+        known === 24
+          ? `In ${hours} of the last 24 hours`
+          : `In ${hours} of the ${known} hours with readings`
+      }, it was 80% or more there. The longer it stays this damp, the higher the risk, even if the average is low.`,
+    missing: (known: number) =>
+      `We only have readings from ${known} of the last 24 hours. It may have been damper in the others, and then the risk can be higher.`,
+    notEnough: (known: number) =>
+      `There is not enough data yet. We need readings from at least 12 of the last 24 hours, and so far we have ${known}.`,
     notCurrent: "Right now there are no current and reliable readings for an estimate.",
     estimate:
       "This is an estimate: we do not measure the temperature of the wall. We assume a cold corner as in a newer building when it is 5 °C outside. With old, cold walls the risk can be higher. In summer and in well insulated buildings it is usually lower.",
     advice: {
       title: "What you can do",
       nothing: "You do not have to do anything special.",
+      humidNow:
+        "This risk is about the last 24 hours, while tickets for high humidity are about the last minutes.",
       look: "Look at the corners of outside walls and behind furniture.",
       expert:
         "If you see mould, or if the risk stays high for days, ask an expert or your landlord for advice.",

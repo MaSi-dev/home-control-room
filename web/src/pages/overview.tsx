@@ -47,8 +47,9 @@ export function Overview() {
   else if (old) verdict = t.overview.notCurrent;
   else if (troubled.length > 1) verdict = t.overview.attention(troubled.length);
   else if (first) verdict = t.overview.oneIssue(first.name, t.issues[first.issues[0] as Issue]);
-  // An estimate is no reason for an alarm, but "all rooms are fine" would contradict it.
-  else if (rooms.some((room) => mouldRiskOf(room, now) === "high")) verdict = t.overview.notUrgent;
+  // An estimate is no reason for an alarm, and a new sensor has none yet. But then nobody knows
+  // that all rooms are fine.
+  else if (rooms.some((room) => mouldRiskOf(room, now) !== "low")) verdict = t.overview.notUrgent;
 
   return (
     <>
