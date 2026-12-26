@@ -116,6 +116,8 @@ const username: Rule = (value) =>
 export class MockApi {
   /** Set this in a test, and every request gets this answer: 503, or no answer at all. */
   failure: "unavailable" | null = null;
+  /** For example `/api/rooms`. Requests for it get no answer, like from a very slow server. */
+  silentPath: string | null = null;
   /** For example `GET /api/rooms`, in the order of the requests. */
   readonly requests: string[] = [];
   /** A test can change these rooms, for example make a sensor silent. */
@@ -136,6 +138,7 @@ export class MockApi {
   /** Everything as at the start. */
   reset() {
     this.failure = null;
+    this.silentPath = null;
     this.requests.length = 0;
     this.rooms = structuredClone([...ROOMS]);
     this.#shift = START - Date.now();
@@ -211,6 +214,7 @@ export class MockApi {
   async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     this.requests.push(`${request.method} ${url.pathname}`);
+    if (url.pathname === this.silentPath) await new Promise(() => {});
     try {
       if (this.failure) throw new Refusal(503, this.failure);
       const { status = 200, body, headers = {} } = await this.#answer(request, url);

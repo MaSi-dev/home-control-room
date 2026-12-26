@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures.ts";
+import { expect, silenceRooms, test } from "./fixtures.ts";
 
 const plate = (page: Page, name: string) =>
   page.getByRole("listitem").filter({ has: page.getByRole("heading", { name }) });
@@ -119,7 +119,7 @@ test("the risk disappears when the sensor falls silent, even without a new answe
   await page.clock.install();
   await openAs("resident", "/#/rooms/3");
   await expect(panel(page)).toContainText("Mould risk: high");
-  await page.route("**/api/rooms", () => {}); // the next answer needs a long time
+  await silenceRooms(page, mock);
   await page.clock.runFor(50_000);
   await expect(page.getByText("Sensor silent")).toBeVisible();
   await expect(panel(page)).toContainText("Mould risk: not known");

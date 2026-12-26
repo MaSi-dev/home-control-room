@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { History, HistoryPoint, RoomList } from "../../src/api/types.ts";
-import { expect, test } from "./fixtures.ts";
+import { expect, silenceRooms, test } from "./fixtures.ts";
 
 const plot = (page: Page, name: string) => page.getByRole("slider", { name });
 const DAY = 24 * 60 * 60_000;
@@ -260,7 +260,7 @@ test("a sensor that falls silent is not now any more, even without a new answer"
   await openAs("resident", "/#/rooms/3");
   await expect(page.getByText("Sensor OK")).toBeVisible();
   await expect(chart(page, "Humidity")).toContainText("Now");
-  await page.route("**/api/rooms", () => {}); // the next answer needs a long time
+  await silenceRooms(page, mock);
   await page.clock.runFor(50_000);
   await expect(page.getByText("Sensor silent")).toBeVisible();
   await expect(chart(page, "Humidity")).not.toContainText("Now");
