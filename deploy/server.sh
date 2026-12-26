@@ -421,14 +421,19 @@ remove_remains() {
     "${DOCKER[@]}" image prune --force --filter label=home-control-room=server >/dev/null
 }
 
+# The folders and files that our containers use, also stopped ones. After an interruption, these can
+# belong to a version that was never installed.
+mounted_paths() {
+    local containers
+    containers=$("${DOCKER[@]}" ps --all --quiet --filter "label=com.docker.compose.project=$PROJECT") &&
+        xargs -r "${DOCKER[@]}" inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' \
+            <<<"$containers"
+}
+
 # Versions that are not in use, with their images.
 remove_other_versions() {
     local folder name image used
-    # After an interruption, a container can still use a file of a version that was never installed.
-    # Without an answer, nobody knows. Then nothing is deleted.
-    used=$("${DOCKER[@]}" ps --all --quiet --filter "label=com.docker.compose.project=$PROJECT") &&
-        used=$(xargs -r "${DOCKER[@]}" inspect \
-            --format '{{range .Mounts}}{{println .Source}}{{end}}' <<<"$used") || return 0
+    used=$(mounted_paths) || return 0 # nobody knows, so nothing is deleted
     for folder in "$VERSIONS"/*/; do
         name=$(basename "$folder")
         image=$PROJECT-server:$name
@@ -766,6 +771,7 @@ restore_authority() {
     only_one_at_a_time
     [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
     find_docker
+    require_certainty
     set_hostname
     read_authority_backup "$1" "$(setting HCR_HOSTNAME)"
     install_server
@@ -783,6 +789,7 @@ replace_authority() {
         [[ ${answer:-} == yes ]] || fail "stopped. Nothing was changed."
     fi
     find_docker
+    require_certainty
     set_hostname
     make_authority "$(setting HCR_HOSTNAME)"
     install_server

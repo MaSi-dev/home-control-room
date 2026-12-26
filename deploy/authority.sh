@@ -35,7 +35,7 @@ current_authority() {
                 "the link $INSTALLED and run: deploy/server.sh install"
         if [[ -n $folder ]]; then
             echo "$folder"
-            return
+            return 0 # with the number, see clean_up
         fi
         # grep says 1 if there is no such line. Then this version is from before HTTPS.
         grep -q HCR_AUTHORITY "$INSTALLED/compose.yaml" || status=$?
@@ -51,13 +51,17 @@ current_authority() {
     echo "$folder"
 }
 
+# Before the authority of an installed version is replaced. Without one, replacing it is the way out.
+require_certainty() {
+    if [[ -e $INSTALLED || -L $INSTALLED ]]; then current_authority >/dev/null; fi
+}
+
 # Delete all others, if it is certain which one is right and that no container uses them.
 remove_other_authorities() {
     local current folder mounted old
     current=$(current_authority) || return 1
     if [[ -z $current ]] || ! sudo test -f "$current/root.key"; then return 0; fi
-    mounted=$("${DOCKER[@]}" ps --all --no-trunc --format '{{.Mounts}}' \
-        --filter "label=com.docker.compose.project=$PROJECT") || return 1
+    mounted=$(mounted_paths) || return 1
     for folder in "$AUTHORITIES"/*/; do
         folder=${folder%/}
         if [[ $folder == "$current" || $mounted == *"$folder"* ]]; then continue; fi

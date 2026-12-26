@@ -240,8 +240,9 @@ test_broken_derived_files() {
     local file key
     quietly script certificate
     key=$(derived intermediate.key)
+    # Without a certificate for the server, as at the first start. An existing one would hide the problem.
     openssl ecparam -name prime256v1 -genkey -noout |
-        in_docker exec -i "$(container caddy)" sh -c "cat >'$key'"
+        in_docker exec -i "$(container caddy)" sh -c "cat >'$key' && rm -r /data/caddy/certificates"
     restart_after_power_failure
     expect "it starts with a key that did not fit" wait_for 60 healthy caddy
     for file in intermediate.key intermediate.crt; do
