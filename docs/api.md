@@ -132,10 +132,11 @@ The first of these that is true is the `status`:
 | `silent` | the latest reading is 10 minutes old or older |
 | `ok` | everything else |
 
-`latest` is always the latest accepted reading, however old. Readings and rejections more than 5
-minutes in the future come from a clock that was wrong, and do not count here. A room appears with its first
-message. If this message is about rejected readings, the room is `suspicious` and `latest` is
-`null`.
+`latest` is always the latest accepted reading, however old. Readings more than 5 minutes in the
+future come from a clock that was wrong. They are not shown here or in the charts, and
+[never count](#when-tickets-open-and-close) later. Rejections from the future are not stored. A room
+appears with its first message. If this message is about rejected readings, the room is
+`suspicious` and `latest` is `null`.
 
 `limits` are the current [humidity limits](#when-tickets-open-and-close) of the room. A new room has
 those of the example. `open_ticket` is `null` without an open ticket.
@@ -278,10 +279,12 @@ than all that were checked before, can open or close a ticket.
   current limits. So a room that was too humid only in between gets a ticket that is already closed.
 - **Late readings**, from a time that was already checked, do not open or close a ticket. They only
   count as the beginning of a series. Readings in the future wait until it is their time. If the
-  clock was not set for an hour and they are still more than 5 minutes ahead, they never count.
+  clock was not set for an hour and they are still more than 5 minutes ahead, they are marked as
+  wrong. Then no part of the API ever shows or counts them, also when their time comes. Only a new
+  reading with exactly the same time replaces them.
 - **A wrong clock:** if somebody sets the clock back, the check waits until the time of the last
   checked reading comes again. If that takes longer, it goes on when the clock was not set for an
-  hour. Readings from later than the time at that moment then never count.
+  hour. Readings from later than the time at that moment are then marked as wrong too.
 - Readings from before this function was installed do not create tickets. This is also true for rooms
   that become known later.
 

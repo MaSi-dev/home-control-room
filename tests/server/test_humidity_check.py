@@ -8,7 +8,7 @@ import psycopg
 import pytest
 
 from home_control_room.server import humidity_check, sessions, tickets
-from home_control_room.server.humidity_check import check_all, check_room
+from home_control_room.server.humidity_check import check_all, check_room, forget_wrong_times
 from home_control_room.server.migrate import load_migrations, migrate
 
 
@@ -319,10 +319,11 @@ def set_clock(monkeypatch, now):
     return set_clock
 
 
-def check_steady(connection, **options):
+def check_steady(connection):
     """As in the worker, one hour after somebody has set the clock."""
-    while check_room(connection, 1, clock_is_steady=True, **options):
-        pass
+    (now,) = connection.execute(humidity_check._NOW).fetchone()
+    forget_wrong_times(connection, now)
+    check_all(connection)
 
 
 YEAR = 365 * 24 * 60
@@ -359,7 +360,7 @@ def test_a_wrong_time_does_not_stop_the_tickets_for_long(worker_db, owner, now, 
     assert found(owner, now) == []  # it waits, because the clock can still be corrected
     marked = owner.execute("SELECT count(*) FROM readings WHERE clock_was_wrong")
     assert marked.fetchone() == (0,)
-    check_steady(worker_db, batch=2)  # marks the readings in small steps
+    check_steady(worker_db)
     assert found(owner, now) == []  # none of these is new
     set_clock(1)
     add((-1, -1, 70))
@@ -375,12 +376,45 @@ def test_readings_from_the_future_never_count_after_the_clock_was_steady(
     marked = "SELECT count(*), min(measured_at) FROM readings WHERE clock_was_wrong"
     check_all(worker_db)
     assert owner.execute(marked).fetchone() == (0, None)  # the clock can still be corrected
-    check_steady(worker_db, batch=2)
+    check_steady(worker_db)
     # The reading in 4 minutes is normal, because clocks differ a little.
     assert owner.execute(marked).fetchone() == (61, now + timedelta(minutes=YEAR))
     set_clock(YEAR + 70)
     check_all(worker_db)
     assert found(owner, now) == []
+
+
+def test_all_wrong_times_are_forgotten_or_none(worker_db, owner, now, add, set_clock, monkeypatch):
+    """If only some readings were marked, the rest could become the past while nothing runs."""
+    monkeypatch.setattr(humidity_check, "BATCH", 50)
+    for room in (1, 2):
+        add((-60, -160, 70), (0, 0, 50), room=room)
+    owner.execute("UPDATE rooms SET last_rejected_at = %s", [now + timedelta(hours=1)])
+    state = (
+        "SELECT (SELECT count(*) FROM readings WHERE clock_was_wrong), "
+        "(SELECT count(*) FROM rooms WHERE last_rejected_at IS NULL)"
+    )
+    owner.execute("REVOKE UPDATE (last_rejected_at) ON rooms FROM hcr_worker")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):  # at the very end of the work
+        forget_wrong_times(worker_db, now)
+    assert owner.execute(state).fetchone() == (0, 0)
+    owner.execute("GRANT UPDATE (last_rejected_at) ON rooms TO hcr_worker")
+    assert forget_wrong_times(worker_db, now) == 202
+    assert owner.execute(state).fetchone() == (202, 2)
+    # Then the worker is off until that time has come.
+    set_clock(200)
+    check_all(worker_db)
+    assert found(owner, now) == found(owner, now, room=2) == []
+
+
+def test_forgetting_keeps_what_is_right(worker_db, owner, now, add):
+    add((60, -5, 70))
+    rejected = now + timedelta(minutes=5)
+    owner.execute("UPDATE rooms SET last_rejected_at = %s", [rejected])
+    checked = "SELECT humidity_checked_until, last_rejected_at FROM rooms WHERE id = 1"
+    before = owner.execute(checked).fetchone()
+    assert forget_wrong_times(worker_db, now) == 0
+    assert owner.execute(checked).fetchone() == before
 
 
 def test_a_small_correction_of_the_clock_loses_nothing(worker_db, owner, now, add, set_clock):
@@ -552,7 +586,7 @@ def test_the_database_refuses_a_second_open_ticket(worker_db, owner, now, add):
     add((60, 0, 70))
     check_all(worker_db)
     with pytest.raises(psycopg.errors.UniqueViolation):
-        worker_db.execute(
+        owner.execute(
             "INSERT INTO tickets (room_id, status, opened_at, open_above, close_below, minutes, "
             "highest_humidity) VALUES (1, 'on_hold', now(), 65, 60, 30, 70)"
         )
@@ -629,6 +663,7 @@ def test_the_check_never_waits_long(worker_db, owner, now):
     for lock, step in (
         ("LOCK TABLE rooms IN ACCESS EXCLUSIVE MODE", humidity_check.room_ids),
         ("SELECT FROM rooms WHERE id = 1 FOR UPDATE", lambda worker_db: check_room(worker_db, 1)),
+        ("SELECT FROM rooms WHERE id = 2 FOR UPDATE", lambda db: forget_wrong_times(db, now)),
     ):
         with owner.transaction():
             owner.execute(lock)
@@ -648,6 +683,9 @@ def test_the_check_reads_only_the_newest_readings(worker_db, owner, now):
     )
     owner.execute("UPDATE rooms SET humidity_checked_until = now() - interval '90 seconds'")
     owner.execute("ANALYZE readings")
+    parameters = {"room": 1, "limit": now + timedelta(minutes=5)}
+    plan = owner.execute("EXPLAIN " + humidity_check._MARK_READINGS, parameters).fetchall()
+    assert "Seq Scan on readings" not in str(plan)
     for query, times in (
         (humidity_check._NEW_READINGS, ["now() - interval '90 seconds'", "now()"]),
         (humidity_check._READINGS_BEFORE, ["now() - interval '45 minutes'", "now()"]),

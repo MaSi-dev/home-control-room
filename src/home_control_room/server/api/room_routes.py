@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter
 
-from home_control_room.server import rooms, tickets
+from home_control_room.server import readings, rooms, tickets
 from home_control_room.server.api.access import Admin, Database, Resident
 from home_control_room.server.api.models import (
     History,
@@ -62,8 +62,12 @@ def get_history(room_id: int, range: HistoryRange, current: Resident, pool: Data
     with pool.connection() as connection:
         if not rooms.exists(connection, room_id):
             raise Refused("not_found", "There is no such room.")
-        start, end = rooms.period(chosen, rooms.database_time(connection))
-        points = rooms.history(connection, room_id, chosen.step, start, end)
+        now = rooms.database_time(connection)
+        start, end = rooms.period(chosen, now)
+        # The last step is not over yet, but nothing in it can be from the future.
+        points = rooms.history(
+            connection, room_id, chosen.step, start, min(end, now + readings.MAX_FUTURE)
+        )
     return History(
         range=range,
         from_=start,

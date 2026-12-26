@@ -43,13 +43,18 @@ _READINGS_BACKWARDS = """
     SELECT measured_at, humidity FROM readings
     WHERE room_id = %s AND measured_at <= %s AND NOT clock_was_wrong ORDER BY measured_at DESC
 """
-_MARK_READINGS_AFTER = """
-    UPDATE readings SET clock_was_wrong = true WHERE room_id = %(room)s AND measured_at IN (
-        SELECT measured_at FROM readings
-        WHERE room_id = %(room)s AND measured_at > %(time)s AND NOT clock_was_wrong
-        ORDER BY measured_at LIMIT %(batch)s
-    )
+_LOCK_ROOMS = """
+    SELECT id, humidity_checked_until > %(now)s FROM rooms ORDER BY id FOR NO KEY UPDATE
 """
+# One search per room, because the primary key starts with the room.
+_MARK_READINGS = """
+    UPDATE readings SET clock_was_wrong = true
+    WHERE room_id = %(room)s AND measured_at > %(limit)s AND NOT clock_was_wrong
+"""
+_FORGET_CHECKED = """
+    UPDATE rooms SET humidity_checked_until = %(now)s WHERE humidity_checked_until > %(now)s
+"""
+_FORGET_REJECTIONS = "UPDATE rooms SET last_rejected_at = NULL WHERE last_rejected_at > %(limit)s"
 
 
 @contextmanager
@@ -71,17 +76,28 @@ def check_all(connection: psycopg.Connection) -> None:
             pass
 
 
-def check_room(
-    connection: psycopg.Connection,
-    room_id: int,
-    *,
-    clock_is_steady: bool = False,
-    batch: int = BATCH,
-) -> bool:
-    """Check the new readings of one room. Return whether there may be more.
+def forget_wrong_times(connection: psycopg.Connection, now: datetime) -> int:
+    """Mark all readings from the future as wrong. They never count, also when their time comes.
 
-    `clock_is_steady` says that nobody has set the clock of this computer for a while.
+    They were stored while the clock was wrong. The caller is sure that `now` is right. This is one
+    transaction for all rooms: if only a part was marked, the rest could become the past while
+    nothing runs, and open a ticket. So it has no time limit. It returns the number of readings.
     """
+    marked = 0
+    limit = now + readings.MAX_FUTURE  # the clock of a sender may be a little ahead
+    with connection.transaction():
+        connection.execute("SET LOCAL lock_timeout = '200ms'")
+        for room_id, is_ahead in connection.execute(_LOCK_ROOMS, {"now": now}).fetchall():
+            # If the room was already checked until later than now, it has seen the wrong time.
+            parameters = {"room": room_id, "limit": now if is_ahead else limit}
+            marked += connection.execute(_MARK_READINGS, parameters).rowcount
+        connection.execute(_FORGET_CHECKED, {"now": now})
+        connection.execute(_FORGET_REJECTIONS, {"limit": limit})
+    return marked
+
+
+def check_room(connection: psycopg.Connection, room_id: int, *, batch: int = BATCH) -> bool:
+    """Check the new readings of one room. Return whether there may be more."""
     with _short_transaction(connection), connection.cursor(row_factory=dict_row) as cursor:
         room = cursor.execute(_ROOM, [room_id]).fetchone()
         limits = Limits(
@@ -93,15 +109,8 @@ def check_room(
         (now,) = connection.execute(_NOW).fetchone()
         if checked_until > now:
             # The clock is wrong now, or it was wrong before. Nobody can know this at once, for
-            # example after a start without network, so this waits.
-            return clock_is_steady and _forget_wrong_time(connection, room_id, now, batch)
-        # Readings that were stored while the clock was wrong. They must not count when their time
-        # really comes.
-        if clock_is_steady and _mark_readings_after(
-            connection, room_id, now + readings.MAX_FUTURE, batch
-        ):
-            return True
-
+            # example after a start without network, so this waits for `forget_wrong_times`.
+            return False
         # Readings can be a few minutes in the future. They wait until it is their time.
         new = connection.execute(_NEW_READINGS, [room_id, checked_until, now, batch]).fetchall()
         if not new:
@@ -158,24 +167,6 @@ def _highest_of_series(
                 break
             highest, next_time = max(highest, humidity), time
     return highest
-
-
-def _forget_wrong_time(
-    connection: psycopg.Connection, room_id: int, now: datetime, batch: int
-) -> bool:
-    """Go on from now, and never again use readings from the wrong time. Return as `check_room`."""
-    if _mark_readings_after(connection, room_id, now, batch):
-        return True
-    _set_checked_until(connection, room_id, now)
-    return False
-
-
-def _mark_readings_after(
-    connection: psycopg.Connection, room_id: int, time: datetime, batch: int
-) -> bool:
-    """Note that these readings have a wrong time. Return whether there may be more."""
-    parameters = {"room": room_id, "time": time, "batch": batch}
-    return connection.execute(_MARK_READINGS_AFTER, parameters).rowcount == batch
 
 
 def _set_checked_until(connection: psycopg.Connection, room_id: int, time: datetime) -> None:
