@@ -64,7 +64,8 @@ time of 60 minutes for the bathroom, the ten minutes with a wide open window do 
   close nothing any more.
 - The worker must run to notice that the clock was set. If the computer starts with a clock that is
   behind, a person closes a ticket, and the clock is set forward while the worker does not run, the
-  pause can end too early.
+  pause can end too early. The same is true if the computer starts again between the closing and the
+  correction of the clock.
 - If a ticket stays open for longer than the readings are kept, a high value from the deleted readings
   is lost, except those that opened it.
 - With a longer time after a change of the limits, the average can include a time in which there already

@@ -827,14 +827,19 @@ def test_a_person_closes_a_ticket_before_the_clock_is_set_forward(
     offset = [behind]
     with monkeypatch.context() as clock:
         clock.setattr(humidity_check, "_NOW", "SELECT clock_timestamp() - interval '13 hours'")
-        start_real(utc_now=lambda: datetime.now(UTC) - offset[0])
+        start_real(
+            utc_now=lambda: datetime.now(UTC) - offset[0],
+            # Only what happened since the start of the computer is corrected. In CI it has often
+            # started only a few minutes ago.
+            monotonic=lambda: time.monotonic() + 3600,
+        )
         wait_until(lambda: broker.subscribed)
         after_some_messages(broker)
         offset[0] = timedelta()
         wait_until(lambda: owner.execute(reset).fetchone()[0] > now - timedelta(minutes=6))
     wait_until(lambda: owner.execute(checked, [now - timedelta(minutes=2)]).fetchone()[0])
-    (time,) = owner.execute(reset).fetchone()
-    assert abs(time - (now - timedelta(minutes=5))) < timedelta(seconds=1)
+    (moved,) = owner.execute(reset).fetchone()
+    assert abs(moved - (now - timedelta(minutes=5))) < timedelta(seconds=1)
     assert owner.execute("SELECT count(*) FROM tickets").fetchone() == (0,)
 
 
