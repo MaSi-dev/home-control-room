@@ -102,6 +102,8 @@ export function startSession() {
   if ("BroadcastChannel" in globalThis) {
     tabs = new BroadcastChannel("hcr.session");
     tabs.onmessage = ({ data }: MessageEvent<TabMessage>) => {
+      // Then this tab shows nobody, and soon knows more than the message.
+      if (api.isLoggingIn()) return;
       // Everything private goes away now, and not only when the server has answered. After a new
       // password it is still the same person, so an open page can stay behind the cover.
       if (sessionState.get().status === "active" && data !== "password") {
