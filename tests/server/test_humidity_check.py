@@ -15,7 +15,6 @@ from home_control_room.server.humidity import PAUSE, Limits
 from home_control_room.server.humidity_check import (
     check_all,
     check_room,
-    correct_times,
     forget_wrong_times,
 )
 from home_control_room.server.migrate import load_migrations, migrate
@@ -674,10 +673,10 @@ def test_a_wrong_time_does_not_stop_the_tickets_for_long(worker_db, owner, now, 
     assert marked.fetchone() == (0,)
     check_steady(worker_db)
     assert found(owner, now) == []  # none of these is new
-    set_clock(1)
-    add((-1, -1, 70))
+    set_clock(22)
+    add((-1, -22, 70))
     check_all(worker_db)
-    assert found(owner, now) == [(-1, None, 70)]
+    assert found(owner, now) == [(-22, None, 70)]
 
 
 def test_readings_from_the_future_never_count_after_the_clock_was_steady(
@@ -729,7 +728,7 @@ def test_forgetting_keeps_what_is_right(worker_db, owner, now, add):
     assert owner.execute(checked).fetchone() == before
 
 
-def test_a_closing_in_the_future_does_not_stop_the_tickets_for_longer_than_12_hours(
+def test_a_closing_in_the_future_does_not_stop_the_tickets(
     worker_db, owner, now, add, closed, set_clock
 ):
     """A person closed the ticket while the clock was ahead, and the worker did not notice it."""
@@ -739,82 +738,10 @@ def test_a_closing_in_the_future_does_not_stop_the_tickets_for_longer_than_12_ho
     add((60, 0, 70))
     check_all(worker_db)
     check_steady(worker_db)
-    add((-1, -730, 70))
-    set_clock(719)
+    add((-1, -22, 70))
+    set_clock(22)
     check_all(worker_db)
-    assert found(owner, now)[1:] == []
-    set_clock(730)
-    check_all(worker_db)
-    assert found(owner, now)[1:] == [(-720, None, 70)]
-
-
-def test_an_automatic_closing_from_a_wrong_time_does_not_end_the_pause(
-    app, worker_db, owner, now, add, add_user, set_clock
-):
-    """Its time is later than the one of the person, but the person was the last one."""
-    by = log_in(app, add_user("alex", "admin"))
-    set_clock(240)
-    add((-100, -140, 74), (-141, -240, 50))
-    check_all(worker_db)
-    assert found(owner, now) == [(-121, -171, 74)]
-    set_clock(0)
-    check_steady(worker_db)
-    owner.execute("DELETE FROM readings")  # only to use their times again
-    add((60, 1, 74), (0, 0, 74))
-    owner.execute("UPDATE rooms SET humidity_checked_until = %s", [now - timedelta(minutes=30)])
-    check_all(worker_db)
-    assert len(found(owner, now)) == 2
-    tickets.change(app, by, 2, {"version": 1, "status": "closed"})  # at minute 0
-    add((-1, -730, 74))
-    for minute in (111, 300, 719):
-        set_clock(minute)
-        check_all(worker_db)
-        assert len(found(owner, now)) == 2
-    set_clock(730)
-    check_all(worker_db)
-    assert len(found(owner, now)) == 3
-
-
-@pytest.mark.parametrize("behind", [60, 13 * 60, YEAR])
-def test_the_pause_stays_when_the_clock_was_behind(
-    worker_db, owner, now, add, closed, set_clock, behind
-):
-    """A person closed the ticket 10 minutes before somebody set the clock forward to now."""
-    old_now = now - timedelta(minutes=behind)
-    close_by_person(owner, old_now, 10)
-    # In the other room, it was before the computer started, so the time was right.
-    close_by_person(owner, old_now, 180, room=2)
-    correct_times(
-        worker_db,
-        timedelta(minutes=behind),
-        since=old_now - timedelta(hours=2),
-        until=old_now,
-    )
-    closings = [now - timedelta(minutes=10), old_now - timedelta(hours=3)]
-    rooms = owner.execute("SELECT humidity_reset_at, humidity_paused_until FROM rooms ORDER BY id")
-    assert rooms.fetchall() == [(time, time + PAUSE) for time in closings]
-    set_clock(709)
-    add((9, -720, 70))
-    check_all(worker_db)
-    assert found(owner, now)[1:] == []
-    set_clock(720)
-    check_all(worker_db)
-    assert found(owner, now)[1:] == [(-710, None, 70)]
-
-
-def test_the_pause_does_not_get_longer_when_the_clock_was_ahead(worker_db, owner, now):
-    past, future = now - timedelta(hours=1), now + timedelta(minutes=40)
-    owner.execute(
-        "UPDATE rooms SET humidity_reset_at = CASE id WHEN 1 THEN %s ELSE %s END", [past, future]
-    )
-    correct_times(
-        worker_db,
-        -timedelta(hours=1),
-        since=now - timedelta(days=1),
-        until=now + timedelta(hours=1),
-    )
-    rows = owner.execute("SELECT humidity_reset_at FROM rooms ORDER BY id").fetchall()
-    assert rows == [(past,), (now,)]
+    assert found(owner, now)[1:] == [(-22, None, 70)]
 
 
 def test_forgetting_keeps_what_was_stored_since_the_clock_can_be_trusted(

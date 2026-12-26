@@ -124,7 +124,8 @@ class SimulatedRoom:
         }
 
     def services(self) -> list[dict]:
-        target = {"setpointTemperature": self.target, "operationMode": "AUTOMATIC"}
+        # Text, as in the documentation of Bosch. All other values are numbers.
+        target = {"setpointTemperature": f"{self.target:.1f}", "operationMode": "AUTOMATIC"}
         temperature = {"temperature": round(self.temperature, 1)}
         services = [
             service(self.control, "RoomClimateControl", "climateControlState", target),
