@@ -19,6 +19,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -35,6 +36,7 @@ from home_control_room.mqtt import (
 )
 from home_control_room.server.database import connection_options
 from home_control_room.server.readings import (
+    MAX_FUTURE,
     InvalidMessage,
     Reading,
     Rejection,
@@ -90,6 +92,16 @@ class ClockWatch:
         return monotonic - self._steady_since >= STEADY_TIME
 
 
+@dataclass(frozen=True, slots=True)
+class Moment:
+    """What both clocks said, and whether this can be trusted. Each round of the worker uses only
+    one moment for all its decisions, because the clock can be set between any two of them."""
+
+    utc: datetime
+    monotonic: float  # seconds
+    clock_is_steady: bool
+
+
 class Worker:
     def __init__(
         self,
@@ -118,6 +130,7 @@ class Worker:
         self._next_cleanup = 0.0
         self._next_humidity = 0.0
         self._unchecked: deque[int] = deque()  # the rooms that this round still has to check
+        self._wrong_times_forgotten = False  # since the clock is steady
 
     def stop(self) -> None:
         self._stop.set()
@@ -164,14 +177,23 @@ class Worker:
     ) -> None:
         while not self._stop.is_set():
             self._receive(client, messages)
-            clock_is_steady = self._clock.is_steady(self._utc_now(), self._monotonic())
+            moment = self._look_at_the_clocks()
             if messages:
-                self._save(store, messages, clock_is_steady)
+                self._save(store, messages, moment)
                 for message in messages:
                     client.ack(message.mid, message.qos)
                 messages.clear()
-            self._maintain(store, clock_is_steady)
-            self._check_humidity(store, clock_is_steady)
+            self._maintain(store, moment)
+            self._check_humidity(store, moment)
+
+    def _look_at_the_clocks(self) -> Moment:
+        utc, monotonic = self._utc_now(), self._monotonic()
+        return Moment(utc, monotonic, self._clock.is_steady(utc, monotonic))
+
+    def _is_still_right(self, moment: Moment) -> bool:
+        """Ask this directly before something is lost. If the clock was set since the moment, it
+        was wrong, or is wrong now."""
+        return moment.clock_is_steady and self._look_at_the_clocks().clock_is_steady
 
     @contextmanager
     def _session(self, messages: list[MQTTMessage]) -> Iterator[Client]:
@@ -225,18 +247,18 @@ class Worker:
             self._loop(client, timeout)
             timeout = 0.0
 
-    def _save(
-        self, store: ReadingStore, messages: list[MQTTMessage], clock_is_steady: bool
-    ) -> None:
+    def _save(self, store: ReadingStore, messages: list[MQTTMessage], moment: Moment) -> None:
         """Store all valid messages. The others are logged and must not come back.
 
         After a start without network, the clock can be behind by days. Then right readings that
         waited in the broker seem to be from the future. So until the clock was steady for a
         while, their time is no reason to lose them. Everything that reads them ignores the
         future, and the deletion of old readings also waits for a steady clock.
+
+        A rejection from the future is never stored, because it would hide the later ones. The
+        collector sends it again as long as the problem exists.
         """
-        valid = []
-        now = self._utc_now()
+        contents = []
         for message in messages:
             read = parse_rejection if message.topic.endswith(REJECTED) else parse
             try:
@@ -244,8 +266,13 @@ class Worker:
             except InvalidMessage as error:
                 logger.warning("skipping an invalid message: %s", error)
                 continue
-            problem = problem_with_time(content, now=now, max_age=self._retention)
-            if problem and clock_is_steady:
+            problem = problem_with_time(content, now=moment.utc, max_age=self._retention)
+            contents.append((content, problem))
+        # Only asked if it matters, and only once for all of them.
+        skips = any(problem for _, problem in contents) and self._is_still_right(moment)
+        valid = []
+        for content, problem in contents:
+            if problem and (skips or _hides_later_ones(content, moment)):
                 logger.warning("skipping a message: %s", problem)
             else:
                 valid.append(content)
@@ -264,11 +291,11 @@ class Worker:
                 # The full text would contain the reading.
                 logger.warning("the database refused a message: %s", type(error).__name__)
 
-    def _maintain(self, store: ReadingStore, clock_is_steady: bool) -> None:
+    def _maintain(self, store: ReadingStore, moment: Moment) -> None:
         """Delete old readings once a day, and show that everything works."""
-        now = self._monotonic()
-        if clock_is_steady and now >= self._next_cleanup:
-            limit = self._utc_now() - self._retention
+        now = moment.monotonic
+        if now >= self._next_cleanup and self._is_still_right(moment):
+            limit = moment.utc - self._retention
             deleted = store.delete_older_than(limit)
             if deleted:
                 logger.info("deleted %d old readings", deleted)
@@ -284,18 +311,28 @@ class Worker:
             self._healthy_file.touch()
             self._next_check = now + CHECK_INTERVAL
 
-    def _check_humidity(self, store: ReadingStore, clock_is_steady: bool) -> None:
-        """Do one step: find the rooms, or check one of them.
+    def _check_humidity(self, store: ReadingStore, moment: Moment) -> None:
+        """Do one step: find the rooms, or check one of them. As soon as the clock can be trusted,
+        no room is checked before the readings with a wrong time are marked.
 
         An error here must never stop the storing of readings. The next round tries again.
         """
-        now = self._monotonic()
+        now = moment.monotonic
         what = "the rooms"
+        if not moment.clock_is_steady:
+            self._wrong_times_forgotten = False
         try:
-            if self._unchecked:
+            if moment.clock_is_steady and not self._wrong_times_forgotten:
+                if now >= self._next_humidity and self._is_still_right(moment):
+                    self._next_humidity = now + HUMIDITY_INTERVAL  # if this fails
+                    if marked := store.forget_wrong_times(moment.utc):
+                        logger.warning("ignoring %d readings, their time was wrong", marked)
+                    self._wrong_times_forgotten = True
+                    self._next_humidity = now
+            elif self._unchecked:
                 room = self._unchecked.popleft()
                 what = f"room {room}"
-                if store.check_humidity(room, clock_is_steady=clock_is_steady):
+                if store.check_humidity(room):
                     self._unchecked.append(room)  # after an interruption
             elif now >= self._next_humidity:
                 self._next_humidity = now + HUMIDITY_INTERVAL
@@ -305,6 +342,10 @@ class Worker:
                 raise  # the database is gone, which is an outage like any other
             # The full text could contain a reading.
             logger.error("cannot check the humidity of %s: %s", what, type(error).__name__)
+
+
+def _hides_later_ones(content: Reading | Rejection, moment: Moment) -> bool:
+    return isinstance(content, Rejection) and content.rejected_at > moment.utc + MAX_FUTURE
 
 
 def load_retention(environment: Mapping[str, str]) -> timedelta:

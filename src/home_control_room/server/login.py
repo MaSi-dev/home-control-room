@@ -83,7 +83,8 @@ def change_password(
                 )
             else:
                 try:
-                    with sessions.change_by(connection, login) as user:
+                    own = [("users", login.user.id)]
+                    with sessions.change_by(connection, login, rows=own) as user:
                         accounts.set_own_password(connection, user, new_hash)
                         token = sessions.create(connection, user.id)
                         return Login(accounts.get(connection, user.id), token)

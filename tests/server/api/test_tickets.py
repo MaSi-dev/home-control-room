@@ -430,8 +430,8 @@ def test_the_answer_to_new_limits_is_what_was_saved(admin, owner, ticket, monkey
     change_by = sessions.change_by
 
     @contextmanager
-    def then_another_change(*arguments):
-        with change_by(*arguments) as user:
+    def then_another_change(*arguments, **options):
+        with change_by(*arguments, **options) as user:
             yield user
         owner.execute("UPDATE rooms SET humidity_minutes = 200")
 

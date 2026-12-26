@@ -42,7 +42,9 @@ class FakeStore:
         self.limits = []
         self.behind = 0
         self.room_ids = [1]
-        self.checks = []  # of the humidity: which room, and whether the clock was steady
+        self.checks = []  # of the humidity: which room
+        self.forgotten = []  # the times that were said to be right
+        self.forget_error = None
         self.backlog = {}  # how many more checks a room needs
         self.check_error = None
         self.closed = False
@@ -82,9 +84,16 @@ class FakeStore:
             raise self.check_error
         return self.room_ids
 
-    def check_humidity(self, room, *, clock_is_steady):
+    def forget_wrong_times(self, now):
+        self.steps.append("forget")
+        if self.forget_error:
+            raise self.forget_error
+        self.forgotten.append(now)
+        return 7
+
+    def check_humidity(self, room):
         self.steps.append(room)
-        self.checks.append((room, clock_is_steady))
+        self.checks.append(room)
         if self.check_error:
             raise self.check_error
         self.backlog[room] = self.backlog.get(room, 0) - 1
@@ -314,18 +323,39 @@ def test_health_file_shows_whether_both_connections_work(
 
 
 class Clocks:
-    """Both clocks of a computer. The test decides how fast the time passes."""
+    """Both clocks of a computer. The test decides how fast the time passes.
+
+    The worker first asks for the time and then for the seconds. Both answers are from the same
+    moment, although the test runs at the same time in another thread.
+    """
 
     def __init__(self):
         self.utc = NOW
         self.seconds = 1000.0
+        self._lock = threading.Lock()
+        self._seen = 0.0
+        self._jump = None
 
-    def pass_time(self, seconds):
-        self.seconds += seconds
-        self.utc += timedelta(seconds=seconds)
+    def pass_time(self, seconds, *, then_jump=None):
+        """With `then_jump`, the clock is set directly after the worker has seen this time."""
+        with self._lock:
+            self.seconds += seconds
+            self.utc += timedelta(seconds=seconds)
+            self._jump = then_jump
+
+    def _utc_now(self):
+        with self._lock:
+            self._seen = self.seconds
+            return self.utc
+
+    def _monotonic(self):
+        with self._lock:
+            if self._jump is not None and self._seen == self.seconds:
+                self.utc, self._jump = self.utc + self._jump, None
+            return self._seen
 
     def options(self):
-        return {"utc_now": lambda: self.utc, "monotonic": lambda: self.seconds}
+        return {"utc_now": self._utc_now, "monotonic": self._monotonic}
 
 
 def after_some_messages(broker):
@@ -395,7 +425,10 @@ def test_waiting_readings_survive_a_wrong_clock_after_a_start(start, broker, sto
         timedelta(seconds=1),
         timedelta(seconds=2),
     ]
-    assert store.saved[2:] == [Rejection("attic", NOW)]
+    # A warning from the future would hide all later ones. The collector sends it again.
+    is_ahead = wrong < timedelta(0)
+    assert store.saved[2:] == ([] if is_ahead else [Rejection("attic", NOW)])
+    assert caplog.messages.count("skipping a message: its time is in the future") == is_ahead
     assert not any("time" in text for text in caplog.messages if "invalid" in text)
     assert store.limits == []
 
@@ -436,6 +469,110 @@ def test_a_wrong_time_is_only_refused_while_the_clock_is_trusted(start, broker, 
     assert saved(102, now=now)
 
 
+@pytest.mark.parametrize("steady", [False, True])
+def test_a_rejection_from_the_future_is_never_stored(start, broker, store, steady):
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: broker.subscribed)
+    after_some_messages(broker)
+    if steady:
+        clocks.pass_time(3700)
+        after_some_messages(broker)
+    count, saved = len(broker.confirmed), len(store.saved)
+    times = [clocks.utc + timedelta(minutes=5, seconds=second) for second in (0, 1)]
+    for time_ in times:
+        document = {"time": time_.isoformat(), "room": "attic", "reason": "jump"}
+        broker.deliver(json.dumps(document).encode(), topic="hcr/readings/govee/rejected")
+    wait_until(lambda: len(broker.confirmed) == count + 2)
+    assert store.saved[saved:] == [Rejection("attic", times[0])]
+
+
+@pytest.mark.parametrize(
+    ("jump", "sent"),
+    [
+        # The clock is right, and then somebody sets it back.
+        (timedelta(days=-3), timedelta(0)),
+        (timedelta(days=400), timedelta(0)),
+        # It was wrong for more than an hour, and is right again after the worker looked at it.
+        (timedelta(days=3), timedelta(days=3)),
+        (timedelta(days=-400), timedelta(days=-400)),
+    ],
+)
+def test_no_message_is_lost_if_the_clock_jumps_during_the_decision(
+    start, broker, store, monkeypatch, jump, sent
+):
+    clocks = Clocks()
+    receive = Worker._receive
+    armed = threading.Event()
+
+    def receive_then_jump(self, client, messages):
+        receive(self, client, messages)
+        if messages and armed.is_set():
+            armed.clear()
+            clocks.pass_time(0, then_jump=jump)
+
+    monkeypatch.setattr(Worker, "_receive", receive_then_jump)
+    start(**clocks.options())
+    wait_until(lambda: broker.subscribed)
+    after_some_messages(broker)
+    clocks.pass_time(3700)
+    after_some_messages(broker)
+    saved, count = len(store.saved), len(broker.confirmed)
+    time_ = clocks.utc + sent
+    armed.set()
+    broker.deliver(message(0, now=time_ + timedelta(hours=1)))
+    wait_until(lambda: len(broker.confirmed) > count)
+    assert [one.measured_at for one in store.saved[saved:]] == [time_]
+
+
+@pytest.mark.parametrize("jump", [timedelta(days=400), timedelta(days=-400)])
+def test_nothing_is_deleted_or_marked_if_the_clock_jumps_during_the_decision(
+    start, broker, store, jump
+):
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: broker.subscribed)
+    after_some_messages(broker)
+    clocks.pass_time(3500)
+    after_some_messages(broker)
+    clocks.pass_time(200, then_jump=jump)  # now both would be due
+    after_some_messages(broker)
+    assert (store.limits, store.forgotten) == ([], [])
+    clocks.pass_time(3700)
+    wait_until(lambda: store.forgotten and store.limits)
+    assert store.forgotten == [clocks.utc]
+    assert store.limits == [clocks.utc - timedelta(days=31)]
+
+
+def test_no_room_is_checked_before_the_wrong_times_are_forgotten(start, broker, store, caplog):
+    clocks = Clocks()
+    store.room_ids = [1, 2]
+    store.forget_error = psycopg.errors.LockNotAvailable("private")
+    start(**clocks.options())
+    wait_until(lambda: broker.subscribed)
+    wait_until(lambda: store.checks == [1, 2])
+    after_some_messages(broker)
+    assert "forget" not in store.steps  # nobody knows yet which time is right
+    store.steps.clear()
+    clocks.pass_time(3700)
+    wait_until(lambda: "forget" in store.steps)
+    after_some_messages(broker)
+    assert [step for step in store.steps if step != "save"] == ["forget"]  # and not each second
+    assert "cannot check the humidity of the rooms: LockNotAvailable" in caplog.messages
+    store.forget_error = None
+    clocks.pass_time(60)
+    wait_until(lambda: len(store.checks) == 4)
+    clocks.pass_time(60)
+    wait_until(lambda: len(store.checks) == 6)
+    once = ["forget", "forget", "rooms", 1, 2, "rooms", 1, 2]
+    assert [step for step in store.steps if step != "save"] == once
+    assert caplog.messages.count("ignoring 7 readings, their time was wrong") == 1
+    clocks.utc += timedelta(days=1)  # and once more after each change of the clock
+    after_some_messages(broker)
+    clocks.pass_time(3700)
+    wait_until(lambda: len(store.forgotten) == 2)
+
+
 def test_each_room_is_checked_once_a_minute(start, broker, store):
     clocks = Clocks()
     store.room_ids = [1, 2, 3]
@@ -444,16 +581,14 @@ def test_each_room_is_checked_once_a_minute(start, broker, store):
     wait_until(lambda: broker.subscribed)
     wait_until(lambda: len(store.checks) == 5)
     after_some_messages(broker)
-    assert store.checks == [(room, False) for room in (1, 2, 3, 2, 2)]
+    assert store.checks == [1, 2, 3, 2, 2]
     for count in (8, 11):
         clocks.pass_time(59)
         after_some_messages(broker)
         assert len(store.checks) == count - 3
         clocks.pass_time(1)
         wait_until(lambda count=count: len(store.checks) == count)
-    clocks.pass_time(3600)
-    wait_until(lambda: len(store.checks) == 14)
-    assert store.checks[-3:] == [(1, True), (2, True), (3, True)]
+    assert store.checks[-3:] == [1, 2, 3]
 
 
 def test_messages_come_between_two_rooms(start, broker, store):
@@ -461,9 +596,9 @@ def test_messages_come_between_two_rooms(start, broker, store):
     store.room_ids = [1, 2, 3]
     check = store.check_humidity
 
-    def check_humidity(room, **options):
+    def check_humidity(room):
         broker.deliver(message(room))  # arrives while the room is being checked
-        return check(room, **options)
+        return check(room)
 
     store.check_humidity = check_humidity
     start(monotonic=lambda: 5000.0)
@@ -493,14 +628,14 @@ def test_a_room_that_cannot_be_checked_does_not_stop_the_others(start, broker, s
     store.room_ids = [1, 2, 3]
     check = store.check_humidity
 
-    def check_humidity(room, **options):
-        check(room, **options)
+    def check_humidity(room):
+        check(room)
         if room == 2:
             raise psycopg.errors.InsufficientPrivilege("private")
 
     store.check_humidity = check_humidity
     start(monotonic=lambda: 5000.0)
-    wait_until(lambda: [room for room, _ in store.checks] == [1, 2, 3])
+    wait_until(lambda: store.checks == [1, 2, 3])
     assert "cannot check the humidity of room 2: InsufficientPrivilege" in caplog.messages
     assert "private" not in caplog.text
 

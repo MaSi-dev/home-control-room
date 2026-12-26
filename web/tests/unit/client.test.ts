@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, createClient } from "../../src/api/client.ts";
+import { ApiError, type Client, createClient } from "../../src/api/client.ts";
 import type { Session } from "../../src/api/types.ts";
 
 const session = (id = 1, token = "invented-a"): Session => ({
@@ -16,8 +16,12 @@ const refusal = (status: number, code: string, more = {}, headers = {}) =>
 function setUp(...answers: (Response | Error | (() => Promise<Response>))[]) {
   const calls: { method: string; path: string; token: string | null; body: unknown }[] = [];
   const onSession = vi.fn();
+  const onChange = vi.fn();
+  let breaks = 0;
   const client = createClient({
     onSession,
+    onChange,
+    period: () => breaks,
     async fetch(input, init) {
       calls.push({
         method: init?.method ?? "GET",
@@ -31,7 +35,10 @@ function setUp(...answers: (Response | Error | (() => Promise<Response>))[]) {
       return typeof answer === "function" ? answer() : answer;
     },
   });
-  return { client, calls, onSession };
+  const startBreak = () => {
+    breaks += 1;
+  };
+  return { client, calls, onSession, onChange, startBreak };
 }
 
 const failure = async (promise: Promise<unknown>): Promise<ApiError> => {
@@ -84,7 +91,7 @@ describe("the CSRF token", () => {
     await client.loadSession();
     await client.changeUser(2, { active: false });
     expect(calls.at(-1)).toMatchObject({ method: "PATCH", token: "invented-b" });
-    expect(onSession).toHaveBeenLastCalledWith(session(1, "invented-b"), "answer");
+    expect(onSession).toHaveBeenLastCalledWith(session(1, "invented-b"), false);
   });
 
   it("is only tried once more", async () => {
@@ -115,13 +122,13 @@ describe("a lost session", () => {
     const { client, onSession } = setUp(json(session()), refusal(401, "not_logged_in"));
     await client.loadSession();
     expect((await failure(client.rooms())).code).toBe("not_logged_in");
-    expect(onSession).toHaveBeenLastCalledWith(null, "expired");
+    expect(onSession).toHaveBeenLastCalledWith(null, true);
   });
 
   it("is not expired if there was none", async () => {
     const { client, onSession } = setUp(refusal(401, "not_logged_in"));
     await expect(client.loadSession()).resolves.toBeNull();
-    expect(onSession).toHaveBeenCalledWith(null, "answer");
+    expect(onSession).toHaveBeenCalledWith(null, false);
   });
 
   it("does not end a newer session with a late answer", async () => {
@@ -139,7 +146,7 @@ describe("a lost session", () => {
     await client.login({ username: "alex", password: "invented" });
     answerLate(refusal(401, "not_logged_in"));
     await old;
-    expect(onSession).toHaveBeenLastCalledWith(session(1, "invented-b"), "login");
+    expect(onSession).toHaveBeenLastCalledWith(session(1, "invented-b"), false);
   });
 
   it("does not come back with a late answer from before the logout", async () => {
@@ -157,7 +164,7 @@ describe("a lost session", () => {
     await client.logout();
     answerLate(json(session()));
     expect(await old).toBeNull();
-    expect(onSession).toHaveBeenLastCalledWith(null, "logout");
+    expect(onSession).toHaveBeenLastCalledWith(null, false);
   });
 
   it("believes the newest answer, in whatever order they arrive", async () => {
@@ -171,7 +178,7 @@ describe("a lost session", () => {
     await client.loadSession();
     answerLate(json(session(1)));
     expect((await old)?.user.id).toBe(2);
-    expect(onSession).toHaveBeenLastCalledWith(session(2), "answer");
+    expect(onSession).toHaveBeenLastCalledWith(session(2), false);
   });
 
   it("is not the same as a wrong password in the account", async () => {
@@ -188,7 +195,128 @@ describe("a lost session", () => {
     const { client, onSession } = setUp(json(session()), refusal(401, "not_logged_in"));
     await client.loadSession();
     await client.logout();
-    expect(onSession).toHaveBeenLastCalledWith(null, "logout");
+    expect(onSession).toHaveBeenLastCalledWith(null, false);
+  });
+});
+
+describe("a break", () => {
+  /** An answer that arrives when the test says so. */
+  function late() {
+    let give = (_: Response) => {};
+    const answer = new Promise<Response>((resolve) => {
+      give = resolve;
+    });
+    return { give: (response: Response) => give(response), ask: () => answer };
+  }
+  const body = { username: "alex", password: "invented" };
+  const words = { current_password: "invented", new_password: "invented-new" };
+  const none = () => new Response(null, { status: 204 });
+
+  it.each<[string, (client: Client) => Promise<unknown>, () => Response]>([
+    ["login", (client) => client.login(body), () => json(session(1, "invented-old"))],
+    ["password", (client) => client.changePassword(words), () => json(session(1, "invented-old"))],
+    ["logout", (client) => client.logout(), none],
+    ["logout", (client) => client.logout(), () => refusal(401, "not_logged_in")],
+  ])("makes an old answer to a %s worthless", async (change, start, answer) => {
+    const old = late();
+    const { client, onSession, onChange, startBreak } = setUp(
+      json(session(1)),
+      old.ask,
+      json(session(2, "invented-b")),
+      json(session(2, "invented-b")),
+    );
+    await client.loadSession();
+    const promise = failure(start(client));
+    startBreak();
+    await client.loadSession();
+    expect(onSession).toHaveBeenLastCalledWith(session(2, "invented-b"), false);
+    onSession.mockClear();
+    old.give(answer());
+    expect((await promise).code).toBe("interrupted");
+    // It asks once more, because the check after the break could have been too early.
+    expect(onSession.mock.calls).toEqual([[session(2, "invented-b"), false]]);
+    expect(onChange.mock.calls).toEqual([[change]]);
+  });
+
+  it("makes old answers about the session worthless, whatever they say", async () => {
+    for (const answer of [json(session(1, "x")), refusal(401, "not_logged_in"), new TypeError()]) {
+      const old = late();
+      const { client, onSession, startBreak } = setUp(json(session(1)), old.ask);
+      await client.loadSession();
+      onSession.mockClear();
+      const promise = failure(client.loadSession());
+      startBreak();
+      old.give(answer as Response);
+      expect((await promise).code).toBe("interrupted");
+      expect(onSession).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not end the session with an old answer to any other request", async () => {
+    const old = late();
+    const { client, onSession, startBreak } = setUp(json(session(1)), old.ask);
+    await client.loadSession();
+    onSession.mockClear();
+    const promise = failure(client.changeUser(2, {}));
+    startBreak();
+    old.give(refusal(401, "not_logged_in"));
+    expect((await promise).code).toBe("interrupted");
+    expect(onSession).not.toHaveBeenCalled();
+  });
+
+  it("repeats reading, but never a change", async () => {
+    const [first, second, change] = [late(), late(), late()];
+    const { client, calls, startBreak } = setUp(
+      first.ask,
+      second.ask,
+      json({ items: ["new"] }),
+      change.ask,
+    );
+    const rooms = client.rooms();
+    startBreak();
+    first.give(json({ items: ["old"] }));
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    startBreak();
+    second.give(json({ items: ["old"] }));
+    expect(await rooms).toEqual({ items: ["new"] });
+    const promise = failure(client.comment(1, { text: "invented" }));
+    startBreak();
+    change.give(json({}));
+    expect((await promise).code).toBe("interrupted");
+    expect(calls).toHaveLength(4);
+  });
+
+  it("is not needed if the regular question has already found another person", async () => {
+    const old = late();
+    const { client, onSession } = setUp(
+      json(session(1)),
+      old.ask,
+      json(session(2, "invented-b")),
+      json(session(2, "invented-b")),
+    );
+    await client.loadSession();
+    const promise = failure(client.changePassword(words));
+    await client.loadSession();
+    old.give(json(session(1, "invented-old")));
+    expect((await promise).code).toBe("interrupted");
+    for (const [one] of onSession.mock.calls.slice(1)) expect(one?.user.id).toBe(2);
+  });
+});
+
+describe("other tabs", () => {
+  it("hear of a login, a new password and a logout, but not of a refused one", async () => {
+    const { client, onChange } = setUp(
+      refusal(401, "wrong_login"),
+      json(session()),
+      json(session(1, "invented-b")),
+      new Response(null, { status: 204 }),
+    );
+    const body = { username: "alex", password: "invented" };
+    await failure(client.login(body));
+    await client.login(body);
+    await client.changePassword({ current_password: "invented", new_password: "invented-new" });
+    await client.logout();
+    expect(onChange.mock.calls).toEqual([["login"], ["password"], ["logout"]]);
   });
 });
 
@@ -201,7 +329,7 @@ describe("errors", () => {
     );
     await client.loadSession();
     expect((await failure(client.users())).code).toBe("forbidden");
-    expect(onSession).toHaveBeenLastCalledWith(session(2, "invented-b"), "answer");
+    expect(onSession).toHaveBeenLastCalledWith(session(2, "invented-b"), false);
   });
 
   it("asks for the session again if the password became temporary", async () => {

@@ -10,7 +10,12 @@ from psycopg.types.json import Jsonb
 # The default time would be the begin of the transaction, before it has waited for others.
 _INSERT = """
     INSERT INTO audit_log (time, actor_id, action, target, details)
-    VALUES (clock_timestamp(), %s, %s, %s, %s)
+    VALUES (clock_timestamp(), %(actor)s, %(action)s, %(target)s, %(details)s)
+"""
+# The role of the worker may not even name the column with the person.
+_INSERT_OF_THE_SYSTEM = """
+    INSERT INTO audit_log (time, action, target, details)
+    VALUES (clock_timestamp(), %(action)s, %(target)s, %(details)s)
 """
 
 
@@ -29,7 +34,9 @@ def record(
     """
     if connection.info.transaction_status != TransactionStatus.INTRANS:
         raise RuntimeError("a change and its audit entry must be in one transaction")
-    connection.execute(_INSERT, [actor, action, target, Jsonb(dict(details or {}))])
+    values = {"actor": actor, "action": action, "target": target}
+    values["details"] = Jsonb(dict(details or {}))
+    connection.execute(_INSERT_OF_THE_SYSTEM if actor is None else _INSERT, values)
 
 
 def entries(connection: psycopg.Connection, *, limit: int, before: int | None) -> list[dict]:

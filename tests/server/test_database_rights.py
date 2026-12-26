@@ -10,25 +10,30 @@ TABLES = {
     "hcr_api": {
         "rooms": {"SELECT"},
         "readings": {"SELECT"},
-        "users": {"SELECT", "INSERT"},
-        "sessions": {"SELECT", "INSERT", "DELETE"},
-        "login_attempts": {"SELECT", "INSERT", "DELETE"},
-        "audit_log": {"SELECT", "INSERT"},
+        "users": {"SELECT"},
+        "sessions": {"SELECT", "DELETE"},
+        "login_attempts": {"SELECT", "DELETE"},
+        "audit_log": {"SELECT"},
         "tickets": {"SELECT"},
-        "ticket_history": {"SELECT", "INSERT"},
+        "ticket_history": {"SELECT"},
     },
     "hcr_worker": {
-        "rooms": {"SELECT", "INSERT"},
-        "readings": {"SELECT", "INSERT", "DELETE"},
-        "audit_log": {"INSERT"},
-        "tickets": {"SELECT", "INSERT"},
-        "ticket_history": {"INSERT"},
+        "rooms": {"SELECT"},
+        "readings": {"SELECT", "DELETE"},
+        "tickets": {"SELECT"},
     },
     "hcr_app": {},  # the only role of the programs in older versions
 }
 COLUMNS = {
     "hcr_api": {
         ("rooms", "UPDATE"): {"humidity_open_above", "humidity_close_below", "humidity_minutes"},
+        ("users", "INSERT"): {
+            "username",
+            "display_name",
+            "role",
+            "password_hash",
+            "must_change_password",
+        },
         ("users", "UPDATE"): {
             "display_name",
             "role",
@@ -38,7 +43,18 @@ COLUMNS = {
             "must_change_password",
             "last_login_at",
         },
+        ("sessions", "INSERT"): {"token_hash", "user_id"},
         ("sessions", "UPDATE"): {"last_used_at"},
+        ("login_attempts", "INSERT"): {"attempted_at", "address", "username_hash"},
+        ("audit_log", "INSERT"): {"time", "actor_id", "action", "target", "details"},
+        ("ticket_history", "INSERT"): {
+            "ticket_id",
+            "time",
+            "actor_id",
+            "kind",
+            "changes",
+            "text",
+        },
         ("tickets", "UPDATE"): {
             "status",
             "priority",
@@ -49,8 +65,27 @@ COLUMNS = {
         },
     },
     "hcr_worker": {
+        ("rooms", "INSERT"): {"name"},
         ("rooms", "UPDATE"): {"last_rejected_at", "humidity_checked_until"},
+        ("readings", "INSERT"): {
+            "room_id",
+            "measured_at",
+            "temperature",
+            "humidity",
+            "battery",
+            "rssi",
+        },
         ("readings", "UPDATE"): {"clock_was_wrong"},
+        ("tickets", "INSERT"): {
+            "room_id",
+            "opened_at",
+            "open_above",
+            "close_below",
+            "minutes",
+            "highest_humidity",
+        },
+        ("ticket_history", "INSERT"): {"ticket_id", "time", "kind", "changes"},
+        ("audit_log", "INSERT"): {"time", "action", "target", "details"},
         ("users", "SELECT"): {"id", "display_name"},
         ("tickets", "UPDATE"): {"status", "closed_at", "version", "highest_humidity"},
         ("ticket_history", "SELECT"): {"ticket_id", "time", "actor_id", "kind"},
@@ -168,6 +203,53 @@ def test_the_api_cannot_do_the_work_of_the_worker(app, statement):
 def test_the_worker_cannot_reach_users_logins_and_comments(worker_db, statement):
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         worker_db.execute(statement)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "INSERT INTO rooms (name, humidity_open_above) VALUES ('attic', 95)",
+        "INSERT INTO rooms (name, humidity_minutes) VALUES ('attic', 240)",
+        "INSERT INTO rooms (name, humidity_checked_until) VALUES ('attic', now())",
+        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
+        "highest_humidity, assignee_id) VALUES (1, now(), 65, 60, 30, 70, 1)",
+        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
+        "highest_humidity, priority) VALUES (1, now(), 65, 60, 30, 70, 'low')",
+        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
+        "highest_humidity, status, closed_at) VALUES (1, now(), 65, 60, 30, 70, 'closed', now())",
+        "INSERT INTO ticket_history (ticket_id, kind, actor_id) VALUES (1, 'changed', 1)",
+        "INSERT INTO ticket_history (ticket_id, kind, text) VALUES (1, 'comment', 'x')",
+        "INSERT INTO audit_log (action, actor_id) VALUES ('login.succeeded', 1)",
+        "INSERT INTO readings VALUES (1, now(), 20, 50, 90, -60, true)",
+    ],
+)
+def test_the_worker_adds_only_what_it_has_seen(worker_db, statement):
+    """No limits, no person and no words of a person."""
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        worker_db.execute(statement)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "INSERT INTO users (username, display_name, role, password_hash, last_login_at) "
+        "VALUES ('kim', 'Kim', 'admin', 'x', now())",
+        "INSERT INTO users (username, display_name, role, password_hash, created_at) "
+        "VALUES ('kim', 'Kim', 'admin', 'x', now())",
+        "INSERT INTO sessions (token_hash, user_id, created_at) "
+        "VALUES (sha256('x'), 1, now() + interval '1 year')",
+        "INSERT INTO sessions (token_hash, user_id, last_used_at) "
+        "VALUES (sha256('x'), 1, now() + interval '1 year')",
+        "INSERT INTO login_attempts (id, attempted_at, address, username_hash) "
+        "OVERRIDING SYSTEM VALUE VALUES (1, now(), '192.0.2.1', sha256('x'))",
+        "INSERT INTO audit_log (id, action) OVERRIDING SYSTEM VALUE VALUES (1, 'logout')",
+        "INSERT INTO ticket_history (id, ticket_id, kind) OVERRIDING SYSTEM VALUE "
+        "VALUES (1, 1, 'changed')",
+    ],
+)
+def test_the_api_cannot_choose_what_the_database_decides(app, statement):
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        app.execute(statement)
 
 
 @pytest.mark.parametrize("column", ["id", "username", "created_at"])

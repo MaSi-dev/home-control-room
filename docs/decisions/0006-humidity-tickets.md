@@ -12,8 +12,10 @@ for 30 minutes, with limits per room. The exact rules are in
 | Each room remembers until which reading it was checked, and new readings are checked in order | The result after an interruption is the same as without one, and no reading is checked twice | Look only at the last 30 minutes |
 | This time is stored after each check with new readings, one small change per room and minute | Otherwise changed limits or late readings could change what was already decided | Store it only every 5 minutes |
 | The worker checks one room at a time, and takes new messages in between | A room that is locked delays them by 0.2 seconds at most | A second thread |
-| After the clock was set back, the check waits. When the clock was not set for an hour, it marks all readings from the future as wrong and goes on | At first, nobody can know which time is wrong. After a start without network, it is often the new one, and is soon corrected | A fixed limit in minutes, or deleting the readings |
+| After the clock was set back, the check waits. When the clock was not set for an hour, the worker marks all readings from the future as wrong and goes on | At first, nobody can know which time is wrong. After a start without network, it is often the new one, and is soon corrected | A fixed limit in minutes, or deleting the readings |
 | The same happens to readings that are more than 5 minutes ahead, also if the clock was never set back | The worker stores them while it does not trust the clock, see [0001](0001-storage.md). They must not open a ticket when their time really comes | Refusing them, which could lose right readings |
+| All of them are marked in one transaction, before any room is checked. For 50 000 readings, this takes 0.2 seconds on the test machine | After an interruption, the rest could become the past and open a ticket | Small steps |
+| Marked readings are never shown or counted, also not in the charts. A real reading with the same time replaces a marked one | A wrong value must not look like the current one, or hide a real one | Showing them with a mark |
 | A room with old readings that were not checked keeps them | Deleting could remove a series before it opened a ticket | Delete them anyway |
 | The highest humidity is read again once, when the ticket opens and when it closes | It includes older parts of the series and late readings | Read all readings of the ticket each minute |
 | A gap of 10 minutes ends a series, as for a silent sensor | Nobody knows what happened in the gap | Assume that nothing changed |
@@ -40,8 +42,14 @@ for 30 minutes, with limits per room. The exact rules are in
   happen if the collector sends old readings after newer ones.
 - **After the clock was set back, tickets can pause for about an hour**, and longer if the worker is
   started again in this time. If the clock was too slow for more than an hour, for example without
-  network, the readings from after that time do not count for tickets any more. In both cases, all
-  readings stay in the charts.
+  network, the readings from after that time are marked as wrong, although they are right. They count
+  for no ticket and are in no chart. They stay in the database, with the mark.
+- **Wrong readings can open a ticket if the worker does not run long enough.** They are marked after
+  the worker has run for an hour with a steady clock. If it stops before, and starts again only when
+  the time of these readings is over, they look like normal ones. The same is true for readings that
+  are less than an hour ahead when the clock is corrected.
+- After the clock was set back, a warning about a suspicious sensor from the wrong time can hide new
+  warnings, for up to an hour.
 - Tickets from a time in which the clock was wrong keep their wrong times. If such a ticket is still
   open when the clock is right again, it is closed with the time of its opening.
 - A late peak from the time before the last `minutes` before the opening is not included in the

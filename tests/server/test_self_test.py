@@ -36,25 +36,6 @@ def test_it_leaves_nothing_behind(programs, owner, filled):
     assert owner.execute(NUMBERS).fetchall() == numbers
 
 
-def test_it_does_not_need_the_right_to_choose_an_id(programs, owner):
-    """A program gets the right to insert only for the columns that it writes."""
-    for program, connection in programs.items():
-        role = connection.info.user
-        tables = owner.execute(
-            "SELECT table_name, string_agg(quote_ident(column_name), ', ') "
-            "FROM information_schema.columns JOIN information_schema.role_table_grants "
-            "USING (table_schema, table_name) WHERE grantee = %s AND table_schema = 'hcr' "
-            "AND privilege_type = 'INSERT' AND is_identity = 'NO' AND is_generated = 'NEVER' "
-            "GROUP BY table_name",
-            [role],
-        ).fetchall()
-        assert tables
-        for table, columns in tables:
-            owner.execute(f"REVOKE INSERT ON {table} FROM {role}")
-            owner.execute(f"GRANT INSERT ({columns}) ON {table} TO {role}")
-        self_test.run(connection, program)
-
-
 def works(connection, program):
     try:
         self_test.run(connection, program)

@@ -460,7 +460,7 @@ status() {
     echo
     query --tuples-only --no-align --command="
         SELECT count(*) || ' readings, the newest one from ' || coalesce(max(measured_at)::text, '-')
-        FROM hcr.readings" || fail "the database does not answer."
+        FROM hcr.readings WHERE NOT clock_was_wrong" || fail "the database does not answer."
 }
 
 # write_backup FILE   save the database and read the file again

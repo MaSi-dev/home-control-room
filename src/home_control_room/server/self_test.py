@@ -64,10 +64,10 @@ PROGRAMS = {
         " highest_humidity) SELECT id, now(), 65, 60, 30, 70 FROM rooms WHERE false",
         "UPDATE tickets SET highest_humidity = 71, status = 'closed', closed_at = now(),"
         " version = 2 WHERE false",
-        "INSERT INTO ticket_history (ticket_id, time, actor_id, kind, changes, text)"
-        " SELECT id, now(), assignee_id, 'opened', '{}', NULL FROM tickets WHERE false",
-        "INSERT INTO audit_log (time, actor_id, action, target, details)"
-        " SELECT now(), assignee_id, 'self.test', number, '{}' FROM tickets WHERE false",
+        "INSERT INTO ticket_history (ticket_id, time, kind, changes)"
+        " SELECT id, now(), 'opened', '{}' FROM tickets WHERE false",
+        "INSERT INTO audit_log (time, action, target, details)"
+        " SELECT now(), 'self.test', number, '{}' FROM tickets WHERE false",
         "SELECT ticket_id, time, actor_id, kind FROM ticket_history LIMIT 1",
         "SELECT id, display_name FROM users LIMIT 1",
     ),

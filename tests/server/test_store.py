@@ -66,11 +66,25 @@ def test_rejection_is_noted_for_its_room(store, worker_db):
     assert count(worker_db) == 3
 
 
-def test_a_rejection_from_a_wrong_clock_does_not_stay(store, worker_db):
-    now = datetime.now(UTC)
-    store.save([Rejection("bedroom", now + timedelta(days=365))])
-    store.save([Rejection("bedroom", now)])
-    assert last_rejections(worker_db) == {"bedroom": now}
+def test_an_older_rejection_never_replaces_a_newer_one(store, worker_db):
+    """Also if the newer one seems to be from the future, because the clock is wrong now."""
+    newer = datetime.now(UTC) + timedelta(days=3)
+    store.save([Rejection("bedroom", newer)])
+    store.save([Rejection("bedroom", newer - timedelta(days=3))])
+    assert last_rejections(worker_db) == {"bedroom": newer}
+
+
+def test_a_real_reading_replaces_a_marked_one_completely(store, worker_db):
+    rows = "SELECT temperature::float8, battery, clock_was_wrong FROM readings ORDER BY room_id"
+    store.save([reading(0, temperature=1.0), reading(0, room="attic", temperature=2.0)])
+    worker_db.execute("UPDATE readings SET clock_was_wrong = true")
+    real = Reading("bedroom", START, 20.5, 49.9, 50, -61)
+    store.save([real, reading(1, room="attic")])
+    assert worker_db.execute(rows).fetchall() == [
+        (20.5, 50, False), (2.0, 87, True), (20.5, 87, False),
+    ]  # fmt: skip
+    store.save([reading(0, temperature=3.0)])  # now the first one wins again
+    assert worker_db.execute(rows).fetchall()[0] == (20.5, 50, False)
 
 
 def test_rejection_creates_a_room_without_readings(store, worker_db):

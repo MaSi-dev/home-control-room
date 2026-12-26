@@ -18,6 +18,12 @@ _ADD_ROOM = """
     SELECT %(room)s WHERE NOT EXISTS (SELECT FROM rooms WHERE name = %(room)s)
     ON CONFLICT DO NOTHING
 """
+# A reading that was marked as wrong gives way to a real one with the same time.
+_DELETE_WRONG_READING = """
+    DELETE FROM readings USING rooms
+    WHERE rooms.id = room_id AND name = %(room)s AND measured_at = %(measured_at)s
+        AND clock_was_wrong
+"""
 _ADD_READING = """
     INSERT INTO readings (room_id, measured_at, temperature, humidity, battery, rssi)
     SELECT id, %(measured_at)s, %(temperature)s, %(humidity)s, %(battery)s, %(rssi)s
@@ -27,10 +33,7 @@ _ADD_READING = """
 # Messages can arrive late or twice, so the time never goes back.
 _NOTE_REJECTION = """
     UPDATE rooms SET last_rejected_at = %(rejected_at)s
-    WHERE name = %(room)s
-        AND (last_rejected_at IS NULL OR last_rejected_at < %(rejected_at)s
-            -- from a wrong clock
-            OR last_rejected_at > statement_timestamp() + interval '5 minutes')
+    WHERE name = %(room)s AND (last_rejected_at IS NULL OR last_rejected_at < %(rejected_at)s)
 """
 # Whether a room has readings to delete that its check still needs.
 _IS_BEHIND = """
@@ -65,6 +68,7 @@ class ReadingStore:
         rejections = [dataclasses.asdict(m) for m in messages if isinstance(m, Rejection)]
         with self._connection.transaction(), self._connection.cursor() as cursor:
             cursor.executemany(_ADD_ROOM, rooms)
+            cursor.executemany(_DELETE_WRONG_READING, readings)
             cursor.executemany(_ADD_READING, readings)
             cursor.executemany(_NOTE_REJECTION, rejections)
 
@@ -85,9 +89,13 @@ class ReadingStore:
     def rooms(self) -> list[int]:
         return humidity_check.room_ids(self._connection)
 
-    def check_humidity(self, room_id: int, *, clock_is_steady: bool) -> bool:
+    def forget_wrong_times(self, now: datetime) -> int:
+        """Never use what is from a later time than now. Return the number of such readings."""
+        return humidity_check.forget_wrong_times(self._connection, now)
+
+    def check_humidity(self, room_id: int) -> bool:
         """Open and close tickets of one room. Return whether there are more readings to check."""
-        return humidity_check.check_room(self._connection, room_id, clock_is_steady=clock_is_steady)
+        return humidity_check.check_room(self._connection, room_id)
 
     @property
     def closed(self) -> bool:

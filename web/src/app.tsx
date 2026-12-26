@@ -1,8 +1,9 @@
-import type { ComponentChildren } from "preact";
+import { type ComponentChildren, Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import type { FailureCode } from "./api/client.ts";
 import type { Session } from "./api/types.ts";
 import { useLanguage } from "./i18n/index.ts";
+import { breaks } from "./lib/breaks.ts";
 import { useNow } from "./lib/clock.ts";
 import { usePolling } from "./lib/poll.ts";
 import { href, type Route, route, scrollPositions } from "./lib/router.ts";
@@ -18,7 +19,7 @@ import { TicketPage } from "./pages/ticket.tsx";
 import { TicketsPage } from "./pages/tickets.tsx";
 import { UsersPage } from "./pages/users.tsx";
 import { isOld, loadRooms, REFRESH, roomsState } from "./state/rooms.ts";
-import { checkSession, coverState, personOf, sessionState, uncover } from "./state/session.ts";
+import { coverState, personOf, sessionState, uncover } from "./state/session.ts";
 import {
   AccountIcon,
   LogIcon,
@@ -31,46 +32,47 @@ import {
 import { Loading, PageTitle } from "./ui/page.tsx";
 
 export function App() {
+  return (
+    <Covered>
+      <Content />
+    </Covered>
+  );
+}
+
+function Content() {
   const state = useStore(sessionState);
+  const count = useStore(breaks);
   switch (state.status) {
     case "loading":
-      return (
-        <main class="gate">
-          <Loading />
-        </main>
-      );
-    case "unreachable":
-      return (
-        <main class="gate">
-          <Unreachable code={state.code} ask={checkSession} />
-        </main>
-      );
+      return null; // always covered
     case "anonymous":
+      // Nobody can say who typed something here, so each break makes a new form.
       return (
-        <>
+        <Fragment key={`nobody ${count}`}>
           <UpdateBar />
           <LoginPage expired={state.expired} />
-        </>
+        </Fragment>
       );
     case "active": {
       const { user } = state.session;
       // With the key, nothing of one person stays for the next: no list, dialog or typed text.
       return (
-        <Covered key={personOf(user)}>
+        <Fragment key={personOf(user)}>
           {user.must_change_password ? (
             <FirstPasswordPage user={user} />
           ) : (
             <Shell session={state.session} />
           )}
-        </Covered>
+        </Fragment>
       );
     }
   }
 }
 
 /**
- * Hides the page after a break until the server has said who is logged in. The page stays as it
- * is, with its scroll position, open dialogs and typed text, for the case that nothing changed.
+ * Hides every page at the start and after a break, until the server has said who is logged in.
+ * The page stays as it is, with its scroll position, open dialogs and typed text, for the case
+ * that nothing changed.
  */
 function Covered({ children }: { children: ComponentChildren }) {
   const { t } = useLanguage();
@@ -78,7 +80,8 @@ function Covered({ children }: { children: ComponentChildren }) {
   const front = useRef<HTMLDialogElement>(null);
   const covered = state !== null;
 
-  // A dialog, because only a dialog can lie on top of another one. It gives the focus back.
+  // A dialog, because only a dialog can lie on top of another one. It gives the focus back. At the
+  // start nothing had it, and then the Tab key goes on after the dialog, so this comes first.
   useLayoutEffect(() => {
     if (!covered) return;
     front.current?.showModal();
@@ -87,7 +90,6 @@ function Covered({ children }: { children: ComponentChildren }) {
 
   return (
     <>
-      <div class={covered ? "covered" : undefined}>{children}</div>
       <dialog
         ref={front}
         class="cover"
@@ -97,24 +99,27 @@ function Covered({ children }: { children: ComponentChildren }) {
       >
         <div class="gate">
           {state === "checking" && <Loading />}
-          {covered && state !== "checking" && <Unreachable code={state} ask={uncover} />}
+          {covered && state !== "checking" && <Unreachable code={state} />}
         </div>
       </dialog>
+      <div class={covered ? "covered" : undefined}>{children}</div>
     </>
   );
 }
 
-/** The server does not say who is logged in. `ask` asks it again, also without a click. */
-function Unreachable({ code, ask }: { code: FailureCode; ask: () => Promise<void> }) {
+/** The server does not say who is logged in. This asks it again, also without a click. */
+function Unreachable({ code }: { code: FailureCode }) {
   const { t } = useLanguage();
-  usePolling(ask, 10_000);
+  usePolling(uncover, 10_000);
   const unavailable = code !== "network";
   const title = unavailable ? t.connection.unavailable : t.connection.offlineTitle;
   useEffect(() => {
     const before = document.title;
-    document.title = `${title} – ${t.appName}`;
+    const mine = `${title} – ${t.appName}`;
+    document.title = mine;
     return () => {
-      document.title = before;
+      // A new page can already have its own title.
+      if (document.title === mine) document.title = before;
     };
   }, [title, t]);
   return (
@@ -124,7 +129,7 @@ function Unreachable({ code, ask }: { code: FailureCode; ask: () => Promise<void
         <h1>{title}</h1>
         <p>{unavailable ? t.connection.unavailableText : t.connection.offlineText}</p>
       </div>
-      <button type="button" class="button primary" onClick={ask}>
+      <button type="button" class="button primary" onClick={uncover}>
         {t.retry}
       </button>
     </>
