@@ -9,6 +9,7 @@
 #   data/installed    a link to the version that is in use
 #   data/tried        a link to the last version that wanted to change the tables, until an update works
 #   data/restoring    exists while a restore exchanges the databases
+#   data/tmp/         a private copy of a backup while it is restored
 #
 # An update or restore first prepares everything, starts it closed, and checks it. Then it changes the
 # link data/installed, which is one step that happens or does not. Before it, each error and each
@@ -35,6 +36,7 @@ VERSIONS=$ROOT/data/versions
 INSTALLED=$ROOT/data/installed
 TRIED=$ROOT/data/tried
 JOURNAL=$ROOT/data/restoring
+TEMPORARY=$ROOT/data/tmp # nothing of the user is in it, so each command may empty it
 
 # shellcheck source=deploy/collector-account.sh
 source "$ROOT/deploy/collector-account.sh"
@@ -378,15 +380,19 @@ remove_remains() {
 
 # Versions that are not in use, with their images.
 remove_other_versions() {
-    local folder name image
-    # Without an answer, nobody knows whether a container still needs one of the folders.
-    "${DOCKER[@]}" version >/dev/null 2>&1 || return 0
+    local folder name image used
+    # After an interruption, a container can still use a file of a version that was never installed.
+    # Without an answer, nobody knows. Then nothing is deleted.
+    used=$("${DOCKER[@]}" ps --all --quiet --filter "label=com.docker.compose.project=$PROJECT") &&
+        used=$(xargs -r "${DOCKER[@]}" inspect \
+            --format '{{range .Mounts}}{{println .Source}}{{end}}' <<<"$used") || return 0
     for folder in "$VERSIONS"/*/; do
         name=$(basename "$folder")
         image=$PROJECT-server:$name
         if [[ ! -d $folder || $name == "$(version_of "$INSTALLED")" || $name == "$(version_of "$TRIED")" ]]; then
             continue
         fi
+        if [[ $used == *"/data/versions/$name/"* ]]; then continue; fi
         # An image that a container still uses stays, and its folder too, for the next time.
         if "${DOCKER[@]}" image inspect "$image" >/dev/null 2>&1; then
             "${DOCKER[@]}" image rm "$image" >/dev/null 2>&1 || continue
@@ -691,9 +697,10 @@ write_backup() {
 # Files of commands that were killed. Only names that this script gives, and no links.
 remove_temporary_files() {
     local own='(before-update-)?[0-9]{8}-[0-9]{6}\.tar\.gz\.unfinished'
+    rm -rf "${TEMPORARY:?}"
     if [[ ! -d $BACKUPS ]]; then return; fi
     find "$BACKUPS" -maxdepth 1 -type f -regextype posix-extended \
-        -regex ".*/($own|restoring)\.[A-Za-z0-9]{6}" -delete
+        -regex ".*/$own\.[A-Za-z0-9]{6}" -delete
 }
 
 backup() {
@@ -729,9 +736,9 @@ restore() {
     only_one_at_a_time
     find_docker
     # From now on only this copy, which nobody else changes. So what was checked is what is loaded.
-    install -d -m 0700 "$ROOT/data" "$BACKUPS"
-    check_space "$BACKUPS" $(($(stat --dereference --format=%s "$file") + 10000000))
-    PRIVATE_COPY=$(mktemp "$BACKUPS/restoring.XXXXXX") || fail "cannot create a file in $BACKUPS."
+    install -d -m 0700 "$ROOT/data" "$TEMPORARY"
+    check_space "$TEMPORARY" $(($(stat --dereference --format=%s "$file") + 10000000))
+    PRIVATE_COPY=$(mktemp "$TEMPORARY/restore.XXXXXX") || fail "cannot create a file in $TEMPORARY."
     cat "$file" >"$PRIVATE_COPY" || fail "$file cannot be copied. $NOTHING_CHANGED"
     create_secrets # an older version can need others
     prepare_version

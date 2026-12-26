@@ -77,7 +77,6 @@ COLUMNS = {
         ("rooms", "INSERT"): {"name"},
         ("rooms", "UPDATE"): {
             "last_rejected_at",
-            "humidity_mixed_until",
             "humidity_checked_until",
             "humidity_reset_at",
             "humidity_paused_until",

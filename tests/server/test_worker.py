@@ -95,11 +95,11 @@ class FakeStore:
         self.forgotten.append(wrong_times.now)
         return 7
 
-    def correct_times(self, by, *, since, until):
+    def correct_times(self, until):
         self.steps.append("correct")
         if self.correction_error:
             raise self.correction_error
-        self.corrections.append((by, since, until))
+        self.corrections.append(until)
 
     def check_humidity(self, room):
         self.steps.append(room)
@@ -660,7 +660,7 @@ def test_wrong_times_are_forgotten_before_anything_is_stored(start, broker, stor
     assert store.forgotten == [NOW + timedelta(seconds=3600)]
 
 
-def test_no_room_is_checked_before_the_pauses_are_corrected(start, broker, store, caplog):
+def test_no_room_is_checked_before_it_begins_again(start, broker, store, caplog):
     clocks = Clocks()
     start(**clocks.options())
     wait_until(lambda: store.checks == [1])
@@ -670,7 +670,7 @@ def test_no_room_is_checked_before_the_pauses_are_corrected(start, broker, store
     store.correction_error = psycopg.errors.LockNotAvailable("private")
     clocks.pass_time(500)
     wait_until(lambda: len(store.checks) == 2)
-    old_now, started = clocks.utc, clocks.utc - timedelta(seconds=clocks.seconds)
+    old_now = clocks.utc
     store.steps.clear()
     clocks.utc += timedelta(hours=13)
     wait_until(lambda: "correct" in store.steps)
@@ -688,7 +688,7 @@ def test_no_room_is_checked_before_the_pauses_are_corrected(start, broker, store
     wait_until(lambda: len(store.checks) == 4)
     once = ["correct", "correct", "correct", "rooms", 1, "rooms", 1]
     assert [step for step in store.steps if step != "save"] == once
-    assert store.corrections == [(timedelta(hours=13), started, old_now)]
+    assert store.corrections == [old_now]
 
 
 def test_times_are_corrected_before_a_reading_with_a_new_time_is_stored(start, broker, store):
@@ -957,44 +957,6 @@ def test_a_backlog_from_the_future_opens_its_ticket_when_the_clock_is_right_agai
     wait_until(lambda: owner.execute("SELECT count(*) FROM tickets").fetchone() == (1,))
 
 
-def test_a_person_closes_a_ticket_before_the_clock_is_set_forward(
-    start_real, broker, owner, monkeypatch
-):
-    """The database and the worker have the same clock. The humidity stays high."""
-    monkeypatch.setattr(worker_module, "HUMIDITY_INTERVAL", 0.01)
-    now = datetime.now(UTC)
-    behind = timedelta(hours=13)
-    owner.execute(
-        "INSERT INTO rooms (name, humidity_checked_until, humidity_reset_at) "
-        "VALUES ('bedroom', %s, %s)",
-        [now - timedelta(days=4), now - behind - timedelta(minutes=5)],
-    )
-    owner.execute(
-        "INSERT INTO readings SELECT 1, %s - n * interval '1 minute', 20, 70, 87, -66 "
-        "FROM generate_series(1, 50) AS n",
-        [now],
-    )
-    reset = "SELECT humidity_reset_at FROM rooms"
-    checked = "SELECT humidity_checked_until > %s FROM rooms"
-    offset = [behind]
-    with monkeypatch.context() as clock:
-        clock.setattr(humidity_check, "_NOW", "SELECT clock_timestamp() - interval '13 hours'")
-        start_real(
-            utc_now=lambda: datetime.now(UTC) - offset[0],
-            # Only what happened since the start of the computer is corrected. In CI it has often
-            # started only a few minutes ago.
-            monotonic=lambda: time.monotonic() + 3600,
-        )
-        wait_until(lambda: broker.subscribed)
-        after_some_messages(broker)
-        offset[0] = timedelta()
-        wait_until(lambda: owner.execute(reset).fetchone()[0] > now - timedelta(minutes=6))
-    wait_until(lambda: owner.execute(checked, [now - timedelta(minutes=2)]).fetchone()[0])
-    (moved,) = owner.execute(reset).fetchone()
-    assert abs(moved - (now - timedelta(minutes=5))) < timedelta(seconds=1)
-    assert owner.execute("SELECT count(*) FROM tickets").fetchone() == (0,)
-
-
 class BreakableStore(ReadingStore):
     """The real one. The test decides when the database is down."""
 
@@ -1069,15 +1031,38 @@ def home(worker_db, owner, start, store, broker, monkeypatch):
         [NOW - timedelta(days=1)],
     )
     home = Home()
+    home.attempts = []
     home.pass_time(0)
 
     @contextlib.contextmanager
     def open_store():
+        home.attempts.append(home.clocks.utc)
         home.database.check()
         yield home.database
 
     store.open = open_store
     return home
+
+
+@pytest.mark.parametrize("by", [timedelta(hours=13), timedelta(hours=-13)])
+def test_a_room_begins_again_after_the_clock_was_set(home, owner, by):
+    owner.execute(
+        "UPDATE rooms SET humidity_reset_at = %s, humidity_paused_until = %s",
+        [NOW, NOW + timedelta(hours=12)],
+    )
+    room = "SELECT humidity_reset_at, humidity_paused_until FROM rooms"
+    home.start()
+    home.send(home.message(0, 70))
+    assert owner.execute(room).fetchone() == (NOW, NOW + timedelta(hours=12))
+    home.database.down = True  # so both clocks change together for the worker
+    home.pass_time(60)
+    opened = len(home.attempts)
+    wait_until(lambda: len(home.attempts) > opened + 1)
+    home.clocks.utc += by
+    home.pass_time(0)
+    home.database.down = False
+    wait_until(lambda: owner.execute(room).fetchone()[1] is None)
+    assert owner.execute(room).fetchone()[0] == NOW + timedelta(seconds=60) + by
 
 
 def test_a_redelivery_never_brings_wrong_readings_back(home, owner):

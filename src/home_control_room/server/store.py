@@ -2,7 +2,7 @@
 
 import dataclasses
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import psycopg
 
@@ -188,9 +188,9 @@ class ReadingStore:
                 marked -= cursor.rowcount
             return marked
 
-    def correct_times(self, by: timedelta, *, since: datetime, until: datetime) -> None:
-        """Keep the pauses and the open tickets right when the clock was set."""
-        humidity_check.correct_times(self._connection, by, since=since, until=until)
+    def correct_times(self, until: datetime) -> None:
+        """Begin the check of all rooms again after the clock was set. Before, it said `until`."""
+        humidity_check.correct_times(self._connection, until)
 
     def check_humidity(self, room_id: int) -> bool:
         """Open and close tickets of one room. Return whether there are more readings to check."""
