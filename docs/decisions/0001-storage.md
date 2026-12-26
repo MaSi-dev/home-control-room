@@ -11,7 +11,7 @@ Date: 2026-12-25. Status: proposed by the lead developer, open for the Product O
 | Until the clock was not set for an hour, the worker also stores readings that seem to be too old or from the future. Later it skips them. Only a time before 2020 or after 2099 is always wrong | After a start without network, the clock of a Pi can be behind by days. Then the readings that waited in the broker seem to be from the future, but they are right | Leaving them in the broker, which would hold back the new ones |
 | Room and time are the primary key | A message that arrives twice is stored once | Look for duplicates in the program |
 | Numbered SQL files and a small runner of our own | About 100 lines, no ORM, no big dependency | SQLAlchemy, Alembic |
-| Two database roles, rights for each table by name | A bug in a program cannot change the tables. The audit log can become append-only | One role for everything |
+| One database role for the owner of the tables, and one for each program, with rights by name ([0004](0004-backend.md#what-the-programs-may-do-in-the-database)) | A bug in a program cannot change the tables, or reach the data of the other program. The audit log can become append-only | One role for everything |
 | Docker Compose with pinned images, no published port (later one for the web app, see [0004](0004-backend.md)) | The same on the Pi, in CI and on a laptop | Install everything in the system |
 | Passwords are random files in `secrets/` | Not visible in settings, command lines or logs | Environment variables |
 
@@ -34,7 +34,8 @@ Details that are easy to break:
 
 - If the broker is killed or the Pi loses power **while the database is down**, up to one minute
   of waiting readings is lost. The broker saves them every 60 seconds.
-- The broker keeps 50 000 messages, about 3 days for 10 sensors. After that it drops new ones.
+- The broker keeps 50 000 messages, about 3 days for 10 sensors, and at most 16 MB of them. After that
+  it drops new ones.
 - Without the broker, the collector keeps 6000 readings in memory, 10 hours for 10 sensors, and
   drops the oldest. A restart of the collector loses them. They are still in its log.
 - Docker networks keep other computers out, but programs on the Pi itself can reach the

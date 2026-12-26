@@ -200,6 +200,7 @@ test_demo() {
         test "$(query "SELECT string_agg(name, ' ' ORDER BY name) FROM rooms")" = \
         "bathroom bedroom living_room"
 
+    test_too_much_for_the_broker # before the next one, which throws the worker out of the broker
     test_topics "$(secret demo/mqtt_collector_password)" "$(secret demo/mqtt_worker_password)"
 
     quietly script demo-stop
@@ -246,6 +247,38 @@ test_topics() { # test_topics COLLECTOR_PASSWORD WORKER_PASSWORD
     expect "the worker cannot send messages" refused_by_broker \
         worker "$2" mosquitto_pub -q 1 -t hcr/readings/test -m x
 }
+
+# 120 MB of waiting messages, for a broker with 96 MB of memory. They come from another container,
+# which has more memory.
+test_too_much_for_the_broker() {
+    local before
+    started() { in_docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' "$(container mqtt)"; }
+    before=$(started)
+    in_docker stop "$(container worker)" >/dev/null
+    expect "all messages were sent" quietly in_docker run --rm -i --network "${PROJECT}_internal" \
+        -e PASSWORD="$(secret demo/mqtt_collector_password)" "$PROJECT-server" python - <<'PYTHON'
+import os
+from paho.mqtt.client import CallbackAPIVersion, Client, MQTTv5
+client = Client(CallbackAPIVersion.VERSION2, protocol=MQTTv5)
+client.username_pw_set("collector", os.environ["PASSWORD"])
+client.connect("mqtt")
+client.loop_start()
+messages = [client.publish("hcr/readings/test", b"x" * 4000, qos=1) for _ in range(30_000)]
+for message in messages:
+    message.wait_for_publish(60)
+assert all(message.is_published() for message in messages)
+PYTHON
+    expect "the broker survives too many large messages" test "$(started)" = "$before"
+    in_docker logs "$(container mqtt)" >"$(output)" 2>&1
+    expect "it drops some of them" grep -q "messages are being dropped" "$(output)"
+    in_docker start "$(container worker)" >/dev/null
+    expect "the worker skips the others" wait_for 60 healthy worker
+    # `publish` belongs to the other installation.
+    as_user collector "$(secret demo/mqtt_collector_password)" mosquitto_pub -q 1 \
+        -t hcr/readings/test -m "$(reading test_after_flood 1)"
+    expect "and stores new readings" wait_for 20 stored test_after_flood 1
+}
+
 # 135 is the answer "not authorized" of MQTT 5.
 refused_by_broker() { grep -q "RC:135" <(as_user "$@" -d 2>&1); }
 
