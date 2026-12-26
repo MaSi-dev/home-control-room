@@ -127,10 +127,12 @@ jobs:
           HCR_USERNAME: alex
 
   browsers:
-    name: Web app in ${{ matrix.browser }}
+    name: Web app in ${{ matrix.browser }} (${{ matrix.part }} of 2)
     strategy:
+      fail-fast: false # one failure must not hide the others
       matrix:
         browser: [webkit, firefox] # the job above uses Chrome
+        part: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -150,7 +152,9 @@ jobs:
       - name: Install the browser
         run: npx playwright install --with-deps ${{ matrix.browser }}
       - name: Test in the browser
-        run: npm run test:${{ matrix.browser }}
+        # Without a graphics card, these browsers need much computing time. With four at once, a click
+        # sometimes took more than four seconds.
+        run: npm run test:${{ matrix.browser }} -- --workers=2 --shard=${{ matrix.part }}/2
 
   privacy:
     name: Search for private data
