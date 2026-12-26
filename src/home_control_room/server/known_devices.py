@@ -9,6 +9,7 @@ from datetime import timedelta
 
 import psycopg
 
+from home_control_room.server import sessions
 from home_control_room.server.sessions import hash_of
 
 MAX_AGE = timedelta(days=180)  # after the last login
@@ -62,12 +63,16 @@ def delete_expired(connection: psycopg.Connection) -> None:
     A forgotten row must stay as long as the token is valid for another user of the browser. When
     it is valid for nobody, `remember` never takes it again.
     """
-    connection.execute(
-        "DELETE FROM known_devices AS one WHERE NOT forgotten AND last_login_at <= now() - %(age)s "
-        "OR forgotten AND NOT EXISTS (SELECT FROM known_devices WHERE token_hash = one.token_hash "
-        "AND NOT forgotten AND last_login_at > now() - %(age)s)",
-        {"age": MAX_AGE},
-    )
+    with connection.transaction():
+        sessions.lock(connection)  # a login at this moment can make the token valid again
+        connection.execute(
+            "DELETE FROM known_devices AS one "
+            "WHERE NOT forgotten AND last_login_at <= now() - %(age)s "
+            "OR forgotten AND NOT EXISTS ("
+            "SELECT FROM known_devices WHERE token_hash = one.token_hash "
+            "AND NOT forgotten AND last_login_at > now() - %(age)s)",
+            {"age": MAX_AGE},
+        )
 
 
 def _may_keep(connection: psycopg.Connection, user_id: int, token: str) -> bool:

@@ -9,7 +9,7 @@ import psycopg
 import pytest
 from support.browser import ORIGIN, Browser, password_of, problem
 
-from home_control_room.server import accounts, known_devices
+from home_control_room.server import accounts, known_devices, sessions
 from home_control_room.server.api.access import COOKIE, DEVICE_COOKIE
 from home_control_room.server.api.app import create_app
 
@@ -175,6 +175,27 @@ def test_forgotten_rows_are_deleted_when_nobody_can_use_the_token(app, admin, ad
     )
     known_devices.delete_expired(app)
     assert owner.execute("SELECT count(*) FROM known_devices").fetchone() == (0,)
+    assert known_devices.remember(app, 1, shared) != shared
+
+
+def test_a_login_at_the_last_moment_and_the_cleanup(app, admin, add_user, owner):
+    """The token is about to expire for its last user. It is renewed while others are deleted."""
+    add_user("sam")
+    shared = token_of(admin.log_in("sam"))
+    known_devices.forget_all(app, 1)
+    owner.execute(
+        "UPDATE known_devices SET last_login_at = now() - %s + interval '0.5 s' WHERE user_id = 2",
+        [known_devices.MAX_AGE],
+    )
+    with ThreadPoolExecutor(1) as threads:
+        with owner.transaction():
+            sessions.lock(owner)  # as each login does
+            assert known_devices.remember(owner, 2, shared) == shared
+            time.sleep(0.6)
+            cleanup = threads.submit(known_devices.delete_expired, app)
+            time.sleep(0.2)
+        cleanup.result()
+    assert known_devices.find(app, shared, 2)
     assert known_devices.remember(app, 1, shared) != shared
 
 
