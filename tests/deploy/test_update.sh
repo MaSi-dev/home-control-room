@@ -303,6 +303,23 @@ test_interruptions() {
         refuse "also no copy of the file" private_copy_exists
     done
 
+    echo "== Docker fails, also on the way back"
+    local command
+    for command in "install" "restore $BACKUPS/first.tar.gz --yes"; do
+        # shellcheck disable=SC2086 # one word for each argument
+        refuse "this fails: ${command%% *}" before "self_test worker" \
+            "sudo systemctl stop docker.socket docker.service" $command
+        expect "Docker was stopped" test -e "$WORK/stopped"
+        refuse "and does not run" quietly in_docker ps
+        expect "the containers of the new version still have their files" \
+            test "$(find "$CHECKOUT/data/versions" -name mosquitto.conf | wc -l)" = 2
+        sudo systemctl start docker.service
+        expect "install repairs it" quietly script install
+        expect "the old data is there" has_room later
+        expect "everything runs" running
+        expect "nothing is left behind" test "$(databases) $(versions)" = "hcr 1 1"
+    done
+
     interrupted KILL "self_test api" restore "$BACKUPS/first.tar.gz" --yes
     expect "both are there" grep -qE '^hcr hcr_replaced_[0-9_]+$' <(databases)
     refuse "nobody can save data that is not final" quietly script backup
