@@ -64,9 +64,9 @@ _CLOSING = f"""
     highest_humidity = {_HIGHEST_UNTIL.format("%(time)s")}
 """
 
-# For `humidity_reset_at` of a room: the given time. But if the clock was set back, there can be
-# older readings with a later time. All dry readings after the result are really newer.
-RESET_AT = """
+# If the clock was set back, a room can have older readings with a later time than a closing. All
+# dry readings after the result are really newer.
+AFTER_OLD_ONES = """
     greatest({0}, (
         SELECT max(measured_at) FROM readings
         WHERE room_id = rooms.id AND measured_at > {0} AND NOT clock_was_wrong
@@ -344,8 +344,11 @@ def _reset_room(
 
     The room is locked. So the last one who did something counts, also if the clock was wrong.
     """
+    reset_at = "%(time)s::timestamptz"
+    if paused_until is not None:  # only then, a dry reading changes something
+        reset_at = AFTER_OLD_ONES.format(reset_at)
     connection.execute(
-        f"UPDATE rooms SET humidity_reset_at = {RESET_AT.format('%(time)s::timestamptz')}, "  # noqa: S608
+        f"UPDATE rooms SET humidity_reset_at = {reset_at}, "  # noqa: S608
         "humidity_paused_until = %(paused_until)s WHERE id = %(room)s",
         {"time": time, "paused_until": paused_until, "room": ticket["room_id"]},
     )

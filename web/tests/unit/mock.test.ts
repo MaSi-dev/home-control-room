@@ -66,6 +66,28 @@ describe("login", () => {
     expect(answer.headers.get("Cache-Control")).toBe("no-store");
   });
 
+  it("replaces the session that this browser had, as a new password does", async () => {
+    const { cookie } = await openAs("resident");
+    const other = await openAs("admin");
+    const login = await call("POST", "/session", LOGINS.admin, { cookie });
+    const value = (answer: { headers: Headers }) =>
+      /=([\w-]+);.*Max-Age=2592000$/.exec(answer.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
+    const works = async (one: string) =>
+      (await call("GET", "/session", undefined, { cookie: one })).status === 200;
+    expect([await works(cookie), await works(value(login))]).toEqual([false, true]);
+
+    const words = {
+      current_password: LOGINS.admin.password,
+      new_password: "invented-better-word",
+    };
+    const changed = await call("PUT", "/me/password", words, other);
+    expect(changed.status).toBe(200);
+    const all = [other.cookie, value(login), value(changed)];
+    expect(await Promise.all(all.map(works))).toEqual([false, false, true]);
+    const next = await call("GET", "/session", undefined, { cookie: value(changed) });
+    expect(next.body).toEqual(changed.body);
+  });
+
   it("gives the same answer for unknown, wrong and inactive", async () => {
     for (const login of [
       { username: "nobody", password: "wrong" },
@@ -124,8 +146,10 @@ describe("protection", () => {
       refused(403, "password_change_required"),
     );
     const next = { current_password: LOGINS.temporary.password, new_password: "invented-new-word" };
-    expect((await call("PUT", "/me/password", next, access)).status).toBe(200);
-    expect((await call("GET", "/rooms", undefined, access)).status).toBe(200);
+    const changed = await call("PUT", "/me/password", next, access);
+    expect(changed.status).toBe(200);
+    const cookie = /=([\w-]+);/.exec(changed.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
+    expect((await call("GET", "/rooms", undefined, { cookie })).status).toBe(200);
   });
 });
 

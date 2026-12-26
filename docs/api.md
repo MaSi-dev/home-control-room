@@ -310,10 +310,10 @@ than all that were checked before, can open or close a ticket.
   count for the average and the series of later ones. Readings in the future wait until it is their
   time. If the clock was not set for an hour and they are still more than 5 minutes ahead, they are
   marked as wrong. Then no part of the API ever shows or counts them, also when their time comes. Only
-  a new reading with exactly the same time replaces them.
+  a reading with exactly the same time and other values replaces them, when that time is there.
 - **A wrong clock:** if somebody sets the clock back, the check waits until the time of the last
   checked reading comes again. If that takes longer, it goes on when the clock was not set for an
-  hour. Readings from later than the time at that moment are then marked as wrong too.
+  hour. Readings from later than the end of that hour are then marked as wrong too.
   While old and new readings have the same times, for one hour at most, they open and close nothing.
 - **A pause and a wrong clock:** if the room was already dry since the closing, the pause is over and
   stays over. Otherwise, if somebody sets the clock forward, the closing by a person moves with it, so

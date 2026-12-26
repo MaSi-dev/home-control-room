@@ -19,6 +19,7 @@ from home_control_room.server.humidity_check import (
     forget_wrong_times,
 )
 from home_control_room.server.migrate import load_migrations, migrate
+from home_control_room.server.readings import Reading, Rejection, WrongTimes
 
 
 @pytest.fixture
@@ -633,7 +634,7 @@ def set_clock(monkeypatch, now):
 def check_steady(connection):
     """As in the worker, one hour after somebody has set the clock."""
     (now,) = connection.execute(humidity_check._NOW).fetchone()
-    forget_wrong_times(connection, now)
+    forget_wrong_times(connection, WrongTimes(now))
     check_all(connection)
 
 
@@ -706,11 +707,11 @@ def test_all_wrong_times_are_forgotten_or_none(worker_db, owner, now, add, set_c
         "(SELECT count(*) FROM rooms WHERE last_rejected_at IS NULL)"
     )
     owner.execute("REVOKE UPDATE (last_rejected_at) ON rooms FROM hcr_worker")
-    with pytest.raises(psycopg.errors.InsufficientPrivilege):  # at the very end of the work
-        forget_wrong_times(worker_db, now)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        forget_wrong_times(worker_db, WrongTimes(now))
     assert owner.execute(state).fetchone() == (0, 0)
     owner.execute("GRANT UPDATE (last_rejected_at) ON rooms TO hcr_worker")
-    assert forget_wrong_times(worker_db, now) == 202
+    assert forget_wrong_times(worker_db, WrongTimes(now)) == 202
     assert owner.execute(state).fetchone() == (202, 2)
     # Then the worker is off until that time has come.
     set_clock(200)
@@ -724,7 +725,7 @@ def test_forgetting_keeps_what_is_right(worker_db, owner, now, add):
     owner.execute("UPDATE rooms SET last_rejected_at = %s", [rejected])
     checked = "SELECT humidity_checked_until, last_rejected_at FROM rooms WHERE id = 1"
     before = owner.execute(checked).fetchone()
-    assert forget_wrong_times(worker_db, now) == 0
+    assert forget_wrong_times(worker_db, WrongTimes(now)) == 0
     assert owner.execute(checked).fetchone() == before
 
 
@@ -788,7 +789,6 @@ def test_the_pause_stays_when_the_clock_was_behind(
         timedelta(minutes=behind),
         since=old_now - timedelta(hours=2),
         until=old_now,
-        now=now,
     )
     closings = [now - timedelta(minutes=10), old_now - timedelta(hours=3)]
     rooms = owner.execute("SELECT humidity_reset_at, humidity_paused_until FROM rooms ORDER BY id")
@@ -812,10 +812,34 @@ def test_the_pause_does_not_get_longer_when_the_clock_was_ahead(worker_db, owner
         -timedelta(hours=1),
         since=now - timedelta(days=1),
         until=now + timedelta(hours=1),
-        now=now,
     )
     rows = owner.execute("SELECT humidity_reset_at FROM rooms ORDER BY id").fetchall()
     assert rows == [(past,), (now,)]
+
+
+def test_forgetting_keeps_what_was_stored_since_the_clock_can_be_trusted(
+    worker_db, owner, now, add
+):
+    """It can work much later than in that moment. The second room has seen the wrong time."""
+    add((-6, -9, 70))
+    add((-1, -9, 70), room=2)
+    ahead = now + timedelta(minutes=5)
+    owner.execute("UPDATE rooms SET last_rejected_at = %s", [now + timedelta(minutes=8)])
+    owner.execute("UPDATE rooms SET humidity_checked_until = %s WHERE id = 2", [ahead])
+    wrong_times = WrongTimes(now)
+    for room, minute, humidity in (("bathroom", 7, 70), ("bedroom", 2, 70), ("bedroom", 3, 50)):
+        time_ = now + timedelta(minutes=minute)
+        wrong_times.remember(Reading(room, time_, 20.0, humidity, 87, -66))
+    wrong_times.remember(Rejection("bedroom", now + timedelta(minutes=8)))
+    assert forget_wrong_times(worker_db, wrong_times) == 3 + 8
+    kept = owner.execute(
+        "SELECT room_id, measured_at FROM readings WHERE NOT clock_was_wrong ORDER BY room_id"
+    ).fetchall()
+    # The one with 50 % was never stored, for example after a lost connection.
+    assert kept == [(1, now + timedelta(minutes=7)), (2, now + timedelta(minutes=2))]
+    assert owner.execute(
+        "SELECT humidity_checked_until <= %s, last_rejected_at FROM rooms ORDER BY id", [now]
+    ).fetchall() == [(True, None), (True, now + timedelta(minutes=8))]
 
 
 def test_a_small_correction_of_the_clock_loses_nothing(worker_db, owner, now, add, set_clock):
@@ -1159,7 +1183,10 @@ def test_the_check_never_waits_long(worker_db, owner, now):
     for lock, step in (
         ("LOCK TABLE rooms IN ACCESS EXCLUSIVE MODE", humidity_check.room_ids),
         ("SELECT FROM rooms WHERE id = 1 FOR UPDATE", lambda worker_db: check_room(worker_db, 1)),
-        ("SELECT FROM rooms WHERE id = 2 FOR UPDATE", lambda db: forget_wrong_times(db, now)),
+        (
+            "SELECT FROM rooms WHERE id = 2 FOR UPDATE",
+            lambda db: forget_wrong_times(db, WrongTimes(now)),
+        ),
     ):
         with owner.transaction():
             owner.execute(lock)
@@ -1179,7 +1206,7 @@ def test_the_check_reads_only_the_newest_readings(worker_db, owner, now):
     )
     owner.execute("UPDATE rooms SET humidity_checked_until = now() - interval '90 seconds'")
     owner.execute("ANALYZE readings")
-    parameters = {"room": 1, "limit": now + timedelta(minutes=5)}
+    parameters = {"room": 1, "now": now, "limit": now + timedelta(minutes=5)}
     plan = owner.execute("EXPLAIN " + humidity_check._MARK_READINGS, parameters).fetchall()
     assert "Seq Scan on readings" not in str(plan)
     for query, *values in (
