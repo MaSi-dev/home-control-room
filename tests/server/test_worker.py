@@ -537,12 +537,12 @@ def test_somebody_hears_about_readings_that_cannot_be_deleted(start, broker, sto
 
 
 @pytest.fixture
-def start_real(start, store, app):
+def start_real(start, store, worker_db):
     """Start a worker with the real `ReadingStore`."""
 
     @contextlib.contextmanager
     def open_store():
-        yield ReadingStore(app)
+        yield ReadingStore(worker_db)
 
     def start_real(**options):
         store.open = open_store

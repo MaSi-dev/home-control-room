@@ -28,8 +28,8 @@ def add_ticket(connection, room="bathroom", *, minutes_ago=0):
 
 
 @pytest.fixture
-def ticket(app):
-    return add_ticket(app)
+def ticket(worker_db):
+    return add_ticket(worker_db)
 
 
 def without_history(ticket):
@@ -130,9 +130,9 @@ def test_every_status_can_follow_another(resident, owner, ticket, old, new):
 
 
 @pytest.mark.parametrize("priority", TARGETS)
-def test_the_priority_decides_the_target_time(resident, owner, app, priority):
+def test_the_priority_decides_the_target_time(resident, owner, worker_db, priority):
     hours = {"critical": 4, "high": 8, "medium": 24, "low": 72}[priority]
-    add_ticket(app, minutes_ago=hours * 60 - 1)
+    add_ticket(worker_db, minutes_ago=hours * 60 - 1)
     body = resident.patch("/api/tickets/1", {"version": 1, "priority": priority}).json()
     due_at, opened_at = (datetime.fromisoformat(body[name]) for name in ("due_at", "opened_at"))
     assert due_at - opened_at == timedelta(hours=hours)
@@ -239,9 +239,9 @@ def test_comments_are_plain_text(resident, ticket, text):
     assert answer.json()["history"][-1]["text"] == text
 
 
-def test_lists_and_pages(resident, owner, app):
+def test_lists_and_pages(resident, owner, worker_db):
     for number in range(1, 8):
-        add_ticket(app, f"room_{number}")
+        add_ticket(worker_db, f"room_{number}")
     owner.execute("UPDATE tickets SET status = 'closed', closed_at = now() WHERE id IN (2, 5)")
 
     def ids(query=""):
@@ -284,8 +284,8 @@ def test_missing_tickets(resident, ticket, ticket_id):
 LIMITS = {"open_above": 70.5, "close_below": 55, "minutes": 45}
 
 
-def test_an_admin_changes_the_limits_of_one_room(admin, owner, app, ticket):
-    add_ticket(app, "bedroom")
+def test_an_admin_changes_the_limits_of_one_room(admin, owner, worker_db, ticket):
+    add_ticket(worker_db, "bedroom")
     answer = admin.put("/api/rooms/1/limits", LIMITS)
     rooms = admin.get("/api/rooms").json()["items"]
     assert (answer.status_code, answer.json()) == (200, rooms[0])

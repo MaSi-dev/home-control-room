@@ -17,7 +17,9 @@ exec 3<&0 </dev/null
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PROJECT=${COMPOSE_PROJECT_NAME:-home-control-room}
 SECRETS_DIR=$ROOT/secrets
-SECRETS=(db_owner_password db_app_password mqtt_collector_password mqtt_worker_password)
+SECRETS=(db_owner_password db_api_password db_worker_password
+    mqtt_collector_password mqtt_worker_password)
+OLD_SECRETS=(db_app_password) # of older versions
 # All services that use the database. They stop during a restore.
 PROGRAMS=(worker api)
 
@@ -108,6 +110,7 @@ remove_leftovers() {
 }
 
 start_everything() {
+    local name
     echo "Building"
     compose build --quiet
     start_services db
@@ -116,6 +119,7 @@ start_everything() {
     start_services --force-recreate mqtt
     migrate
     start_services "${PROGRAMS[@]}"
+    for name in "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
     # The images that were just replaced.
     "${DOCKER[@]}" image prune --force --filter label=home-control-room=server >/dev/null
 }
@@ -356,7 +360,7 @@ uninstall() {
     fi
     if [[ -n $delete_data ]]; then
         compose down --remove-orphans --volumes
-        for name in "${SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
+        for name in "${SECRETS[@]}" "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
     else
         compose down --remove-orphans
     fi

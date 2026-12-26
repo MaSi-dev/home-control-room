@@ -146,7 +146,7 @@ def test_after_a_restart_of_the_database(admin, owner):
     """All connections are gone, and the next requests work again."""
     owner.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-        "WHERE usename = 'hcr_app' AND datname = current_database()"
+        "WHERE usename = 'hcr_api' AND datname = current_database()"
     )
     statuses = [admin.get("/api/rooms").status_code for _ in range(8)]
     assert statuses[-1] == 200

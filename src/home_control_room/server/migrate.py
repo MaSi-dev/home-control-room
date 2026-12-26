@@ -9,7 +9,7 @@ import importlib.resources
 import logging
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from importlib.resources.abc import Traversable
 
@@ -17,7 +17,13 @@ import psycopg
 from psycopg import sql
 
 from home_control_room.mqtt import SettingsError, read_secret
-from home_control_room.server.database import APP_ROLE, SCHEMA, connection_options
+from home_control_room.server.database import (
+    API_ROLE,
+    OLD_ROLE,
+    SCHEMA,
+    WORKER_ROLE,
+    connection_options,
+)
 
 # Any fixed number. It stops two migrations from running at the same time.
 LOCK = 4_872_114
@@ -55,22 +61,29 @@ def load_migrations(folder: Traversable | None = None) -> list[Migration]:
     return migrations
 
 
-def set_up_app_role(connection: psycopg.Connection, password: str) -> None:
-    """Create the role of the programs if it is missing, and set its password."""
-    role = sql.Identifier(APP_ROLE)
-    # Hashed here, because PostgreSQL writes statements that fail to its log.
-    hashed = connection.pgconn.encrypt_password(
-        password.encode(), APP_ROLE.encode(), b"scram-sha-256"
-    ).decode()
+def set_up_roles(connection: psycopg.Connection, passwords: Mapping[str, str]) -> None:
+    """Create the roles of the programs if they are missing, and set their passwords."""
     with connection.transaction():
-        exists = connection.execute(
-            "SELECT FROM pg_roles WHERE rolname = %s", [APP_ROLE]
-        ).fetchone()
-        if exists is None:
-            connection.execute(sql.SQL("CREATE ROLE {}").format(role))
-        connection.execute(
-            sql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(role, sql.Literal(hashed))
-        )
+        rows = connection.execute("SELECT rolname FROM pg_roles").fetchall()
+        for role in {OLD_ROLE, *passwords} - {name for (name,) in rows}:
+            connection.execute(sql.SQL("CREATE ROLE {}").format(sql.Identifier(role)))
+        for role, password in passwords.items():
+            # Hashed here, because PostgreSQL writes statements that fail to its log.
+            hashed = connection.pgconn.encrypt_password(
+                password.encode(), role.encode(), b"scram-sha-256"
+            ).decode()
+            connection.execute(
+                sql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(
+                    sql.Identifier(role), sql.Literal(hashed)
+                )
+            )
+
+
+def retire_old_role(connection: psycopg.Connection) -> None:
+    """Nobody can log in with it any more. Only after the migration, which can still fail."""
+    connection.execute(
+        sql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(sql.Identifier(OLD_ROLE))
+    )
 
 
 def migrate(connection: psycopg.Connection, migrations: Sequence[Migration]) -> int:
@@ -140,10 +153,14 @@ def main() -> int:
 
     try:
         migrations = load_migrations()
-        app_password = read_secret(os.environ, "HCR_DB_APP_PASSWORD_FILE")
+        passwords = {
+            API_ROLE: read_secret(os.environ, "HCR_DB_API_PASSWORD_FILE"),
+            WORKER_ROLE: read_secret(os.environ, "HCR_DB_WORKER_PASSWORD_FILE"),
+        }
         with psycopg.connect(**connection_options(os.environ)) as connection:
-            set_up_app_role(connection, app_password)
+            set_up_roles(connection, passwords)
             count = migrate(connection, migrations)
+            retire_old_role(connection)
     except (MigrationError, SettingsError, psycopg.Error) as error:
         logger.error("%s", error)
         return 1

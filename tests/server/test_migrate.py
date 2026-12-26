@@ -9,7 +9,8 @@ from home_control_room.server.migrate import (
     MigrationError,
     load_migrations,
     migrate,
-    set_up_app_role,
+    retire_old_role,
+    set_up_roles,
 )
 
 FIRST = Migration(1, "0001_first.sql", "CREATE TABLE first (id integer);")
@@ -88,16 +89,16 @@ def test_two_migrations_at_the_same_time_wait_for_each_other(connection, databas
     assert sorted(results) == [0, 0, 1]
 
 
-def test_password_of_the_app_role_is_changed_and_never_sent_as_text(connection, database_url):
-    set_up_app_role(connection, "first password")
-    set_up_app_role(connection, "it's the second")
-    stored = connection.execute(
-        "SELECT rolpassword, rolsuper, rolcreatedb, rolcreaterole FROM pg_authid "
-        "WHERE rolname = 'hcr_app'"
-    ).fetchone()
-    assert stored[0].startswith("SCRAM-SHA-256$")
-    assert stored[1:] == (False, False, False)
+PASSWORDS = {"hcr_api": "the first password", "hcr_worker": "it's the second"}
 
+
+def test_passwords_of_the_roles_are_changed_and_never_sent_as_text(connection):
+    set_up_roles(connection, dict.fromkeys(PASSWORDS, "an older password"))
+    roles = (
+        "SELECT rolpassword, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole FROM pg_authid "
+        "WHERE rolname IN ('hcr_api', 'hcr_worker')"
+    )
+    before = connection.execute(roles).fetchall()
     statements = []
 
     class Recorder:
@@ -109,9 +110,41 @@ def test_password_of_the_app_role_is_changed_and_never_sent_as_text(connection, 
             statements.append(text)
             return connection.execute(statement, *arguments)
 
-    set_up_app_role(Recorder(), "visible password")
-    assert any("ALTER ROLE" in statement for statement in statements)
-    assert "visible password" not in "".join(statements)
+    set_up_roles(Recorder(), PASSWORDS)
+    after = connection.execute(roles).fetchall()
+    assert len({row[0] for row in before + after}) == 4
+    for row in after:
+        assert row[0].startswith("SCRAM-SHA-256$")
+        assert row[1:] == (True, False, False, False)
+    assert sum("ALTER ROLE" in statement for statement in statements) == 2
+    for password in PASSWORDS.values():
+        assert password not in "".join(statements)
+
+
+def test_nobody_can_log_in_with_the_old_role(connection):
+    # Other tests on this server may still use the role, so nothing of this stays.
+    with connection.transaction(force_rollback=True):
+        set_up_roles(connection, PASSWORDS)
+        connection.execute("ALTER ROLE hcr_app LOGIN PASSWORD 'an old one'")
+        retire_old_role(connection)
+        assert connection.execute(
+            "SELECT rolcanlogin, rolpassword FROM pg_authid WHERE rolname = 'hcr_app'"
+        ).fetchone() == (False, None)
+
+
+def test_update_to_two_roles_keeps_the_data_and_takes_all_rights_from_the_old_one(connection):
+    set_up_roles(connection, PASSWORDS)
+    ours = load_migrations()
+    migrate(connection, ours[:4])
+    connection.execute("INSERT INTO hcr.rooms (name) VALUES ('bathroom')")
+    rights = (
+        "SELECT count(*) FROM information_schema.column_privileges WHERE grantee = 'hcr_app' "
+        "AND table_schema = 'hcr'"
+    )
+    assert connection.execute(rights).fetchone()[0] > 0
+    assert migrate(connection, ours[:5]) == 1
+    assert connection.execute(rights).fetchone() == (0,)
+    assert connection.execute("SELECT name FROM hcr.rooms").fetchall() == [("bathroom",)]
 
 
 def test_command_migrates_with_the_settings_of_the_container(
@@ -128,12 +161,19 @@ def test_command_migrates_with_the_settings_of_the_container(
             monkeypatch.setenv(variable, str(info[name]))
     # A server without passwords ignores it.
     (tmp_path / "owner").write_text(str(info.get("password", "unused")), encoding="utf-8")
-    (tmp_path / "app").write_text("app password", encoding="utf-8")
+    for name in ("api", "worker"):
+        (tmp_path / name).write_text(f"{name} password", encoding="utf-8")
+        monkeypatch.setenv(f"HCR_DB_{name.upper()}_PASSWORD_FILE", str(tmp_path / name))
+    # The real one would change the role for all other tests on this server.
+    retired = []
+    monkeypatch.setattr(migrate_module, "retire_old_role", retired.append)
     monkeypatch.setenv("HCR_DB_PASSWORD_FILE", str(tmp_path / "owner"))
-    monkeypatch.setenv("HCR_DB_APP_PASSWORD_FILE", str(tmp_path / "app"))
     assert migrate_module.main() == 0
+    assert len(retired) == 1
     with psycopg.connect(database_url) as connection:
         assert tables(connection) >= {"rooms", "readings"}
-    (tmp_path / "app").unlink()
+    (tmp_path / "worker").unlink()
     assert migrate_module.main() == 1
-    assert "HCR_DB_APP_PASSWORD_FILE" in caplog.text
+    assert "HCR_DB_WORKER_PASSWORD_FILE" in caplog.text
+    # After an error, an older version may have to go on with its role.
+    assert len(retired) == 1

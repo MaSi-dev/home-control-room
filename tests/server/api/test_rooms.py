@@ -85,12 +85,12 @@ def test_room_with_rejected_readings(resident, owner, latest, rejected, status):
     assert (bedroom["latest"] and bedroom["latest"]["temperature"]) == (latest and 21.5)
 
 
-def test_message_about_rejected_readings_makes_a_room_suspicious(resident, app):
+def test_message_about_rejected_readings_makes_a_room_suspicious(resident, worker_db):
     """From the message of the collector to the answer of the API."""
     now = datetime.now(UTC)
     message = json.dumps({"time": now.isoformat(), "room": "bedroom", "reason": "address"})
     rejection = parse_rejection(message.encode())
-    ReadingStore(app).save([rejection])
+    ReadingStore(worker_db).save([rejection])
     (room,) = resident.get("/api/rooms").json()["items"]
     assert (room["name"], room["status"], room["latest"]) == ("bedroom", "suspicious", None)
 
