@@ -7,7 +7,7 @@ import pytest
 
 from home_control_room.collectors.govee.simulator import simulated_sensors
 from home_control_room.server import accounts, demo
-from home_control_room.server.climate import mould_risk, surface_humidity
+from home_control_room.server.climate import estimate
 from home_control_room.server.humidity import Limits, Opening, evaluate
 
 NOW = datetime(2030, 6, 15, 12, 0, 30, tzinfo=UTC)
@@ -58,7 +58,7 @@ def risk_of_mould(history, now):
         if (ago := (now - time) // timedelta(hours=1)) < 24:
             hours.setdefault(ago, []).append((temperature, humidity))
     averages = [tuple(map(fmean, zip(*hour, strict=True))) for hour in hours.values()]
-    return mould_risk(surface_humidity(averages))
+    return estimate(averages).mould_risk
 
 
 def test_the_risks_of_mould_also_differ_when_the_demo_runs_for_a_day():
@@ -66,7 +66,7 @@ def test_the_risks_of_mould_also_differ_when_the_demo_runs_for_a_day():
         sensor.room: [(sensor.typical_temperature, sensor.typical_humidity)] * 24
         for sensor in simulated_sensors()
     }
-    risks = {room: mould_risk(surface_humidity(hours)) for room, hours in typical.items()}
+    risks = {room: estimate(hours).mould_risk for room, hours in typical.items()}
     assert risks == {"bedroom": "low", "living_room": "low", "bathroom": "high"}
 
 

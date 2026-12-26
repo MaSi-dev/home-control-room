@@ -1082,6 +1082,28 @@
             ],
             "title": "Absolute Humidity"
           },
+          "known_hours": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known Hours"
+          },
+          "damp_hours": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Damp Hours"
+          },
           "surface_humidity": {
             "anyOf": [
               {
@@ -1114,6 +1136,8 @@
         "required": [
           "dew_point",
           "absolute_humidity",
+          "known_hours",
+          "damp_hours",
           "surface_humidity",
           "mould_risk"
         ],

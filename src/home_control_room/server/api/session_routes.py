@@ -1,10 +1,9 @@
 """/api/session and /api/me"""
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Response
 
 from home_control_room.server import login, sessions
 from home_control_room.server.api.access import (
-    COOKIE,
     AnySession,
     ClientAddress,
     Database,
@@ -33,7 +32,6 @@ def _session(current: Login) -> Session:
 @router.post("/session")
 def log_in(
     body: LoginRequest,
-    request: Request,
     response: Response,
     pool: Database,
     passwords: PasswordChecks,
@@ -45,7 +43,6 @@ def log_in(
         username=body.username,
         password=body.password,
         address=address,
-        old_token=request.cookies.get(COOKIE),
     )
     set_cookie(response, new.token)
     return _session(new)

@@ -2,7 +2,10 @@
 # The collectors that need a pairing with a device in the home network. server.sh loads this file.
 #
 # The container of such a collector only exists after a person has paired it. Until then, and after
-# `unpair-NAME`, nothing here does anything. NAME is `bosch` or `ikea`, also in compose.yaml:
+# `unpair-NAME`, nothing here does anything. NAME is `bosch` or `ikea`, also in compose.yaml.
+#
+# The server works without them. So a fault here never stops an update or the way back: the
+# containers are not touched before the new version is final, and then a problem is only reported.
 #
 #   /etc/home-control-room/NAME/   key, address and rooms; only the user of the container may read it
 #   data/NAME-paired               exists while the collector belongs to the server
@@ -36,38 +39,49 @@ paired_files_work() {
     compose run --rm -T --no-deps "$1" python -m "$(module_of "$1")" --check
 }
 
-# Before an update changes something.
-check_paired_collectors() {
+# start_paired_collector NAME [OPTION...]   return whether it runs
+start_paired_collector() {
+    local name=$1
+    shift
+    if compose up --detach --wait --wait-timeout 60 --no-deps "$@" "$name"; then return; fi
+    echo "Last messages of the collector for the $(device_of "$name"):"
+    compose logs --tail 5 "$name" || true
+    return 1
+} >&2
+
+# Replace the containers by those of the new version.
+update_paired_collectors() {
     local name
     for name in "${PAIRED_COLLECTORS[@]}"; do
-        if is_paired "$name" && ! paired_files_work "$name"; then
-            fail "the pairing with the $(device_of "$name") does not work, see above. Nothing was" \
-                "changed. Run deploy/server.sh pair-$name again, or unpair-$name."
-        fi
+        # shellcheck disable=SC2218 # a false alarm of version 0.11
+        if ! is_paired "$name" || start_paired_collector "$name"; then continue; fi
+        echo "The server works, but the collector for the $(device_of "$name") does not, see above. If this"
+        echo "does not end by itself, run deploy/server.sh pair-$name again, or unpair-$name."
     done
-}
+} >&2
 
-start_paired_collectors() {
-    local name
-    for name in "${PAIRED_COLLECTORS[@]}"; do
-        if is_paired "$name"; then start_services "$name"; fi
-    done
-}
-
+# Without the files of any version, because this must also work after `uninstall`.
 stop_paired_collector() {
-    compose rm --stop --force "$1" >/dev/null 2>&1 || true
+    local containers
+    containers=$("${DOCKER[@]}" ps --all --quiet --filter "label=com.docker.compose.service=$1" \
+        --filter "label=com.docker.compose.project=$PROJECT") || fail "Docker does not answer."
+    if [[ -n $containers ]]; then
+        # shellcheck disable=SC2086 # one word for each container
+        { "${DOCKER[@]}" stop $containers && "${DOCKER[@]}" rm --force $containers; } >/dev/null ||
+            fail "the collector for the $(device_of "$1") cannot be stopped."
+    fi
     "${DOCKER[@]}" network rm "${PROJECT}_$1" >/dev/null 2>&1 || true
-    rm -f "${ROOT:?}/data/$1-paired"
+    rm -f "${ROOT:?}/data/${1:?}-paired"
 }
 
 # The program in the container asks the questions. What is secret never passes through this script.
 pair_collector() {
     local name=$1 folder=$CONFIG_DIR/$1 rooms result=0
     require_installation
-    [[ -d $INSTALLED ]] || fail "the server does not run. Run first: deploy/server.sh install"
     [[ -t 3 ]] || fail "run this in a terminal, because it asks for something secret."
     only_one_at_a_time
     find_docker
+    require_settled
     use_installed
     [[ $'\n'$(compose --profile "$name" config --services)$'\n' == *$'\n'"$name"$'\n'* ]] ||
         fail "the running server is too old for this. Run first: deploy/server.sh install"
@@ -85,7 +99,8 @@ pair_collector() {
     # Somebody who stops in the middle can still have a pairing that works, the old or the new one.
     if paired_files_work "$name" 2>/dev/null; then
         touch "$ROOT/data/$name-paired"
-        start_services --force-recreate "$name"
+        start_paired_collector "$name" --force-recreate ||
+            fail "the pairing is saved, but the collector does not run, see above."
     else
         stop_paired_collector "$name"
         sudo rmdir "$folder" 2>/dev/null || true # stays if there is something in it
@@ -105,7 +120,6 @@ unpair_collector() {
     [[ $(uname) == Linux ]] || fail "this works only on Linux."
     only_one_at_a_time
     find_docker
-    use_installed
     if ! remove_paired_collector "$1"; then echo "There is no pairing with the $(device_of "$1")."; fi
 }
 

@@ -150,6 +150,8 @@ class Reading(BaseModel):
 class Climate(BaseModel):
     dew_point: float | None
     absolute_humidity: float | None
+    known_hours: int | None
+    damp_hours: int | None
     surface_humidity: int | None
     mould_risk: Literal["low", "medium", "high"] | None
 

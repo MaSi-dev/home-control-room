@@ -35,6 +35,7 @@ COLUMNS = {
             "humidity_close_below",
             "humidity_minutes",
             "humidity_reset_at",
+            "humidity_paused_until",
         },
         ("users", "INSERT"): {
             "username",
@@ -78,8 +79,10 @@ COLUMNS = {
         ("rooms", "INSERT"): {"name"},
         ("rooms", "UPDATE"): {
             "last_rejected_at",
+            "humidity_mixed_until",
             "humidity_checked_until",
             "humidity_reset_at",
+            "humidity_paused_until",
         },
         ("readings", "INSERT"): {
             "room_id",
@@ -119,7 +122,13 @@ COLUMNS = {
         },
         ("ticket_history", "INSERT"): {"ticket_id", "time", "kind", "changes"},
         ("audit_log", "INSERT"): {"time", "action", "target", "details"},
-        ("tickets", "UPDATE"): {"status", "closed_at", "version", "highest_humidity"},
+        ("tickets", "UPDATE"): {
+            "status",
+            "closed_at",
+            "version",
+            "highest_humidity",
+            "counts_from",
+        },
     },
     "hcr_app": {},
 }

@@ -75,7 +75,8 @@ test("a room can have only lights", async ({ page, mock, openAs }) => {
   mock.rooms = mock.rooms.filter(({ name }) => ["living_room", "guest_room"].includes(name));
   mock.room("guest_room").lights = [{ name: "Ceiling", on: null }];
   await openAs("resident");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("All rooms are fine");
+  // Nobody measures the humidity there, so nobody knows that all rooms are fine.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Nothing urgent");
   await expect(plate(page, "Guest room")).toContainText(only);
   await expect(plate(page, "Guest room")).not.toContainText("No data");
   // The overview does not say whether somebody has light.

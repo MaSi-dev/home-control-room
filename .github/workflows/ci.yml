@@ -66,9 +66,15 @@ jobs:
     name: Test the server on Debian 13 (${{ matrix.test }})
     strategy:
       matrix:
-        test: [test_server.sh, test_bosch.sh, test_ikea.sh, test_update.sh updates, test_update.sh restores]
+        test:
+          - test_server.sh
+          - test_bosch.sh
+          - test_ikea.sh
+          - test_update.sh updates
+          - test_update.sh restores
+          - test_update.sh interruptions
     runs-on: ubuntu-24.04-arm # the same processor type as the Pi
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

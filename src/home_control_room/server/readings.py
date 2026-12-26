@@ -1,7 +1,7 @@
 """Check the messages of the collectors before they are stored."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from home_control_room.mqtt import MAX_ROOM_LENGTH, names_a_device
@@ -60,6 +60,37 @@ class LightReading:
 
 
 Message = Reading | Rejection | HeatingReading | LightReading
+
+
+@dataclass(slots=True)
+class WrongTimes:
+    """All that has a later time than `now` was stored with a wrong clock and must be marked.
+
+    `now` is the first moment in which the clock can be trusted. The marking can fail and work
+    much later. What was stored since then is right, so it is remembered here.
+    """
+
+    now: datetime
+    readings: dict[tuple[str, datetime], Reading] = field(default_factory=dict)
+    heating: dict[tuple[str, datetime], HeatingReading] = field(default_factory=dict)
+    rejections: dict[str, datetime] = field(default_factory=dict)  # the last one of each room
+
+    @property
+    def limit(self) -> datetime:
+        return self.now + MAX_FUTURE
+
+    def remember(self, message: Message) -> None:
+        if isinstance(message, Rejection):
+            self.rejections[message.room] = message.rejected_at
+        else:
+            self._like(message)[message.room, message.measured_at] = message
+
+    def knows_another(self, reading: Reading | HeatingReading) -> bool:
+        """Whether a different reading of this room and time was stored since `now`."""
+        return self._like(reading).get((reading.room, reading.measured_at), reading) != reading
+
+    def _like(self, reading: Reading | HeatingReading) -> dict:
+        return self.heating if isinstance(reading, HeatingReading) else self.readings
 
 
 def parse(payload: bytes) -> Reading:
