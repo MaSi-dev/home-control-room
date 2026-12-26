@@ -74,7 +74,6 @@ def change_own_password(
     pool: Database,
     passwords: PasswordChecks,
     address: ClientAddress,
-    device_token: DeviceToken,
 ) -> Session:
     new = login.change_password(
         pool,
@@ -83,7 +82,6 @@ def change_own_password(
         current_password=body.current_password,
         new_password=body.new_password,
         address=address,
-        device_token=device_token,
     )
     set_cookies(response, new)
     return _session(new)

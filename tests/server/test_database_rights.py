@@ -11,7 +11,7 @@ RIGHTS = {
     "users": {"SELECT", "INSERT"},  # and UPDATE for some columns
     "sessions": {"SELECT", "INSERT", "DELETE"},  # and UPDATE for one column
     "login_attempts": {"SELECT", "INSERT", "DELETE"},
-    "known_devices": {"SELECT", "INSERT", "DELETE"},  # and UPDATE for one column
+    "known_devices": {"SELECT", "INSERT", "DELETE"},  # and UPDATE for some columns
     "audit_log": {"SELECT", "INSERT"},
     "tickets": {"SELECT", "INSERT"},  # and UPDATE for some columns
     "ticket_history": {"SELECT", "INSERT"},
@@ -56,7 +56,7 @@ UPDATES = {
         "last_login_at",
     },
     "sessions": {"last_used_at"},
-    "known_devices": {"last_login_at"},
+    "known_devices": {"last_login_at", "login_number", "forgotten"},
 }
 
 

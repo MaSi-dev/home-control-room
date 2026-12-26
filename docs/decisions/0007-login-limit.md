@@ -19,7 +19,8 @@ Such a known browser has its own counter. All others share the old ones.
 | A new own password forgets all other browsers and gives this one a new token. A reset and becoming inactive forget all | A lost browser, or a copy of its cookie, does not keep its counter | Wait until it expires |
 | A new role keeps the known browsers | The password is the same, and nothing was lost | Forget them |
 | At most 20 for each user, the oldest is forgotten | The table cannot grow for ever | No limit |
-| To change the own password, a session counts as a known browser | Also true for sessions from before this update, or if the cookie is gone | Refuse them because of others |
+| To change the own password, the session has a counter of its own | Others cannot block it, and deleting the other cookie gives no new tries | The counter of the browser |
+| A forgotten browser stays in the table, marked as forgotten | Otherwise a copy of its cookie would become known again, if another user of the browser keeps the cookie valid | Delete the row |
 | A blocked attempt is refused before it waits for a password check, and is counted after waiting | It takes nobody's place, and many requests at once still get no extra tries | Only one of the two checks |
 | Of the 14 places for password checks (2 at a time, 12 wait, before it was 8), one address gets 6, all unknown browsers 10 and one known browser 2 | A flood always leaves places for known browsers. A family can still log in at the same moment. It is counted in memory, because there is one API process | A queue for each address |
 | Unknown users and all kinds of cookies cause the same questions to the database and one password check | The answer and its time say nothing about them | Stop early |
@@ -34,8 +35,9 @@ Such a known browser has its own counter. All others share the old ones.
   must wait.
 - Private windows and deleted cookies make a browser new at each login. Many such logins also push out
   the oldest known browsers of this user.
-- Whoever has a stolen cookie can find out whether it still works, because it allows 10 tries and not
-  5. They can also use up the counter of this browser. A new password ends both.
+- Whoever has a stolen cookie can find out whether it still works, because it allows 10 tries and
+  not 5. With a stolen session as well, 10 more are possible when changing the password. They can
+  also use up the counter of this browser. A new password ends both.
 - After a new password in a shared browser, its other users are new there until their next login.
 - Someone with an account can make many known browsers of their own and take all places with the right
   password. Others then get 503 while this lasts. New browsers at the same address are already refused

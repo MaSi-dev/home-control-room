@@ -126,6 +126,34 @@ def test_two_users_of_one_browser_are_both_known(api, admin, add_user, owner):
     assert known_devices.find(owner, token, 2)
 
 
+@pytest.mark.parametrize("change", ["new password", "reset", "inactive"])
+def test_a_forgotten_token_never_comes_back(api, admin, add_user, app, change):
+    """Also not if it is still valid for another user of the same browser."""
+    add_user("sam")
+    tablet = Browser(api).log_in("sam").log_in("alex")
+    copy, password = token_of(tablet), password_of("alex")
+    if change == "new password":
+        body = {"current_password": password, "new_password": NEW}
+        assert admin.put("/api/me/password", body).status_code == 200
+        password = NEW
+    elif change == "reset":
+        accounts.reset_password_by_command(
+            app, 1, app.execute("SELECT password_hash FROM users WHERE id = 1").fetchone()[0]
+        )
+    else:
+        known_devices.forget_all(app, 1)  # what happens when a user becomes inactive
+    assert tablet.try_login("alex", password).status_code == 200
+    assert token_of(tablet) != copy
+    # The other user joins the new token with the next login, and then both are known again.
+    token = token_of(tablet)
+    assert token_of(tablet.log_in("sam")) == token
+    assert token_of(tablet.log_in("alex", password)) == token
+    attack(api)
+    assert not helps(api, copy, "alex")
+    assert helps(api, copy, "sam")  # nothing changed for the other user
+    assert helps(api, token_of(tablet), "alex")
+
+
 def test_nobody_can_choose_a_token(api, admin):
     """Otherwise somebody could prepare a browser and know its token later."""
     for invented in ("invented", token_of(admin)[:-1], ""):
@@ -183,6 +211,14 @@ def test_an_expired_token_is_not_used_again(api, admin, owner):
     token = token_of(admin)
     owner.execute("UPDATE known_devices SET last_login_at = now() - interval '181 days'")
     assert token_of(admin.log_in("alex")) != token
+
+
+def test_new_devices_stay_after_the_clock_was_set_back(app, admin, owner):
+    for _ in range(19):
+        known_devices.remember(app, 1, None)
+    owner.execute("UPDATE known_devices SET last_login_at = last_login_at + interval '3 days'")
+    new = [known_devices.remember(app, 1, None) for _ in range(5)]
+    assert all(known_devices.find(app, token, 1) for token in new)
 
 
 @pytest.mark.parametrize("clock", ["0 days", "3 days"], ids=["normal", "was set back"])
@@ -270,8 +306,9 @@ def test_the_change_of_a_password_has_a_limit(api, admin, has_cookie):
     body = {"current_password": "invented but wrong", "new_password": NEW}
     answers = [problem(admin.put("/api/me/password", body)) for _ in range(12)]
     assert answers == [WRONG] * 10 + [BLOCKED] * 2
-    if has_cookie:  # the same counter as for a login
-        assert problem(admin.try_login("alex")) == BLOCKED
+    # Without the cookie, or with another one, the session gets no new tries.
+    admin.client.cookies.delete(DEVICE_COOKIE)
+    assert problem(admin.put("/api/me/password", body)) == BLOCKED
     body["current_password"] = password_of("alex")
     assert other.put("/api/me/password", body).status_code == 200
 

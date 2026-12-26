@@ -115,10 +115,13 @@ until `Retry-After`.
 - A browser is known by its cookie `__Host-hcr_device`. Several users of one browser can be known,
   each with an own limit. A cookie that is unknown, expired or only known for other users counts as
   no cookie, and the answer does not say so.
-- Each user has at most 20 known browsers. The one with the oldest login is forgotten first.
+- Each user has at most 20 known browsers. The one with the oldest login is forgotten first. The order
+  of the logins counts, not the clock.
 - A new own password keeps only this browser known, with a new token. A reset by an admin or on the
-  command line, and becoming inactive, forget all browsers of the user.
-- `PUT /api/me/password` has the same limits. A browser with a session always counts as known there.
+  command line, and becoming inactive, forget all browsers of the user. A forgotten cookie never becomes
+  known again for this user, also not in a browser that others still use.
+- `PUT /api/me/password` always needs a session, which has its own counter there: 10 wrong passwords in
+  15 minutes, with or without the other cookie.
 - Only a few passwords are checked at the same time, and the others wait. One known browser has 2
   places, an address 6, and all unknown browsers together 10 of 14. More are refused at once with 503.
 - The addresses are deleted when they no longer count.

@@ -75,7 +75,6 @@ def change_password(
     current_password: str,
     new_password: str,
     address: str,
-    device_token: str | None,
 ) -> NewLogin:
     """End all sessions of the user, and create a new one. Only this browser stays known."""
     with _check(
@@ -84,7 +83,6 @@ def change_password(
         username=login.user.username,
         password=current_password,
         address=address,
-        device_token=device_token,
         session_token=login.token,
     ) as (hasher, attempt):
         new_hash = None
@@ -132,7 +130,7 @@ def _check(
     username: str,
     password: str,
     address: str,
-    device_token: str | None,
+    device_token: str | None = None,
     session_token: str | None = None,
 ) -> Iterator[tuple[Hasher, _Attempt]]:
     """Count an attempt and check the password. `_finish` must follow inside of this.
@@ -144,10 +142,12 @@ def _check(
 
     def find(connection: psycopg.Connection) -> tuple[User | None, login_limit.Client]:
         user = accounts.find(connection, accounts.normal_username(username) or "")
-        device = known_devices.find(connection, device_token, user.id if user else None)
-        if device is None and session_token:
-            # Also logged in before, but the device was forgotten, or this was before an update.
+        if session_token:
+            # Logged in, so nobody else may block it. Always this counter: with the one of the
+            # cookie, a browser would get new tries by deleting the cookie.
             device = sessions.hash_of(session_token)
+        else:
+            device = known_devices.find(connection, device_token, user.id if user else None)
         return user, login_limit.Client(username, address, device)
 
     with pool.connection() as connection:

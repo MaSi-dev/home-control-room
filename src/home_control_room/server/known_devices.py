@@ -23,7 +23,7 @@ def find(connection: psycopg.Connection, token: str | None, user_id: int | None)
     token_hash = hash_of(token or "")
     known = connection.execute(
         "SELECT FROM known_devices WHERE token_hash = %s AND user_id = %s "
-        "AND last_login_at > now() - %s",
+        "AND NOT forgotten AND last_login_at > now() - %s",
         [token_hash, user_id or 0, MAX_AGE],
     ).fetchone()
     return None if known is None else token_hash
@@ -34,40 +34,41 @@ def remember(connection: psycopg.Connection, user_id: int, token: str | None) ->
 
     It keeps a token that we gave to another user of the same browser, so that both are known.
     """
-    if token is None or not _exists(connection, token):
+    if token is None or not _may_keep(connection, user_id, token):
         token = secrets.token_urlsafe(32)  # 256 bits
     token_hash = hash_of(token)
     connection.execute(
         "INSERT INTO known_devices (token_hash, user_id, last_login_at) "
         "VALUES (%s, %s, clock_timestamp()) ON CONFLICT (token_hash, user_id) "
-        "DO UPDATE SET last_login_at = excluded.last_login_at",
+        "DO UPDATE SET last_login_at = excluded.last_login_at, login_number = DEFAULT",
         [token_hash, user_id],
     )
-    # Never this one, even if the others are from the future because the clock was set back.
     connection.execute(
         "DELETE FROM known_devices WHERE user_id = %(user)s AND token_hash IN ("
-        "SELECT token_hash FROM known_devices WHERE user_id = %(user)s AND token_hash <> %(this)s "
-        "ORDER BY last_login_at DESC OFFSET %(others)s)",
-        {"user": user_id, "this": token_hash, "others": MAX_PER_USER - 1},
+        "SELECT token_hash FROM known_devices WHERE user_id = %(user)s AND NOT forgotten "
+        "ORDER BY login_number DESC OFFSET %(limit)s)",
+        {"user": user_id, "limit": MAX_PER_USER},
     )
     return token
 
 
 def forget_all(connection: psycopg.Connection, user_id: int) -> None:
-    connection.execute("DELETE FROM known_devices WHERE user_id = %s", [user_id])
+    connection.execute("UPDATE known_devices SET forgotten = true WHERE user_id = %s", [user_id])
 
 
 def delete_expired(connection: psycopg.Connection) -> None:
     connection.execute("DELETE FROM known_devices WHERE last_login_at <= now() - %s", [MAX_AGE])
 
 
-def _exists(connection: psycopg.Connection, token: str) -> bool:
-    """Return whether the token is from us. Nobody else may choose one."""
-    return (
-        connection.execute(
-            "SELECT FROM known_devices WHERE token_hash = %s AND last_login_at > now() - %s "
-            "LIMIT 1",
-            [hash_of(token), MAX_AGE],
-        ).fetchone()
-        is not None
-    )
+def _may_keep(connection: psycopg.Connection, user_id: int, token: str) -> bool:
+    """Return whether the token is from us, and was not forgotten for this user.
+
+    Nobody else may choose a token.
+    """
+    (is_ours, was_forgotten) = connection.execute(
+        "SELECT coalesce(bool_or(NOT forgotten AND last_login_at > now() - %s), false), "
+        "coalesce(bool_or(forgotten AND user_id = %s), false) "
+        "FROM known_devices WHERE token_hash = %s",
+        [MAX_AGE, user_id, hash_of(token)],
+    ).fetchone()
+    return is_ours and not was_forgotten
