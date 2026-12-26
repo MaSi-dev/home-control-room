@@ -25,13 +25,13 @@ RANGES = {
 # hide everything that is new.
 _ROOMS = """
     SELECT id, name, measured_at, temperature::float8, humidity::float8, battery, rssi,
-        CASE WHEN last_rejected_at <= now() + interval '5 minutes' THEN last_rejected_at END
-            AS last_rejected_at, now() AS server_time,
+        CASE WHEN last_rejected_at <= statement_timestamp() + interval '5 minutes'
+            THEN last_rejected_at END AS last_rejected_at, statement_timestamp() AS server_time,
         humidity_open_above::float8 AS open_above, humidity_close_below::float8 AS close_below,
         humidity_minutes AS minutes, ticket_id, ticket_number
     FROM rooms LEFT JOIN LATERAL (
         SELECT * FROM readings
-        WHERE room_id = rooms.id AND measured_at <= now() + interval '5 minutes'
+        WHERE room_id = rooms.id AND measured_at <= statement_timestamp() + interval '5 minutes'
         ORDER BY measured_at DESC LIMIT 1
     ) AS latest ON true
     LEFT JOIN (
@@ -70,7 +70,7 @@ def exists(connection: psycopg.Connection, room_id: int) -> bool:
 
 
 def database_time(connection: psycopg.Connection) -> datetime:
-    return connection.execute("SELECT now()").fetchone()[0].astimezone(UTC)
+    return connection.execute("SELECT statement_timestamp()").fetchone()[0].astimezone(UTC)
 
 
 def period(chosen: Range, now: datetime) -> tuple[datetime, datetime]:

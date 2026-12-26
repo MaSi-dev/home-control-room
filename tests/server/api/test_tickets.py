@@ -6,6 +6,7 @@ from decimal import Decimal
 import psycopg
 import pytest
 from support.browser import Browser, problem
+from support.fake_broker import wait_until
 
 from home_control_room.server import sessions, tickets
 from home_control_room.server.humidity import Limits
@@ -365,6 +366,35 @@ def test_two_people_at_once_do_not_overwrite_each_other(api, admin, resident, ti
         )
     assert sorted(answer.status_code for answer in answers) == [200, 409, 409, 409]
     assert len(admin.get("/api/tickets/1").json()["history"]) == 2
+
+
+@pytest.mark.parametrize("kind", ["closed", "changed", "comment"])
+def test_the_time_of_a_change_is_after_the_wait_for_others(resident, owner, ticket, kind):
+    """Otherwise the history says that a person was faster than somebody who came first."""
+    actions = {
+        "closed": lambda: resident.patch("/api/tickets/1", {"version": 1, "status": "closed"}),
+        "changed": lambda: resident.patch("/api/tickets/1", {"version": 1, "priority": "high"}),
+        "comment": lambda: resident.post("/api/tickets/1/comments", {"text": "Hello"}),
+    }
+    with ThreadPoolExecutor(1) as threads:
+        with owner.transaction():
+            owner.execute("SELECT FROM tickets FOR UPDATE")
+            answer = threads.submit(actions[kind])
+            wait_until(
+                lambda: owner.execute(
+                    "SELECT FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND wait_event_type = 'Lock'"
+                ).fetchall()
+            )
+            (before,) = owner.execute("SELECT clock_timestamp()").fetchone()
+        assert answer.result().is_success
+    row = owner.execute(
+        "SELECT ticket_history.time, audit_log.time, coalesce(closed_at, ticket_history.time) "
+        "FROM ticket_history, audit_log, tickets "
+        "ORDER BY ticket_history.id DESC, audit_log.id DESC LIMIT 1"
+    ).fetchone()
+    assert all(time >= before for time in row)
+    assert row[0] == row[2]  # closed at the same moment in both places
 
 
 @pytest.mark.parametrize("request_", ["GET", "PATCH", "nothing", "comment"])

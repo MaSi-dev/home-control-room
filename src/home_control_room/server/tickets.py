@@ -32,7 +32,7 @@ STATES = {"open": "status <> 'closed'", "closed": "status = 'closed'", "all": "t
 _TICKETS = """
     SELECT tickets.id, number, room_id, rooms.name AS room, status, priority, assignee_id,
         display_name AS assignee, opened_at, closed_at, version, open_above::float8,
-        close_below::float8, minutes, highest_humidity::float8, now() AS now
+        close_below::float8, minutes, highest_humidity::float8, statement_timestamp() AS now
     FROM tickets JOIN rooms ON rooms.id = room_id LEFT JOIN users ON users.id = assignee_id
 """
 _HISTORY = """
@@ -46,11 +46,11 @@ _HISTORY = """
 # opening belong to the ticket too. If they are already deleted, the value from before stays.
 _CLOSING = """
     status = 'closed',
-    closed_at = greatest(coalesce(%(time)s, now()), opened_at),
+    closed_at = greatest(%(time)s, opened_at),
     highest_humidity = greatest(highest_humidity, (
         SELECT max(humidity) FROM readings
         WHERE readings.room_id = tickets.room_id AND NOT clock_was_wrong AND measured_at
-            BETWEEN opened_at - minutes * interval '1 minute' AND coalesce(%(time)s, now())
+            BETWEEN opened_at - minutes * interval '1 minute' AND %(time)s
     ))
 """
 
@@ -144,7 +144,7 @@ def change(
             f"UPDATE tickets SET {_CLOSING if closing else 'status = %(status)s'}, "  # noqa: S608
             "priority = %(priority)s, assignee_id = %(assignee_id)s, version = version + 1 "
             "WHERE id = %(id)s",
-            {**new, "id": ticket_id, "time": None},
+            {**new, "id": ticket_id, "time": ticket["now"]},
         )
         kind = "closed" if closing else "changed"
         _add_entry(connection, ticket, kind, actor=user.id, changes=changes, ids=ids)
@@ -285,7 +285,7 @@ def _add_entry(
     ids: Mapping[str, object] | None = None,
     text: str | None = None,
 ) -> None:
-    """Add an entry to the history and to the audit log.
+    """Add an entry to the history and to the audit log. Without `time`, it is from now.
 
     Only the history gets the text. Only the audit log gets the `ids` of people, because two of
     them can have the same name.
@@ -293,8 +293,8 @@ def _add_entry(
     changes = dict(changes or {})
     connection.execute(
         "INSERT INTO ticket_history (ticket_id, time, actor_id, kind, changes, text) "
-        "VALUES (%s, coalesce(%s, now()), %s, %s, %s, %s)",
-        [ticket["id"], time, actor, kind, Jsonb(changes), text],
+        "VALUES (%s, %s, %s, %s, %s, %s)",
+        [ticket["id"], time or ticket["now"], actor, kind, Jsonb(changes), text],
     )
     details = {"number": ticket["number"], "room": ticket["room"]}
     if changes:

@@ -29,7 +29,8 @@ _NOTE_REJECTION = """
     UPDATE rooms SET last_rejected_at = %(rejected_at)s
     WHERE name = %(room)s
         AND (last_rejected_at IS NULL OR last_rejected_at < %(rejected_at)s
-            OR last_rejected_at > now() + interval '5 minutes') -- from a wrong clock
+            -- from a wrong clock
+            OR last_rejected_at > statement_timestamp() + interval '5 minutes')
 """
 # Whether a room has readings to delete that its check still needs.
 _IS_BEHIND = """

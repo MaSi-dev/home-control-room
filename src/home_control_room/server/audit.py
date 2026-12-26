@@ -7,7 +7,11 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-_INSERT = "INSERT INTO audit_log (actor_id, action, target, details) VALUES (%s, %s, %s, %s)"
+# The default time would be the begin of the transaction, before it has waited for others.
+_INSERT = """
+    INSERT INTO audit_log (time, actor_id, action, target, details)
+    VALUES (clock_timestamp(), %s, %s, %s, %s)
+"""
 
 
 def record(

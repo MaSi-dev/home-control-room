@@ -34,7 +34,8 @@ def log_in(
             if _finish(connection, attempt):
                 user = attempt.user
                 connection.execute(
-                    "UPDATE users SET last_login_at = now() WHERE id = %s", [user.id]
+                    "UPDATE users SET last_login_at = statement_timestamp() WHERE id = %s",
+                    [user.id],
                 )
                 if old_token:
                     sessions.end(connection, old_token)
