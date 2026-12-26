@@ -34,6 +34,20 @@ services:
     depends_on: !override
       worker: {condition: service_healthy}
 
+  # The same with invented lights.
+  ikea-simulator:
+    extends:
+      file: compose.yaml
+      service: worker
+    command: [python, -m, home_control_room.collectors.tradfri, --simulate]
+    environment: !override
+      HCR_MQTT_HOST: mqtt
+      HCR_MQTT_USERNAME: ikea
+      HCR_MQTT_PASSWORD_FILE: /run/secrets/mqtt_ikea_password
+    secrets: !override [mqtt_ikea_password]
+    depends_on: !override
+      worker: {condition: service_healthy}
+
   # Runs once. The setting HCR_DEMO must never appear in compose.yaml.
   demo-data:
     extends:

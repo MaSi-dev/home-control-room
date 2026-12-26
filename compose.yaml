@@ -40,7 +40,7 @@ services:
     tmpfs:
       - /tmp:uid=1883,gid=1883,mode=0700,size=1m
       - /mosquitto/log:size=1m # not used, but the image would create a volume for it
-    secrets: [mqtt_collector_password, mqtt_worker_password, mqtt_bosch_password]
+    secrets: [mqtt_collector_password, mqtt_worker_password, mqtt_bosch_password, mqtt_ikea_password]
     healthcheck:
       test: [CMD-SHELL, "test -S /run/mqtt/mqtt.sock && nc -z 127.0.0.1 1883"]
       interval: 30s
@@ -114,7 +114,7 @@ services:
       db: {condition: service_healthy}
 
   # Reads the thermostats of a Bosch Smart Home Controller, and never changes them. It exists only
-  # after `deploy/server.sh pair-bosch`, see deploy/bosch.sh.
+  # after `deploy/server.sh pair-bosch`, see deploy/pairing.sh.
   bosch:
     <<: *program
     profiles: [bosch]
@@ -137,6 +137,34 @@ services:
       mqtt: {condition: service_healthy}
     healthcheck:
       # Like the worker. A controller that is switched off is no fault of this program.
+      test: [CMD-SHELL, 'test -n "$$(find /tmp/healthy -mmin -2)"']
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      start_interval: 1s
+
+  # The same for the lights of an IKEA TRADFRI gateway, after `deploy/server.sh pair-ikea`.
+  ikea:
+    <<: *program
+    profiles: [ikea]
+    command: [python, -m, home_control_room.collectors.tradfri]
+    user: "10004:10004" # nobody else may read the key for the gateway
+    networks: [internal, ikea]
+    mem_limit: 96m
+    environment:
+      HCR_MQTT_HOST: mqtt
+      HCR_MQTT_USERNAME: ikea
+      HCR_MQTT_PASSWORD_FILE: /run/secrets/mqtt_ikea_password
+    volumes:
+      - type: bind # the pairing with its key
+        source: /etc/home-control-room/ikea
+        target: /run/ikea
+        read_only: true
+        bind: {create_host_path: false}
+    secrets: [mqtt_ikea_password]
+    depends_on:
+      mqtt: {condition: service_healthy}
+    healthcheck:
       test: [CMD-SHELL, 'test -n "$$(find /tmp/healthy -mmin -2)"']
       interval: 30s
       timeout: 5s
@@ -198,6 +226,8 @@ networks:
   # Only for the Bosch collector: a way out to the controller, but no port that leads in. Docker
   # cannot limit it to the address of the controller, see docs/decisions/0012-bosch.md.
   bosch:
+  # The same for the IKEA collector and its gateway. So the two collectors cannot reach each other.
+  ikea:
   # Without a way in or out.
   internal:
     internal: true
@@ -232,3 +262,5 @@ secrets:
     file: ${SECRETS_DIR:-./secrets}/mqtt_worker_password
   mqtt_bosch_password:
     file: ${SECRETS_DIR:-./secrets}/mqtt_bosch_password
+  mqtt_ikea_password:
+    file: ${SECRETS_DIR:-./secrets}/mqtt_ikea_password
