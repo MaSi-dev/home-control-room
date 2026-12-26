@@ -71,6 +71,33 @@ def test_it_notices_each_missing_right(programs, owner, program):
     assert works(connection, program)
 
 
+@pytest.mark.parametrize("program", self_test.PROGRAMS)
+def test_it_reads_each_column_that_the_program_may_read(programs, owner, program):
+    """So it does not matter which of them a query of the program uses."""
+    connection = programs[program]
+    role = connection.info.user
+    readable = owner.execute(
+        "SELECT table_name, array_agg(column_name::text) FROM information_schema.columns "
+        "JOIN information_schema.role_table_grants USING (table_schema, table_name) "
+        "WHERE grantee = %s AND table_schema = 'hcr' AND privilege_type = 'SELECT' "
+        "GROUP BY table_name",
+        [role],
+    ).fetchall()
+    assert len(readable) >= 3
+    unnoticed = []
+    for table, columns in readable:
+        owner.execute(f"REVOKE SELECT ON {table} FROM {role}")  # noqa: S608
+        for missing in columns:
+            others = ", ".join(column for column in columns if column != missing)
+            owner.execute(f"GRANT SELECT ({others}) ON {table} TO {role}")
+            if works(connection, program):
+                unnoticed.append((table, missing))
+            owner.execute(f"REVOKE SELECT ({others}) ON {table} FROM {role}")  # noqa: S608
+        owner.execute(f"GRANT SELECT ON {table} TO {role}")
+    assert unnoticed == []
+    assert works(connection, program)
+
+
 def test_command_says_which_program_has_a_problem(monkeypatch, tmp_path, caplog):
     (tmp_path / "secret").write_text("invented", encoding="utf-8")
     monkeypatch.setenv("HCR_DB_PASSWORD_FILE", str(tmp_path / "secret"))
