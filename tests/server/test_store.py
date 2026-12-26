@@ -440,10 +440,37 @@ def test_a_wrong_clock_does_not_stop_the_right_states(store, save, worker_db):
     save([light(2), light(3, OFF), light(4, OFF)])
     right = [(0, 2, ON), (3, 4, OFF)]
     assert light_rows(worker_db) == [*right, (500_000, 500_001, ON)]
-    trusted = WrongTimes(START + timedelta(minutes=4))
-    assert store.forget_wrong_times(trusted) == 1
+    trusted = START + timedelta(minutes=4)
+    assert store.delete_wrong_lights(trusted) == 1
     assert light_rows(worker_db) == right
-    assert store.forget_wrong_times(trusted) == 0
+    assert store.delete_wrong_lights(trusted) == 0
+
+
+@pytest.mark.parametrize("wrong", [ON, OFF])
+def test_a_wrong_row_never_hides_what_a_light_really_reports(store, save, worker_db, wrong):
+    """The clock was 20 minutes ahead for half an hour, and is right since minute 30."""
+    save([light(minute, wrong) for minute in range(20, 51, 10)], minute=50)
+    real = [light(30.5), light(31.5), light(32.5, UNREACHABLE)]
+    for message in real:
+        save([message], minute=(message.measured_at - START) / timedelta(minutes=1))
+    rows = [(20, 50, wrong), (30.5, 31.5, ON), (32.5, 32.5, UNREACHABLE)]
+    assert light_rows(worker_db) == rows
+    save(real, minute=33)  # the broker sends them again
+    assert light_rows(worker_db) == rows
+    save([light(40, wrong)], minute=33)  # and also a wrong one, but its time has not come
+    assert store.delete_wrong_lights(START + timedelta(minutes=33)) == 2
+    assert light_rows(worker_db) == rows[1:]
+
+
+def test_a_clock_that_was_behind_takes_no_states_away(save, worker_db):
+    """It showed minute 10 after a restart, and then it was set to minute 60."""
+    save([light(0), light(10), light(20), light(30)])
+    save([light(10.5)], minute=10.5)
+    save([light(11.5, OFF)], minute=11.5)
+    save([light(60)], minute=60)
+    assert light_rows(worker_db) == [
+        (0, 30, ON), (10.5, 10.5, ON), (11.5, 11.5, OFF), (60, 60, ON),
+    ]  # fmt: skip
 
 
 @pytest.mark.parametrize(

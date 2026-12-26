@@ -29,7 +29,7 @@ RANGES = {
 # such minutes, because their collectors use the clock of this computer.
 # A light can have thousands of rows. So `known_lights` jumps from one light to the next in the
 # primary key, with one search each. One that was missing for a day while others reported was
-# removed or has a new name.
+# removed or has a new name. A row that is confirmed in the future is from a wrong clock.
 _ROOMS = """
     WITH RECURSIVE known_lights AS (
         (SELECT room_id, light FROM light_states ORDER BY room_id, light LIMIT 1)
@@ -43,7 +43,7 @@ _ROOMS = """
         SELECT latest_state.* FROM known_lights CROSS JOIN LATERAL (
             SELECT * FROM light_states
             WHERE room_id = known_lights.room_id AND light = known_lights.light
-                AND changed_at <= statement_timestamp()
+                AND confirmed_at <= statement_timestamp()
             ORDER BY changed_at DESC LIMIT 1
         ) AS latest_state
     )

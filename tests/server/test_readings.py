@@ -340,7 +340,7 @@ def test_output_of_the_ikea_collector_is_valid():
     from home_control_room.collectors.tradfri.lights import LightState
 
     lines = []
-    time = datetime(2030, 1, 1, 12, 0, 0, 900_000, tzinfo=UTC)
+    time = datetime(2030, 1, 1, 12, 0, 0, 900_700, tzinfo=UTC)
     collector = Collector(None, simulator.CHOSEN_LIGHTS, lines.append, utc_now=lambda: time)
     states = [
         LightState(True, True, 1),
@@ -353,7 +353,7 @@ def test_output_of_the_ikea_collector_is_valid():
         assert parse_light(collector._message(light, state).encode()) == LightReading(
             light.room,
             light.name,
-            time.replace(microsecond=0),
+            time.replace(microsecond=900_000),
             state.is_reachable,
             state.is_on,
             state.brightness,

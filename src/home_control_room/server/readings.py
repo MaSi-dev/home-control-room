@@ -74,6 +74,9 @@ class WrongTimes:
     readings: dict[tuple[str, datetime], Reading] = field(default_factory=dict)
     heating: dict[tuple[str, datetime], HeatingReading] = field(default_factory=dict)
     rejections: dict[str, datetime] = field(default_factory=dict)  # the last one of each room
+    # The lights come first, and must work before the next message is stored. So of them, nothing
+    # must be remembered.
+    lights_are_right: bool = False
 
     @property
     def limit(self) -> datetime:

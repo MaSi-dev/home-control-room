@@ -94,7 +94,8 @@ class Collector:
 
     def _message(self, light: ChosenLight, state: LightState) -> str:
         document = {
-            "time": self._utc_now().isoformat(timespec="seconds").replace("+00:00", "Z"),
+            # With milliseconds, so that no two messages look like the same one twice.
+            "time": self._utc_now().isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             "room": light.room,
             "light": light.name,
             "on": state.is_on,

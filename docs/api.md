@@ -185,6 +185,7 @@ them, and it has no path for the older states.
 - `brightness` is from 1 to 100 %. It is `null` if the light is not on or cannot be dimmed.
 - `measured_at` is the time of the last message with this state, and not when the light was switched. `status`
   follows the same rule as for `heating`.
+- States with a time in the future, from a clock that was wrong, are never here.
 - A light that has been missing for a day while others reported is not in the list any more.
 - A room can have only lights. Then it has the `status` `no_data` and `latest` is `null`.
 - Lights never open a ticket.

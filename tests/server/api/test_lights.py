@@ -103,6 +103,7 @@ def test_states_from_a_wrong_clock_are_not_shown(resident, add):
     add(5, on=False)
     add(-1)
     add(-60)
+    add(-2, since=4)
     (light,) = get(resident)["lights"]
     assert (light["on"], light["status"]) == (False, "ok")
 
