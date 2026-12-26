@@ -6,7 +6,6 @@
 #
 #   root.crt   its certificate, which people install on their phones
 #   root.key   its key. Whoever has it can imitate this server for these phones
-#   caddy/     what Caddy makes with it: certificates for a few hours or days
 #   used       phones can only know an authority with this file. It is written just before the first
 #              version with it becomes final
 #

@@ -227,11 +227,37 @@ test_login_limit() {
 fingerprint() { sudo openssl x509 -in "$(authority)/root.crt" -noout -fingerprint -sha256 | cut -d= -f2; }
 in_terminal() { quietly python3 "$REPO/tests/support/terminal.py" "$@"; }
 authorities() { find "$AUTHORITIES" -mindepth 1 -maxdepth 1 | wc -l; }
+# The files in the memory of the running proxy.
+derived() { in_docker exec "$(container caddy)" find /data -name "$1"; }
 trusted_with() { # trusted_with FILE   whether a phone with this certificate can open the web app
     openssl s_client -connect 127.0.0.1:443 -servername "$ADDRESS" -verify_hostname "$ADDRESS" \
         -CAfile "$1" -verify_return_error </dev/null >/dev/null 2>&1
 }
 set_name() { sed -i "s/^HCR_HOSTNAME=.*/HCR_HOSTNAME=$1/" "$CHECKOUT/.env"; }
+
+test_broken_derived_files() {
+    echo "== A power failure while the proxy writes its own certificates"
+    local file key
+    quietly script certificate
+    key=$(derived intermediate.key)
+    openssl ecparam -name prime256v1 -genkey -noout |
+        in_docker exec -i "$(container caddy)" sh -c "cat >'$key'"
+    restart_after_power_failure
+    expect "it starts with a key that did not fit" wait_for 60 healthy caddy
+    for file in intermediate.key intermediate.crt; do
+        in_docker exec "$(container caddy)" rm "$(derived "$file")"
+        restart_after_power_failure
+        expect "it starts after $file was missing" wait_for 60 healthy caddy
+    done
+    expect "the phones notice nothing" \
+        trusted_with "$CHECKOUT/data/certificate/home-control-room.crt"
+    refuse "the proxy cannot change the certificate authority" \
+        in_docker exec "$(container caddy)" touch /authority/file
+}
+restart_after_power_failure() {
+    in_docker kill "$(container caddy)" >/dev/null
+    in_docker start "$(container caddy)" >/dev/null
+}
 
 test_certificate() {
     echo "== The certificate"
@@ -472,6 +498,7 @@ if [[ $PART == network ]]; then
 else
     install_interrupter
     test_certificate
+    test_broken_derived_files
     test_uncertain_authority
     test_interrupted_replacement
     test_replace_authority

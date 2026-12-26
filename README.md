@@ -452,7 +452,8 @@ At the first installation, the Pi creates its own certificate authority. Its **c
 devices and is no secret. Its **key** stays in `/var/lib/home-control-room/authorities`, where only root and
 the container of `caddy` can read it. With this key, somebody in your network could pretend to be your Pi, but
 no other website: the certificate is valid only for the name of the Pi. It ends after 10 years. The
-certificates that `caddy` makes with it last some hours or days, and it renews them by itself.
+certificates that `caddy` makes with it last some hours or days. They are only in memory, and `caddy` makes
+new ones after each start. Your devices do not notice this.
 
 - **Save the key,** so that your devices do not need a new certificate after a broken SD card. The command
   asks for a password and encrypts the file with it. Keep the file and the password at two different places:

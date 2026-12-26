@@ -5,7 +5,7 @@
 	persist_config off
 	skip_install_trust # it must not change which certificates the Pi trusts
 	auto_https disable_redirects # or it would also open port 80
-	storage file_system /data/caddy
+	storage file_system /data/caddy # in memory, see compose.yaml
 	servers {
 		protocols h1 h2
 		max_header_size 16KB
@@ -30,8 +30,8 @@
 			name "Home Control Room Local CA"
 			# Made by deploy/authority.sh. Devices that trust it accept it only for our own name.
 			root {
-				cert /data/root.crt
-				key /data/root.key
+				cert /authority/root.crt
+				key /authority/root.key
 			}
 		}
 	}
