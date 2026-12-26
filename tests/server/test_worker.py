@@ -812,8 +812,11 @@ def test_the_log_says_nothing_about_lights(start_real, broker, owner, caplog):
 
 
 @pytest.fixture
-def start_real(start, store, worker_db):
-    """Start a worker with the real `ReadingStore`."""
+def start_real(store, worker_db, start):
+    """Start a worker with the real `ReadingStore`.
+
+    `start` comes last, so that pytest stops the worker before it closes the connection.
+    """
 
     @contextlib.contextmanager
     def open_store():
