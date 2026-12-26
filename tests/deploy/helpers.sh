@@ -1,5 +1,6 @@
 # shellcheck shell=bash disable=SC2034 # the tests use the variables
-# What the tests of the server have in common. test_server.sh and test_update.sh load this file.
+# What the tests of the server have in common. test_server.sh, test_https.sh and test_update.sh
+# load this file.
 
 [[ ${THROWAWAY_SYSTEM:-} == yes ]] || {
     echo "This test changes the system. Set THROWAWAY_SYSTEM=yes only on a test machine." >&2
@@ -95,14 +96,33 @@ stored() { # stored ROOM COUNT
     [[ $(query "SELECT count(*) FROM readings JOIN rooms ON rooms.id = room_id WHERE name = '$1'") == "$2" ]]
 }
 # api ADDRESS METHOD PATH [COOKIE [BODY]]   prints the status, and the cookie of a login
-# HOST_NAME can be another name than the one of the address.
+# An address with a port has no HTTPS. Without a port, it is the real server, and only its own
+# certificate authority is trusted. More settings:
+#   HOST_NAME   another name in the request than in the certificate
+#   NETWORK     a network namespace, CLIENT an address in it, SERVER the address of the server there
+#   HEADERS     more headers, as JSON
+ADDRESS=$(uname -n | cut -d. -f1).local
 api() {
-    python3 - "$@" <<'PYTHON'
-import http.client, os, sys
+    local authority=$WORK/authority.crt from=()
+    # shellcheck disable=SC2024 # the file belongs to the user
+    [[ $1 == *:* ]] || sudo cat /var/lib/home-control-room/caddy/root.crt >"$authority"
+    [[ -z ${NETWORK:-} ]] || from=(sudo ip netns exec "$NETWORK")
+    "${from[@]}" env HOST_NAME="${HOST_NAME:-$1}" CLIENT="${CLIENT:-}" HEADERS="${HEADERS:-}" \
+        SERVER="${SERVER:-127.0.0.1}" python3 - "$authority" "$@" <<'PYTHON'
+import http.client, json, os, socket, ssl, sys
 
-address, method, path, cookie, body = [*sys.argv[1:], "", ""][:5]
-connection = http.client.HTTPConnection(address.replace("localhost", "127.0.0.1"), timeout=20)
-headers = {"Host": os.environ.get("HOST_NAME", address), "Origin": f"http://{address}", "Content-Type": "application/json"}
+authority, address, method, path, cookie, body = [*sys.argv[1:], "", ""][:6]
+name, _, port = address.partition(":")
+scheme = "http" if port else "https"
+connection = http.client.HTTPConnection(address, timeout=20)
+connection.sock = socket.create_connection(
+    (os.environ["SERVER"], int(port or 443)), 20, source_address=(os.environ["CLIENT"], 0)
+)
+if not port:
+    context = ssl.create_default_context(cafile=authority)
+    connection.sock = context.wrap_socket(connection.sock, server_hostname=name)
+headers = {"Host": os.environ["HOST_NAME"], "Origin": f"{scheme}://{address}", "Content-Type": "application/json"}
+headers |= json.loads(os.environ["HEADERS"] or "{}")
 if cookie:
     headers["Cookie"] = cookie
 connection.request(method, path, body or None, headers)

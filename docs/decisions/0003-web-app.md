@@ -19,7 +19,7 @@ Preact, Vite and our own charts were already chosen in [0002](0002-web-api.md).
 | The titles in the browser name only the kind of page, such as "Room" or "Ticket" | The browser keeps them in its history, also after the logout | The name of the room or the ticket |
 | "Now" is only the latest reading, and only while it is younger than 10 minutes. Points of a chart are called averages | An old value must not look current | The last point of the chart as "now" |
 | The mock is a small server in Node.js, used for development and tests | It cannot get into the app by accident. Cookies, headers and the policy are real | A mock inside of the browser |
-| Tests use the installed Chrome | No download of browsers | The browsers of Playwright |
+| Tests use the installed Chrome. Only WebKit and Firefox come from Playwright, see [0010](0010-https.md) | Fewer downloads | All browsers of Playwright |
 
 ## Design
 
@@ -30,7 +30,8 @@ always in the same order, so that a room is always found at the same place.
 ## Limits
 
 - The charts show the time zone of the device, not the one of the home.
-- The browser tests use only Chrome. Safari on an iPhone must be tried by hand.
+- The browser tests use Chrome and, since [0010](0010-https.md), also WebKit, the browser of the iPhone, and
+  Firefox. A real iPhone must still be tried by hand.
 - After a login, a logout or a new password in another tab, a tab hides everything before it asks the
   server.
 - An admin who leaves the app while typing a temporary password must type it again. The page that shows
@@ -39,4 +40,4 @@ always in the same order, so that a room is always found at the same place.
   connection shows no old values either. A tab that stays in front still does.
 - The history of the browser also keeps the addresses. They contain only the numbers of rooms and
   tickets in the database, and those say nothing without a login.
-- Installing and working offline need HTTPS, see [0002](0002-web-api.md#open-https-in-the-home-network).
+- Installing and working offline need HTTPS. **Solved** by [0010](0010-https.md).

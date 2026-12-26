@@ -93,11 +93,20 @@ def test_the_clock_is_set_back(open_pool, add_user, passwords, owner):
         ("192.0.2.1", "::ffff:192.0.2.1"),
         ("2001:db8::1", "2001:DB8:0::1"),
         ("fe80::1%eth0", "fe80::1%eth1"),
+        ("2001:db8:0:1::1", "2001:db8:0:1:ffff:ffff:ffff:ffff"),  # one home
         ("", "testclient"),
     ],
 )
 def test_the_same_address_in_another_form(app, first, second):
     assert attempts(app, 3, address=first) + attempts(app, 3, address=second) == 5
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("192.0.2.1", "192.0.2.2"), ("2001:db8:0:1::1", "2001:db8:0:2::1")],
+)
+def test_different_addresses(app, first, second):
+    assert attempts(app, 6, address=first) + attempts(app, 6, address=second) == 10
 
 
 def test_old_attempts_are_deleted(app, owner):

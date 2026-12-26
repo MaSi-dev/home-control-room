@@ -18,6 +18,5 @@ Date: 2026-12-25. Status: proposed by the lead developer, open for the Product O
 
 ## Open: HTTPS in the home network
 
-Secure cookies and installing the web app on a phone need HTTPS. Until the Product Owner has
-decided how, the web port is only open on the Pi itself (`127.0.0.1`), and other computers use
-an SSH tunnel.
+**Solved** by [0010](0010-https.md): the real server has HTTPS with its own certificate authority. Before,
+the web port was only open on the Pi itself, and other computers used an SSH tunnel.

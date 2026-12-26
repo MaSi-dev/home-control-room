@@ -1,0 +1,69 @@
+# The proxy in front of the API. It adds HTTPS, and it is the only program that other devices reach.
+# It is not used by the demo. The reasons are in docs/decisions/0010-https.md.
+{
+	admin off
+	persist_config off
+	skip_install_trust # it must not change which certificates the Pi trusts
+	auto_https disable_redirects # or it would also open port 80
+	storage file_system /data/caddy
+	servers {
+		protocols h1 h2
+		max_header_size 16KB
+		timeouts {
+			read_header 10s
+			read_body 20s
+			write 60s
+			idle 2m
+		}
+	}
+	# Requests are only in the log after an error. Then it must not say who asked for what.
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request delete
+			}
+		}
+	}
+	pki {
+		ca local {
+			name "Home Control Room Local CA"
+			# Made by deploy/authority.sh. Devices that trust it accept it only for our own name.
+			root {
+				cert /data/root.crt
+				key /data/root.key
+			}
+		}
+	}
+}
+
+https://{$HCR_HOSTNAME} {
+	# No IPv6, because many homes give each device an address there that the internet can reach.
+	bind tcp4/0.0.0.0
+	tls internal
+
+	# A second barrier behind the firewall: only private addresses.
+	@outside not remote_ip private_ranges
+	abort @outside
+
+	# The API sends all other headers. Nobody needs to know which programs answer.
+	header Strict-Transport-Security max-age=31536000
+	header {
+		-Server
+		-Via
+		defer # until Caddy has added them
+	}
+	# Caddy replaces the X-Forwarded-For of the client, because no other proxy is trusted here. The
+	# API relies on it for the login limit.
+	reverse_proxy unix//run/api/api.sock
+	handle_errors {
+		header -Server
+		respond "Home Control Room is not ready. Please try again in a minute." {err.status_code}
+	}
+}
+
+# Requests for any other name.
+:443 {
+	bind tcp4/0.0.0.0
+	abort
+}

@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { LOGINS } from "../../mock/api.ts";
-import { expect, holdAnswer, logIn, setVisible, test } from "./fixtures.ts";
+import { expect, holdAnswer, logIn, NO_CONNECTION, setVisible, test } from "./fixtures.ts";
 
 /** All tabs share one cookie. If the person changes in one tab, no tab may show old data. */
 
@@ -52,7 +52,7 @@ test("the data is gone at once, even if the server does not answer", async ({
   openAs,
   expectProblem,
 }) => {
-  expectProblem(/ERR_FAILED/);
+  expectProblem(NO_CONNECTION);
   await openAs("admin", "/#/users");
   await showSecret(page);
   const other = await context.newPage();
@@ -115,7 +115,15 @@ test("the messages between tabs say nothing about the person", async ({ page, co
 // Without a message, for example because the tab was asleep.
 for (const [when, wake] of [
   ["when the app comes back to the front", (page: Page) => setVisible(page, true)],
-  ["with the regular refresh", (page: Page) => page.clock.runFor(31_000)],
+  [
+    "with the regular refresh",
+    (page: Page) =>
+      expect(async () => {
+        // A question from before the jump of the clock can still wait for its answer.
+        await page.clock.runFor(31_000);
+        await expect(page.getByText(SECRET)).toHaveCount(0, { timeout: 500 });
+      }).toPass(),
+  ],
 ] as const) {
   test(`another person is noticed ${when}`, async ({ page, openAs, become }) => {
     await page.clock.install();
@@ -134,7 +142,7 @@ test("after a break without a connection, nothing private is shown", async ({
   become,
   expectProblem,
 }) => {
-  expectProblem(/ERR_INTERNET_DISCONNECTED/);
+  expectProblem(NO_CONNECTION);
   await openAs("admin", "/#/users");
   await showSecret(page);
   await setVisible(page, false);
@@ -226,7 +234,8 @@ test("the same person finds everything as before the break", async ({
   openAs,
   expectProblem,
 }) => {
-  expectProblem(/ERR_INTERNET_DISCONNECTED/);
+  test.setTimeout(30_000);
+  expectProblem(NO_CONNECTION);
   await openAs("admin", "/#/users");
   await page.getByRole("button", { name: "Add user" }).click();
   const name = page.getByLabel("Name", { exact: true });
@@ -237,7 +246,8 @@ test("the same person finds everything as before the break", async ({
   await expect(page.getByRole("heading", { name: "No connection" })).toBeVisible();
   await expect(name).toBeHidden();
   await page.context().setOffline(false);
-  await expect(name).toBeVisible();
+  // The first question can come too early, before the connection really works.
+  await expect(name).toBeVisible({ timeout: 15_000 });
   await expect(name).toHaveValue("Jo");
   await expect(name).toBeFocused();
   await expect(page).toHaveTitle("Users – Home Control Room");
