@@ -94,6 +94,7 @@ def test_nothing_changes_without_an_entry(admin, resident, owner, change):
         return owner.execute(
             "SELECT (SELECT json_agg(u ORDER BY id) FROM users u)::text,"
             "(SELECT json_agg(s ORDER BY token_hash) FROM sessions s)::text,"
+            "(SELECT json_agg(d ORDER BY token_hash) FROM known_devices d)::text,"
             "(SELECT json_agg(r) FROM rooms r)::text, (SELECT json_agg(t) FROM tickets t)::text,"
             "(SELECT count(*) FROM ticket_history)"
         ).fetchone()

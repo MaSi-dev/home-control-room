@@ -11,7 +11,7 @@ import psycopg
 from fastapi import APIRouter, Depends, FastAPI
 from psycopg_pool import ConnectionPool
 
-from home_control_room.server import login_limit, sessions
+from home_control_room.server import known_devices, login_limit, sessions
 from home_control_room.server.api import (
     audit_routes,
     room_routes,
@@ -103,12 +103,13 @@ def create_app(
 
 
 async def _clean_up(pool: ConnectionPool, interval: float) -> None:
-    """Delete network addresses and sessions as soon as they are not needed any more."""
+    """Delete network addresses, sessions and known devices when they are no longer needed."""
 
     def delete() -> None:
         with pool.connection() as connection:
             login_limit.delete_old(connection)
             sessions.delete_expired(connection)
+            known_devices.delete_expired(connection)
 
     while True:
         try:

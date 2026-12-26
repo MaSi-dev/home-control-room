@@ -90,6 +90,30 @@ def test_only_a_few_at_the_same_time_and_a_short_queue():
     for thread in threads:
         thread.join()
     assert highest == 2
-    for _ in range(6):  # all places are free again, also after an error
+    assert not passwords._taken  # all places are free again
+    for _ in range(6):  # also after an error
         with pytest.raises(ZeroDivisionError), passwords.slot():
             raise ZeroDivisionError
+
+
+def test_one_client_cannot_take_all_places(passwords):
+    def enter(**limits):
+        slot = passwords.slot(limits)
+        slot.__enter__()
+        return slot
+
+    first = enter(address=1, everyone=2)
+    # Refused at once, although nobody uses the second place for a check.
+    with pytest.raises(Refused, match="Too many logins"):
+        enter(address=1, everyone=2)
+    second = enter(other_address=1, everyone=2)
+    first.__exit__(None, None, None)
+    # A refused request takes no place, also not under its other keys.
+    third = enter(address=1, everyone=2)
+    with pytest.raises(Refused, match="Too many logins"):
+        enter(new_address=1, everyone=2)
+    second.__exit__(None, None, None)
+    third.__exit__(None, None, None)
+    with passwords.slot({"new_address": 1}):
+        pass
+    assert not passwords._taken  # nothing is left in the memory

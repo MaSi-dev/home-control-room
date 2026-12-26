@@ -3,7 +3,9 @@ import threading
 import psycopg
 import pytest
 
+from home_control_room.server import login_limit
 from home_control_room.server import migrate as migrate_module
+from home_control_room.server.errors import Refused
 from home_control_room.server.migrate import (
     Migration,
     MigrationError,
@@ -112,6 +114,30 @@ def test_password_of_the_app_role_is_changed_and_never_sent_as_text(connection, 
     set_up_app_role(Recorder(), "visible password")
     assert any("ALTER ROLE" in statement for statement in statements)
     assert "visible password" not in "".join(statements)
+
+
+def test_update_to_known_devices_keeps_users_sessions_and_failed_logins(connection):
+    ours = load_migrations()
+    set_up_app_role(connection, "unused")
+    migrate(connection, ours[:4])
+    connection.execute("SET search_path = hcr")
+    connection.execute(
+        "INSERT INTO users (username, display_name, role, password_hash, must_change_password) "
+        "VALUES ('alex', 'Alex', 'admin', 'a hash', false)"
+    )
+    connection.execute("INSERT INTO sessions (token_hash, user_id) VALUES (%s, 1)", [bytes(32)])
+    login_limit_client = login_limit.Client("alex", "192.0.2.1")
+    for _ in range(login_limit.PER_USERNAME_AND_ADDRESS):
+        connection.execute(
+            "INSERT INTO login_attempts (attempted_at, address, username_hash) "
+            "VALUES (now(), '192.0.2.1', sha256('alex'))"
+        )
+    assert migrate(connection, ours[:5]) == 1
+    assert connection.execute("SELECT username FROM users").fetchall() == [("alex",)]
+    assert connection.execute("SELECT user_id FROM sessions").fetchall() == [(1,)]
+    assert connection.execute("SELECT count(*) FROM known_devices").fetchone() == (0,)
+    with pytest.raises(Refused):  # the old attempts still count
+        login_limit.check(connection, login_limit_client)
 
 
 def test_command_migrates_with_the_settings_of_the_container(

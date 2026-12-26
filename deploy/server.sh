@@ -274,6 +274,7 @@ backup() {
     compose exec -T db \
         pg_dump --username=hcr_owner --dbname=hcr --schema=hcr --format=custom \
         --exclude-table-data=hcr.sessions --exclude-table-data=hcr.login_attempts \
+        --exclude-table-data=hcr.known_devices \
         >"$UNFINISHED_BACKUP" || fail "the backup failed."
     is_backup "$UNFINISHED_BACKUP" || fail "the new backup cannot be read."
     sync # before the rename, so that a power failure leaves no incomplete backup
@@ -323,11 +324,11 @@ restore() {
         SELECT EXISTS (SELECT FROM hcr.audit_log WHERE action = 'demo.created')") ||
         fail "the restore failed. The old data is unchanged."
     [[ $is_demo == f ]] || fail "this is a backup of the demo. The old data is unchanged."
-    # Our backups do not contain them. But no old session may ever work again, whatever is in
-    # the file.
+    # Our backups do not contain them. But no old session may ever work again, and no old device
+    # may be known, whatever is in the file.
     compose exec -T db psql --username=hcr_owner --dbname=hcr_restore --no-psqlrc --quiet \
         --set=ON_ERROR_STOP=1 --command="DELETE FROM hcr.sessions" \
-        --command="DELETE FROM hcr.login_attempts" ||
+        --command="DELETE FROM hcr.login_attempts" --command="DELETE FROM hcr.known_devices" ||
         fail "the restore failed. The old data is unchanged."
     admin_query --single-transaction \
         --command="ALTER DATABASE hcr RENAME TO hcr_replaced" \

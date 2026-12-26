@@ -30,6 +30,7 @@ import { inventedTickets, TARGET_HOURS } from "./tickets.ts";
  */
 
 export const COOKIE = "__Host-hcr_session";
+export const DEVICE_COOKIE = "__Host-hcr_device";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -117,7 +118,9 @@ export class MockApi {
   #shift = START - Date.now();
   #users: Account[] = [];
   #sessions = new Map<string, OpenSession>();
-  #failedLogins: { name: string; time: number }[] = [];
+  /** The users who have logged in with each browser, by the token of the browser. */
+  #devices = new Map<string, Set<number>>();
+  #failedLogins: { name: string; device: string | null; time: number }[] = [];
   #audit: AuditEntry[] = [];
 
   constructor() {
@@ -131,6 +134,7 @@ export class MockApi {
     this.rooms = structuredClone([...ROOMS]);
     this.#shift = START - Date.now();
     this.#sessions.clear();
+    this.#devices.clear();
     this.#failedLogins = [];
     const user = (id: number, login: keyof typeof LOGINS, name: string, change = {}): Account => ({
       id,
@@ -198,11 +202,10 @@ export class MockApi {
     this.requests.push(`${request.method} ${url.pathname}`);
     try {
       if (this.failure) throw new Refusal(503, this.failure);
-      const { status = 200, body, headers = {} } = await this.#answer(request, url);
-      return new Response(body === undefined ? null : JSON.stringify(body), {
-        status,
-        headers: { ...COMMON_HEADERS, ...headers },
-      });
+      const { status = 200, body, cookies = [] } = await this.#answer(request, url);
+      const headers = new Headers(COMMON_HEADERS);
+      for (const one of cookies) headers.append("Set-Cookie", one);
+      return new Response(body === undefined ? null : JSON.stringify(body), { status, headers });
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       const { code, fields } = error;
@@ -222,7 +225,7 @@ export class MockApi {
     if (method !== "GET" && request.headers.get("Origin") !== url.origin) {
       throw new Refusal(403, "csrf");
     }
-    if (route === "POST /session") return this.#login(await readBody(request, LOGIN));
+    if (route === "POST /session") return this.#login(request, await readBody(request, LOGIN));
 
     const { user, session, token } = this.#whoIs(request);
     if (method !== "GET" && request.headers.get("X-CSRF-Token") !== session.csrf) {
@@ -232,7 +235,7 @@ export class MockApi {
     if (route === "DELETE /session") {
       this.#sessions.delete(token);
       this.#log(user, "logout", `user:${user.id}`);
-      return { status: 204, headers: { "Set-Cookie": cookie("", 0) } };
+      return { status: 204, cookies: [cookie(COOKIE, "", 0)] };
     }
     if (route === "PUT /me/password") {
       const body = await readBody(request, OWN_PASSWORD);
@@ -243,8 +246,14 @@ export class MockApi {
       user.must_change_password = false;
       this.#endSessions(user.id, token);
       session.csrf = randomUUID();
+      this.#forgetDevices(user.id);
+      const device = randomUUID();
+      this.#devices.set(device, new Set([user.id]));
       this.#log(user, "password.changed", `user:${user.id}`);
-      return { body: sessionBody(user, session) };
+      return {
+        body: sessionBody(user, session),
+        cookies: [cookie(DEVICE_COOKIE, device, 180 * DAY)],
+      };
     }
     if (user.must_change_password) throw new Refusal(403, "password_change_required");
 
@@ -288,44 +297,53 @@ export class MockApi {
       target.password = (await readBody(request, NEW_PASSWORD)).password;
       target.must_change_password = true;
       this.#endSessions(target.id);
+      this.#forgetDevices(target.id);
       this.#log(user, "password.reset", `user:${target.id}`);
       return { status: 204 };
     }
     throw new Refusal(404, "not_found");
   }
 
-  #login(body: { username: string; password: string }): Answer {
+  /** A browser that this user has logged in with before has its own limit. */
+  #login(request: Request, body: { username: string; password: string }): Answer {
     const time = this.now();
     const name = body.username.toLowerCase();
+    const user = this.#users.find((one) => one.username === name);
+    const token = readCookie(request, DEVICE_COOKIE);
+    const users = this.#devices.get(token);
+    const device = user && users?.has(user.id) ? token : null;
     const recent = this.#failedLogins.filter(
-      (login) => login.name === name && login.time > time - 15 * MINUTE,
+      (login) => login.name === name && login.device === device && login.time > time - 15 * MINUTE,
     );
-    if (recent[0] && recent.length >= 5) {
+    if (recent[0] && recent.length >= (device ? 10 : 5)) {
       const seconds = Math.ceil((recent[0].time + 15 * MINUTE - time) / 1000);
       throw new Refusal(429, "too_many_attempts", undefined, { "Retry-After": String(seconds) });
     }
-    const user = this.#users.find((one) => one.username === name);
     if (!user?.active || user.password !== body.password) {
-      this.#failedLogins.push({ name, time });
+      this.#failedLogins.push({ name, device, time });
       // What was typed is only stored if it is a user. It could be a password in the wrong field.
       if (user) this.#log(null, "login.failed", `user:${user.id}`, { username: name });
       else this.#log(null, "login.failed", null);
       throw new Refusal(401, "wrong_login");
     }
-    const token = randomUUID();
     const session = { user: user.id, csrf: randomUUID(), created: time, used: time };
-    this.#sessions.set(token, session);
+    const sessionToken = randomUUID();
+    this.#sessions.set(sessionToken, session);
+    const deviceToken = users ? token : randomUUID();
+    this.#devices.set(deviceToken, new Set(users).add(user.id));
     user.last_login_at = iso(time);
     this.#log(user, "login.succeeded", `user:${user.id}`);
     return {
       body: sessionBody(user, session),
-      headers: { "Set-Cookie": cookie(token, 30 * DAY) },
+      cookies: [
+        cookie(COOKIE, sessionToken, 30 * DAY),
+        cookie(DEVICE_COOKIE, deviceToken, 180 * DAY),
+      ],
     };
   }
 
   #whoIs(request: Request) {
-    const cookies = request.headers.get("Cookie") ?? "";
-    const token = new RegExp(`(?:^|; )${COOKIE}=([^;]+)`).exec(cookies)?.[1] ?? "";
+    const token = readCookie(request, COOKIE);
     const session = this.#sessions.get(token);
     const time = this.now();
     const alive = session && time - session.used < 7 * DAY && time - session.created < 30 * DAY;
@@ -364,6 +382,7 @@ export class MockApi {
       if (user[key] !== next[key]) changes[key] = [user[key], next[key]];
     }
     if (next.role !== user.role || !next.active) this.#endSessions(user.id);
+    if (!next.active) this.#forgetDevices(user.id);
     Object.assign(user, next);
     if (Object.keys(changes).length) {
       const details = { username: user.username, changes };
@@ -499,6 +518,10 @@ export class MockApi {
     }
   }
 
+  #forgetDevices(user: number) {
+    for (const users of this.#devices.values()) users.delete(user);
+  }
+
   #log(actor: Account | null, action: string, target: string | null, details = {}) {
     this.#audit.unshift({
       id: this.#audit.length + 1,
@@ -524,7 +547,7 @@ function page<Item extends { id: number }>(all: Item[], query: URLSearchParams) 
 interface Answer {
   status?: number;
   body?: unknown;
-  headers?: Record<string, string>;
+  cookies?: string[];
 }
 
 interface NewUser {
@@ -569,8 +592,13 @@ const NEW_COMMENT: Shape<{ text: string }> = { text: comment };
 
 const COMMON_HEADERS = { "Content-Type": "application/json", "Cache-Control": "no-store" };
 
-function cookie(value: string, age: number): string {
-  return `${COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${age / 1000}`;
+function readCookie(request: Request, name: string): string {
+  const cookies = request.headers.get("Cookie") ?? "";
+  return new RegExp(`(?:^|; )${name}=([^;]+)`).exec(cookies)?.[1] ?? "";
+}
+
+function cookie(name: string, value: string, age: number): string {
+  return `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${age / 1000}`;
 }
 
 async function readBody<Body>(request: Request, shape: Shape<Body>): Promise<Body>;

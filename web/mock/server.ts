@@ -42,7 +42,10 @@ export async function answerApi(api: MockApi, request: IncomingMessage, response
       body: method === "GET" || method === "HEAD" ? null : Buffer.concat(chunks),
     }),
   );
-  response.writeHead(answer.status, Object.fromEntries(answer.headers));
+  response.writeHead(answer.status, {
+    ...Object.fromEntries(answer.headers),
+    "set-cookie": answer.headers.getSetCookie(), // the line above keeps only one of them
+  });
   response.end(Buffer.from(await answer.arrayBuffer()));
 }
 
