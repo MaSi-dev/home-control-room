@@ -38,7 +38,8 @@ PROGRAMS = {
         " SELECT attempted_at, address, username_hash FROM login_attempts WHERE false",
         "DELETE FROM login_attempts WHERE false",
         "UPDATE rooms SET humidity_open_above = 65, humidity_close_below = 60,"
-        " humidity_minutes = 30, humidity_reset_at = now() WHERE false",
+        " humidity_minutes = 30, humidity_reset_at = now(), humidity_paused_until = now()"
+        " WHERE false",
         "UPDATE tickets SET status = 'closed', priority = 'low', assignee_id = NULL,"
         " closed_at = now(), reopened_at = now(), version = 2, highest_humidity = 70 WHERE false",
         "INSERT INTO ticket_history (ticket_id, time, actor_id, kind, changes, text)"
@@ -53,7 +54,8 @@ PROGRAMS = {
     "worker": (
         "INSERT INTO rooms (name) SELECT name FROM rooms WHERE false",
         "UPDATE rooms SET last_rejected_at = now(), humidity_checked_until = now(),"
-        " humidity_reset_at = now() WHERE false",
+        " humidity_reset_at = now(), humidity_paused_until = now(), humidity_mixed_until = now()"
+        " WHERE false",
         # No real reading is so old, see readings.py.
         "INSERT INTO readings (room_id, measured_at, temperature, humidity, battery, rssi)"
         " SELECT min(id), '2000-01-01 00:00Z', 20, 50, 100, -60 FROM rooms HAVING count(*) > 0",
@@ -64,7 +66,7 @@ PROGRAMS = {
         "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes,"
         " highest_humidity) SELECT id, now(), now(), 65, 60, 30, 70 FROM rooms WHERE false",
         "UPDATE tickets SET highest_humidity = 71, status = 'closed', closed_at = now(),"
-        " version = 2 WHERE false",
+        " counts_from = now(), version = 2 WHERE false",
         "INSERT INTO ticket_history (ticket_id, time, kind, changes)"
         " SELECT id, now(), 'opened', '{}' FROM tickets WHERE false",
         "INSERT INTO audit_log (time, action, target, details)"

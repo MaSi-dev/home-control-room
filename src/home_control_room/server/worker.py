@@ -355,7 +355,7 @@ class Worker:
                 if now >= self._next_correction:
                     what = "the rooms after the clock was set"
                     self._next_correction = now + HUMIDITY_INTERVAL  # if this fails
-                    store.correct_resets(
+                    store.correct_times(
                         correction.by,
                         since=correction.since,
                         until=correction.until,

@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 
 from home_control_room.server import audit, rooms, sessions
 from home_control_room.server.errors import Refused, invalid_fields
-from home_control_room.server.humidity import Limits, Opening
+from home_control_room.server.humidity import PAUSE, Limits, Opening
 from home_control_room.server.sessions import Login
 
 # From the opening, or the last reopening, until the target time.
@@ -62,6 +62,16 @@ _CLOSING = f"""
     status = 'closed',
     closed_at = greatest(%(time)s, opened_at, reopened_at),
     highest_humidity = {_HIGHEST_UNTIL.format("%(time)s")}
+"""
+
+# For `humidity_reset_at` of a room: the given time. But if the clock was set back, there can be
+# older readings with a later time. All dry readings after the result are really newer.
+RESET_AT = """
+    greatest({0}, (
+        SELECT max(measured_at) FROM readings
+        WHERE room_id = rooms.id AND measured_at > {0} AND NOT clock_was_wrong
+            AND humidity < humidity_close_below
+    ))
 """
 
 # In the audit log, an entry of the history has the name `ticket.` and this.
@@ -160,7 +170,7 @@ def change(
             {**new, "id": ticket_id, "time": ticket["now"]},
         ).fetchone()
         if closing:
-            _reset_room(connection, ticket, ticket["now"])
+            _reset_room(connection, ticket, ticket["now"], paused_until=ticket["now"] + PAUSE)
         _add_entry(
             connection,
             ticket,
@@ -323,13 +333,21 @@ def _rows(
     return rows
 
 
-def _reset_room(connection: psycopg.Connection, ticket: dict, time: datetime | None) -> None:
+def _reset_room(
+    connection: psycopg.Connection,
+    ticket: dict,
+    time: datetime | None,
+    *,
+    paused_until: datetime | None = None,
+) -> None:
     """Note when a person closed or reopened the ticket, or None if the system closed it.
 
     The room is locked. So the last one who did something counts, also if the clock was wrong.
     """
     connection.execute(
-        "UPDATE rooms SET humidity_reset_at = %s WHERE id = %s", [time, ticket["room_id"]]
+        f"UPDATE rooms SET humidity_reset_at = {RESET_AT.format('%(time)s::timestamptz')}, "  # noqa: S608
+        "humidity_paused_until = %(paused_until)s WHERE id = %(room)s",
+        {"time": time, "paused_until": paused_until, "room": ticket["room_id"]},
     )
 
 

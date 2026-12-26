@@ -93,11 +93,11 @@ class ReadingStore:
         """Never use what is from a later time than now. Return the number of such readings."""
         return humidity_check.forget_wrong_times(self._connection, now)
 
-    def correct_resets(
+    def correct_times(
         self, by: timedelta, *, since: datetime, until: datetime, now: datetime
     ) -> None:
-        """Keep the pauses after a closing right when the clock was set."""
-        humidity_check.correct_resets(self._connection, by, since=since, until=until, now=now)
+        """Keep the pauses and the open tickets right when the clock was set."""
+        humidity_check.correct_times(self._connection, by, since=since, until=until, now=now)
 
     def check_humidity(self, room_id: int) -> bool:
         """Open and close tickets of one room. Return whether there are more readings to check."""

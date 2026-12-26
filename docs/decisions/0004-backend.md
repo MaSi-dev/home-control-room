@@ -28,11 +28,11 @@ owner of the tables, `hcr_owner`.
 
 | | `hcr_api`: API, `create-admin`, `reset-password` | `hcr_worker`: worker |
 |---|---|---|
-| Rooms | read, change the limits, note when a person closed or reopened a ticket | read, add without limits of its own, note rejections, what is checked, and that the system closed a ticket |
+| Rooms | read, change the limits, note when a person closed or reopened a ticket | read, add without limits of its own, note rejections, what is checked, that the system closed a ticket, and corrections of the clock |
 | Readings | read | read, add, delete, mark as wrong |
 | Users | read, add, change; not rename or delete | nothing |
 | Sessions, failed logins | everything that a login needs | nothing |
-| Tickets | read, change | read, add, change; not the priority or the assignee |
+| Tickets | read, change | read, add, change, also the start after a correction of the clock; not the priority or the assignee |
 | History of the tickets | read, add | only add, as the system |
 | Audit log | read, add | only add, as the system |
 

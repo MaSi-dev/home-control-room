@@ -93,7 +93,7 @@ class FakeStore:
         self.forgotten.append(now)
         return 7
 
-    def correct_resets(self, by, *, since, until, now):
+    def correct_times(self, by, *, since, until, now):
         self.steps.append("correct")
         if self.correction_error:
             raise self.correction_error

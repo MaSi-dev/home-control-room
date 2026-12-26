@@ -11,11 +11,11 @@ import pytest
 from support.naive_tickets import expected_tickets, random_readings
 
 from home_control_room.server import accounts, humidity_check, sessions, tickets
-from home_control_room.server.humidity import Limits
+from home_control_room.server.humidity import PAUSE, Limits
 from home_control_room.server.humidity_check import (
     check_all,
     check_room,
-    correct_resets,
+    correct_times,
     forget_wrong_times,
 )
 from home_control_room.server.migrate import load_migrations, migrate
@@ -264,10 +264,12 @@ def test_tickets_from_before_the_reopening_stay_and_can_be_reopened(
         before = connection.execute(everything).fetchone()
         migrate(connection, steps)
         assert connection.execute(everything).fetchone() == before
-        assert connection.execute("SELECT humidity_reset_at FROM rooms ORDER BY id").fetchall() == [
-            (None,),
-            (None,),
-            (datetime(2030, 1, 4, tzinfo=UTC),),
+        assert connection.execute(
+            "SELECT humidity_reset_at, humidity_paused_until FROM rooms ORDER BY id"
+        ).fetchall() == [
+            (None, None),
+            (None, None),
+            (datetime(2030, 1, 4, tzinfo=UTC), datetime(2030, 1, 4, 12, tzinfo=UTC)),
         ]
         assert [tickets.get(connection, number)["reopened_at"] for number in (1, 2)] == [None] * 2
         assert connection.execute(
@@ -291,7 +293,10 @@ def close_by_person(owner, now, minutes_ago, room=1):
         "WHERE room_id = %(room)s AND status <> 'closed'",
         {"time": time, "room": room},
     )
-    owner.execute("UPDATE rooms SET humidity_reset_at = %s WHERE id = %s", [time, room])
+    owner.execute(
+        "UPDATE rooms SET humidity_reset_at = %s, humidity_paused_until = %s WHERE id = %s",
+        [time, time + PAUSE, room],
+    )
 
 
 def close_by_system(worker_db, now, minutes_ago, room=1):
@@ -308,7 +313,7 @@ def reopen(owner, now, minutes_ago, ticket=1):
         [time, ticket],
     )
     owner.execute(
-        "UPDATE rooms SET humidity_reset_at = %s "
+        "UPDATE rooms SET humidity_reset_at = %s, humidity_paused_until = NULL "
         "WHERE id = (SELECT room_id FROM tickets WHERE id = %s)",
         [time, ticket],
     )
@@ -727,8 +732,8 @@ def test_a_closing_in_the_future_does_not_stop_the_tickets_for_longer_than_12_ho
     worker_db, owner, now, add, closed, set_clock
 ):
     """A person closed the ticket while the clock was ahead, and the worker did not notice it."""
-    close = "UPDATE rooms SET humidity_reset_at = %s WHERE id = 1"
-    owner.execute(close, [now + timedelta(minutes=YEAR)])
+    owner.execute("UPDATE tickets SET status = 'new', closed_at = NULL")
+    close_by_person(owner, now, -YEAR)
     set_clock(0)
     add((60, 0, 70))
     check_all(worker_db)
@@ -775,21 +780,19 @@ def test_the_pause_stays_when_the_clock_was_behind(
 ):
     """A person closed the ticket 10 minutes before somebody set the clock forward to now."""
     old_now = now - timedelta(minutes=behind)
-    reset = "SELECT humidity_reset_at FROM rooms ORDER BY id"
-    owner.execute(
-        "UPDATE rooms SET humidity_reset_at = %s WHERE id = 1", [old_now - timedelta(minutes=10)]
-    )
+    close_by_person(owner, old_now, 10)
     # In the other room, it was before the computer started, so the time was right.
-    right = old_now - timedelta(hours=3)
-    owner.execute("UPDATE rooms SET humidity_reset_at = %s WHERE id = 2", [right])
-    correct_resets(
+    close_by_person(owner, old_now, 180, room=2)
+    correct_times(
         worker_db,
         timedelta(minutes=behind),
         since=old_now - timedelta(hours=2),
         until=old_now,
         now=now,
     )
-    assert owner.execute(reset).fetchall() == [(now - timedelta(minutes=10),), (right,)]
+    closings = [now - timedelta(minutes=10), old_now - timedelta(hours=3)]
+    rooms = owner.execute("SELECT humidity_reset_at, humidity_paused_until FROM rooms ORDER BY id")
+    assert rooms.fetchall() == [(time, time + PAUSE) for time in closings]
     set_clock(709)
     add((9, -720, 70))
     check_all(worker_db)
@@ -804,7 +807,7 @@ def test_the_pause_does_not_get_longer_when_the_clock_was_ahead(worker_db, owner
     owner.execute(
         "UPDATE rooms SET humidity_reset_at = CASE id WHEN 1 THEN %s ELSE %s END", [past, future]
     )
-    correct_resets(
+    correct_times(
         worker_db,
         -timedelta(hours=1),
         since=now - timedelta(days=1),
