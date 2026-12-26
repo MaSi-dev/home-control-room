@@ -352,7 +352,8 @@ def test_a_peak_counts_if_the_worker_did_not_notice_how_the_clock_was_set_back(d
 
 
 def test_a_short_wrong_time_adds_nothing_from_before_the_ticket(day):
-    go(day, [95.0], [DRY] * 300, [70.0] * 40, hours(-6), 70.0, hours(6), [70.0] * 2)
+    before = [[DRY] * 200, [95.0], [DRY] * 100, [70.0] * 40]
+    go(day, *before, hours(-6), 70.0, hours(6), [70.0] * 2)
     assert day.highest == 70
 
 
