@@ -21,6 +21,7 @@ STATUS = {
     "username_taken": 409,
     "last_admin": 409,
     "conflict": 409,
+    "room_has_open_ticket": 409,
     "invalid": 422,
     "too_many_attempts": 429,
     "unavailable": 503,

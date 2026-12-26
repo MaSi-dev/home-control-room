@@ -45,6 +45,8 @@ class FakeStore:
         self.checks = []  # of the humidity: which room
         self.forgotten = []  # the times that were said to be right
         self.forget_error = None
+        self.corrections = []  # of the clock
+        self.correction_error = None
         self.backlog = {}  # how many more checks a room needs
         self.check_error = None
         self.closed = False
@@ -90,6 +92,12 @@ class FakeStore:
             raise self.forget_error
         self.forgotten.append(now)
         return 7
+
+    def correct_resets(self, by, *, since, until, now):
+        self.steps.append("correct")
+        if self.correction_error:
+            raise self.correction_error
+        self.corrections.append((by, since, until, now))
 
     def check_humidity(self, room):
         self.steps.append(room)
@@ -573,6 +581,54 @@ def test_no_room_is_checked_before_the_wrong_times_are_forgotten(start, broker, 
     wait_until(lambda: len(store.forgotten) == 2)
 
 
+def test_no_room_is_checked_before_the_pauses_are_corrected(start, broker, store, caplog):
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: store.checks == [1])
+    after_some_messages(broker)
+    assert "correct" not in store.steps
+    store.steps.clear()
+    store.correction_error = psycopg.errors.LockNotAvailable("private")
+    clocks.pass_time(500)
+    wait_until(lambda: len(store.checks) == 2)
+    old_now, started = clocks.utc, clocks.utc - timedelta(seconds=clocks.seconds)
+    store.steps.clear()
+    clocks.utc += timedelta(hours=13)
+    wait_until(lambda: "correct" in store.steps)
+    after_some_messages(broker)
+    text = "cannot check the humidity of the rooms after the clock was set: LockNotAvailable"
+    assert caplog.messages.count(text) == 1  # and not each second
+    clocks.pass_time(60)
+    wait_until(lambda: store.steps.count("correct") == 2)
+    after_some_messages(broker)
+    assert [step for step in store.steps if step != "save"] == ["correct", "correct"]
+    store.correction_error = None
+    clocks.pass_time(60)
+    wait_until(lambda: len(store.checks) == 3)
+    clocks.pass_time(60)
+    wait_until(lambda: len(store.checks) == 4)
+    once = ["correct", "correct", "correct", "rooms", 1, "rooms", 1]
+    assert [step for step in store.steps if step != "save"] == once
+    now = old_now + timedelta(hours=13, seconds=120)
+    assert store.corrections == [(timedelta(hours=13), started, old_now, now)]
+
+
+def test_a_clock_that_was_set_twice_is_corrected_once(start, broker, store):
+    """The database did not answer in between."""
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: store.checks == [1])
+    store.correction_error = psycopg.errors.LockNotAvailable("private")
+    clocks.utc += timedelta(hours=13)
+    after_some_messages(broker)
+    clocks.utc -= timedelta(hours=13)
+    after_some_messages(broker)
+    store.correction_error = None
+    clocks.pass_time(60)
+    wait_until(lambda: len(store.checks) == 2)
+    assert store.corrections == []
+
+
 def test_each_room_is_checked_once_a_minute(start, broker, store):
     clocks = Clocks()
     store.room_ids = [1, 2, 3]
@@ -747,6 +803,39 @@ def test_a_backlog_from_the_future_opens_its_ticket_when_the_clock_is_right_agai
         wait_until(lambda: len(broker.confirmed) == 45)
         assert owner.execute("SELECT count(*) FROM tickets").fetchone() == (0,)
     wait_until(lambda: owner.execute("SELECT count(*) FROM tickets").fetchone() == (1,))
+
+
+def test_a_person_closes_a_ticket_before_the_clock_is_set_forward(
+    start_real, broker, owner, monkeypatch
+):
+    """The database and the worker have the same clock. The humidity stays high."""
+    monkeypatch.setattr(worker_module, "HUMIDITY_INTERVAL", 0.01)
+    now = datetime.now(UTC)
+    behind = timedelta(hours=13)
+    owner.execute(
+        "INSERT INTO rooms (name, humidity_checked_until, humidity_reset_at) "
+        "VALUES ('bedroom', %s, %s)",
+        [now - timedelta(days=4), now - behind - timedelta(minutes=5)],
+    )
+    owner.execute(
+        "INSERT INTO readings SELECT 1, %s - n * interval '1 minute', 20, 70, 87, -66 "
+        "FROM generate_series(1, 50) AS n",
+        [now],
+    )
+    reset = "SELECT humidity_reset_at FROM rooms"
+    checked = "SELECT humidity_checked_until > %s FROM rooms"
+    offset = [behind]
+    with monkeypatch.context() as clock:
+        clock.setattr(humidity_check, "_NOW", "SELECT clock_timestamp() - interval '13 hours'")
+        start_real(utc_now=lambda: datetime.now(UTC) - offset[0])
+        wait_until(lambda: broker.subscribed)
+        after_some_messages(broker)
+        offset[0] = timedelta()
+        wait_until(lambda: owner.execute(reset).fetchone()[0] > now - timedelta(minutes=6))
+    wait_until(lambda: owner.execute(checked, [now - timedelta(minutes=2)]).fetchone()[0])
+    (time,) = owner.execute(reset).fetchone()
+    assert abs(time - (now - timedelta(minutes=5))) < timedelta(seconds=1)
+    assert owner.execute("SELECT count(*) FROM tickets").fetchone() == (0,)
 
 
 def test_small_corrections_of_the_clock_are_normal():

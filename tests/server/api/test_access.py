@@ -28,6 +28,7 @@ RULES = {
     ("GET", "/tickets/{ticket_id}"): (USERS, None),
     ("PATCH", "/tickets/{ticket_id}"): (USERS, {}),
     ("POST", "/tickets/{ticket_id}/comments"): (USERS, {}),
+    ("POST", "/tickets/{ticket_id}/reopen"): (USERS, {}),
     ("GET", "/people"): (USERS, None),
     ("GET", "/users"): ({ADMIN}, None),
     ("POST", "/users"): ({ADMIN}, {}),
@@ -69,8 +70,8 @@ def test_only_the_right_people_get_in(api, add_user, owner, method, path):
     add_user("kim", "admin", must_change_password=True)
     owner.execute("INSERT INTO rooms (name) VALUES ('bathroom')")
     owner.execute(
-        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
-        "highest_humidity) VALUES (1, now(), 65, 60, 30, 70)"
+        "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, "
+        "minutes, highest_humidity) VALUES (1, now(), now(), 65, 60, 30, 70)"
     )
     allowed = RULES[method, path][0]
     refusals = {

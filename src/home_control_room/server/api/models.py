@@ -61,6 +61,7 @@ ErrorCode = Literal[
     "username_taken",
     "last_admin",
     "conflict",
+    "room_has_open_ticket",
     "invalid",
     "too_many_attempts",
     "unavailable",
@@ -277,6 +278,7 @@ class Ticket(BaseModel):
     opened_at: Time
     due_at: Time
     overdue: bool
+    reopened_at: Time | None
     closed_at: Time | None
     version: int
     details: TicketDetails
@@ -286,7 +288,7 @@ class TicketEntry(BaseModel):
     id: int
     time: Time
     actor: Person | None
-    kind: Literal["opened", "changed", "comment", "closed"]
+    kind: Literal["opened", "changed", "comment", "closed", "reopened"]
     changes: dict[str, list[str | None]]
     text: str | None
 
@@ -311,6 +313,12 @@ class TicketChangeRequest(TypedDict, total=False):
 class CommentRequest(BaseModel):
     model_config = REQUEST
     text: Comment
+
+
+class ReopenRequest(BaseModel):
+    model_config = REQUEST
+    version: int
+    reason: Comment
 
 
 # Audit log

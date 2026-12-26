@@ -26,7 +26,12 @@ TABLES = {
 }
 COLUMNS = {
     "hcr_api": {
-        ("rooms", "UPDATE"): {"humidity_open_above", "humidity_close_below", "humidity_minutes"},
+        ("rooms", "UPDATE"): {
+            "humidity_open_above",
+            "humidity_close_below",
+            "humidity_minutes",
+            "humidity_reset_at",
+        },
         ("users", "INSERT"): {
             "username",
             "display_name",
@@ -60,13 +65,18 @@ COLUMNS = {
             "priority",
             "assignee_id",
             "closed_at",
+            "reopened_at",
             "version",
             "highest_humidity",
         },
     },
     "hcr_worker": {
         ("rooms", "INSERT"): {"name"},
-        ("rooms", "UPDATE"): {"last_rejected_at", "humidity_checked_until"},
+        ("rooms", "UPDATE"): {
+            "last_rejected_at",
+            "humidity_checked_until",
+            "humidity_reset_at",
+        },
         ("readings", "INSERT"): {
             "room_id",
             "measured_at",
@@ -79,6 +89,7 @@ COLUMNS = {
         ("tickets", "INSERT"): {
             "room_id",
             "opened_at",
+            "counts_from",
             "open_above",
             "close_below",
             "minutes",
@@ -86,9 +97,7 @@ COLUMNS = {
         },
         ("ticket_history", "INSERT"): {"ticket_id", "time", "kind", "changes"},
         ("audit_log", "INSERT"): {"time", "action", "target", "details"},
-        ("users", "SELECT"): {"id", "display_name"},
         ("tickets", "UPDATE"): {"status", "closed_at", "version", "highest_humidity"},
-        ("ticket_history", "SELECT"): {"ticket_id", "time", "actor_id", "kind"},
     },
     "hcr_app": {},
 }
@@ -169,8 +178,8 @@ def test_programs_may_not_do_more_than_they_need(request, owner, program, statem
         "INSERT INTO readings VALUES (1, now(), 20, 50, 90, -60)",
         "UPDATE readings SET clock_was_wrong = true",
         "DELETE FROM readings",
-        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
-        "highest_humidity) VALUES (1, now(), 65, 60, 30, 70)",
+        "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, "
+        "minutes, highest_humidity) VALUES (1, now(), now(), 65, 60, 30, 70)",
     ],
 )
 def test_the_api_cannot_do_the_work_of_the_worker(app, statement):
@@ -182,7 +191,7 @@ def test_the_api_cannot_do_the_work_of_the_worker(app, statement):
     "statement",
     [
         "SELECT password_hash FROM users",
-        "SELECT username FROM users",
+        "SELECT id, display_name FROM users",
         "SELECT * FROM users",
         "INSERT INTO users (username, display_name, role, password_hash) "
         "VALUES ('kim', 'Kim', 'admin', 'x')",
@@ -194,7 +203,7 @@ def test_the_api_cannot_do_the_work_of_the_worker(app, statement):
         "SELECT * FROM login_attempts",
         "DELETE FROM login_attempts",
         "SELECT * FROM audit_log",
-        "SELECT text FROM ticket_history",
+        "SELECT kind FROM ticket_history",
         "UPDATE rooms SET humidity_open_above = 99",
         "UPDATE tickets SET assignee_id = 1",
         "UPDATE tickets SET priority = 'low'",
@@ -211,12 +220,13 @@ def test_the_worker_cannot_reach_users_logins_and_comments(worker_db, statement)
         "INSERT INTO rooms (name, humidity_open_above) VALUES ('attic', 95)",
         "INSERT INTO rooms (name, humidity_minutes) VALUES ('attic', 240)",
         "INSERT INTO rooms (name, humidity_checked_until) VALUES ('attic', now())",
-        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
-        "highest_humidity, assignee_id) VALUES (1, now(), 65, 60, 30, 70, 1)",
-        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
-        "highest_humidity, priority) VALUES (1, now(), 65, 60, 30, 70, 'low')",
-        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
-        "highest_humidity, status, closed_at) VALUES (1, now(), 65, 60, 30, 70, 'closed', now())",
+        "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes, "
+        "highest_humidity, assignee_id) VALUES (1, now(), now(), 65, 60, 30, 70, 1)",
+        "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes, "
+        "highest_humidity, priority) VALUES (1, now(), now(), 65, 60, 30, 70, 'low')",
+        "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes, "
+        "highest_humidity, status, closed_at) "
+        "VALUES (1, now(), now(), 65, 60, 30, 70, 'closed', now())",
         "INSERT INTO ticket_history (ticket_id, kind, actor_id) VALUES (1, 'changed', 1)",
         "INSERT INTO ticket_history (ticket_id, kind, text) VALUES (1, 'comment', 'x')",
         "INSERT INTO audit_log (action, actor_id) VALUES ('login.succeeded', 1)",
@@ -296,8 +306,8 @@ def test_the_audit_log_is_append_only(app, worker_db, owner, statement):
 def test_the_history_of_a_ticket_is_append_only(app, worker_db, owner, statement):
     worker_db.execute("INSERT INTO rooms (name) VALUES ('bathroom')")
     worker_db.execute(
-        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
-        "highest_humidity) VALUES (1, now(), 65, 60, 30, 70)"
+        "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, "
+        "minutes, highest_humidity) VALUES (1, now(), now(), 65, 60, 30, 70)"
     )
     worker_db.execute("INSERT INTO ticket_history (ticket_id, kind) VALUES (1, 'opened')")
     for connection in (app, worker_db):

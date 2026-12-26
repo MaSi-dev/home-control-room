@@ -7,18 +7,16 @@ reading is checked twice.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
-from decimal import Decimal
+from datetime import datetime, timedelta
 
 import psycopg
 from psycopg.rows import dict_row
 
 from home_control_room.server import readings, tickets
-from home_control_room.server.humidity import MAX_GAP, Limits, evaluate
+from home_control_room.server.humidity import MAX_GAP, PAUSE, Limits, Opening, evaluate
 
 # New readings of one room in one transaction: a week, with one reading per minute.
 BATCH = 10_000
-BEGINNING = datetime.min.replace(tzinfo=UTC)
 
 # The worker also stores the readings, and must never wait long for something else.
 _TIMEOUTS = "SET LOCAL lock_timeout = '200ms'; SET LOCAL statement_timeout = '5s'"
@@ -26,7 +24,8 @@ _TIMEOUTS = "SET LOCAL lock_timeout = '200ms'; SET LOCAL statement_timeout = '5s
 _NOW = "SELECT clock_timestamp()"
 # The lock stops a second worker, but not the storing of new readings.
 _ROOM = """
-    SELECT humidity_open_above, humidity_close_below, humidity_minutes, humidity_checked_until
+    SELECT humidity_open_above, humidity_close_below, humidity_minutes, humidity_checked_until,
+        humidity_reset_at
     FROM rooms WHERE id = %s FOR NO KEY UPDATE
 """
 _NEW_READINGS = """
@@ -39,9 +38,10 @@ _READINGS_BEFORE = """
     WHERE room_id = %s AND measured_at > %s AND measured_at <= %s AND NOT clock_was_wrong
     ORDER BY measured_at
 """
-_READINGS_BACKWARDS = """
-    SELECT measured_at, humidity FROM readings
-    WHERE room_id = %s AND measured_at <= %s AND NOT clock_was_wrong ORDER BY measured_at DESC
+_WAS_DRY = """
+    SELECT EXISTS (SELECT FROM readings
+        WHERE room_id = %s AND measured_at > %s AND measured_at < %s AND NOT clock_was_wrong
+            AND humidity < %s)
 """
 _LOCK_ROOMS = """
     SELECT id, humidity_checked_until > %(now)s FROM rooms ORDER BY id FOR NO KEY UPDATE
@@ -53,6 +53,13 @@ _MARK_READINGS = """
 """
 _FORGET_CHECKED = """
     UPDATE rooms SET humidity_checked_until = %(now)s WHERE humidity_checked_until > %(now)s
+"""
+# A person closed or reopened a ticket at a wrong time. Nobody knows when it really was. So the
+# pause after a closing neither disappears nor gets longer than from now on.
+_FORGET_RESETS = "UPDATE rooms SET humidity_reset_at = %(now)s WHERE humidity_reset_at > %(now)s"
+_MOVE_RESETS = """
+    UPDATE rooms SET humidity_reset_at = humidity_reset_at + %(by)s
+    WHERE humidity_reset_at BETWEEN %(since)s AND %(until)s
 """
 _FORGET_REJECTIONS = "UPDATE rooms SET last_rejected_at = NULL WHERE last_rejected_at > %(limit)s"
 
@@ -92,8 +99,30 @@ def forget_wrong_times(connection: psycopg.Connection, now: datetime) -> int:
             parameters = {"room": room_id, "limit": now if is_ahead else limit}
             marked += connection.execute(_MARK_READINGS, parameters).rowcount
         connection.execute(_FORGET_CHECKED, {"now": now})
+        connection.execute(_FORGET_RESETS, {"now": now})
         connection.execute(_FORGET_REJECTIONS, {"limit": limit})
     return marked
+
+
+def correct_resets(
+    connection: psycopg.Connection,
+    by: timedelta,
+    *,
+    since: datetime,
+    until: datetime,
+    now: datetime,
+) -> None:
+    """Keep the pauses after a closing by a person when the clock was set `by` this time to `now`.
+
+    Forward, a pause would end too early or at once. So what a person did while the clock was
+    behind, from `since` to `until`, moves with it. Back, a pause would become longer than from now
+    on. So it starts again now.
+    """
+    with _short_transaction(connection):
+        if by > timedelta():
+            connection.execute(_MOVE_RESETS, {"by": by, "since": since, "until": until})
+        else:
+            connection.execute(_FORGET_RESETS, {"now": now})
 
 
 def check_room(connection: psycopg.Connection, room_id: int, *, batch: int = BATCH) -> bool:
@@ -103,7 +132,7 @@ def check_room(connection: psycopg.Connection, room_id: int, *, batch: int = BAT
         limits = Limits(
             room["humidity_open_above"], room["humidity_close_below"], room["humidity_minutes"]
         )
-        checked_until = room["humidity_checked_until"]
+        checked_until, reset_at = room["humidity_checked_until"], room["humidity_reset_at"]
         ticket = tickets.lock_open(connection, room_id)
         # Only now: a person can have closed the ticket while this waited for the locks.
         (now,) = connection.execute(_NOW).fetchone()
@@ -118,55 +147,27 @@ def check_room(connection: psycopg.Connection, room_id: int, *, batch: int = BAT
         first = checked_until - limits.duration - MAX_GAP
         before = connection.execute(_READINGS_BEFORE, [room_id, first, checked_until]).fetchall()
         series = before + new
-        episodes = evaluate(
+        paused_until = None
+        if ticket is None and reset_at is not None and reset_at + PAUSE > series[0][0]:
+            # `evaluate` itself finds the first dry reading if it is in `series`.
+            parameters = [room_id, reset_at, series[0][0], limits.close_below]
+            (was_dry,) = connection.execute(_WAS_DRY, parameters).fetchone()
+            paused_until = None if was_dry else reset_at + PAUSE
+        events = evaluate(
             series,
             limits,
             is_open=ticket is not None,
             checked_until=checked_until,
-            only_after=tickets.last_closed_by_person(
-                connection, room_id, after=series[0][0], until=now
-            ),
+            only_after=reset_at,
+            paused_until=paused_until,
         )
-        for episode in episodes:
-            if episode.opened_at is not None:
-                highest = max(
-                    episode.highest,
-                    _highest_of_series(connection, room_id, limits, episode.opened_at),
-                )
-                ticket = tickets.open_for_room(
-                    connection, room_id, limits, episode.opened_at, highest
-                )
-            elif float(episode.highest) > ticket["highest_humidity"]:
-                tickets.set_highest(connection, ticket["id"], episode.highest)
-            if episode.closed_at is not None:
-                tickets.close(connection, ticket, episode.closed_at)
+        for event in events:
+            if isinstance(event, Opening):
+                ticket = tickets.open_for_room(connection, room_id, limits, event)
+            else:
+                tickets.close(connection, ticket, event.time)
         _set_checked_until(connection, room_id, new[-1][0])
         return len(new) == batch
-
-
-def _highest_of_series(
-    connection: psycopg.Connection, room_id: int, limits: Limits, opened_at: datetime
-) -> Decimal:
-    """Return the highest humidity of the series that opens a ticket.
-
-    After lower limits, the series can be much longer than the time that a check looks at. This
-    goes back until it finds the beginning, but only once for each ticket.
-    """
-    only_after = tickets.last_closed_by_person(
-        connection, room_id, after=BEGINNING, until=opened_at
-    )
-    highest, next_time = Decimal(0), opened_at
-    with connection.cursor(name="series") as cursor:  # loads only as much as needed
-        cursor.itersize = 1000
-        for time, humidity in cursor.execute(_READINGS_BACKWARDS, [room_id, opened_at]):
-            if (
-                humidity <= limits.open_above
-                or next_time - time >= MAX_GAP
-                or (only_after is not None and time <= only_after)
-            ):
-                break
-            highest, next_time = max(highest, humidity), time
-    return highest
 
 
 def _set_checked_until(connection: psycopg.Connection, room_id: int, time: datetime) -> None:

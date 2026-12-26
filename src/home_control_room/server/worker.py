@@ -70,6 +70,16 @@ class BrokerError(Exception):
     """There is no working connection to the MQTT broker."""
 
 
+@dataclass(frozen=True, slots=True)
+class Correction:
+    """Somebody has set the clock `by` this time. Before, it had shown the times from `since`, when
+    the computer started, to `until`."""
+
+    by: timedelta
+    since: datetime
+    until: datetime
+
+
 class ClockWatch:
     """Notices when somebody or something sets the clock of the computer.
 
@@ -80,16 +90,33 @@ class ClockWatch:
     def __init__(self) -> None:
         self._difference: float | None = None
         self._steady_since = 0.0
+        self._confirmed: float | None = None  # the difference for which everything is corrected
 
     def is_steady(self, utc: datetime, monotonic: float) -> bool:
         """Return whether the clock was not set for a while. Call this often."""
         difference = utc.timestamp() - monotonic
         if self._difference is None or abs(difference - self._difference) > MAX_CLOCK_CHANGE:
-            if self._difference is not None:
+            if self._difference is None:
+                self._confirmed = difference
+            else:
                 logger.warning("the clock was set. No readings are deleted for the next hour")
             self._difference = difference
             self._steady_since = monotonic
         return monotonic - self._steady_since >= STEADY_TIME
+
+    def correction(self) -> Correction | None:
+        """Return how the clock was set since the last `confirm`."""
+        if self._confirmed is None or self._difference == self._confirmed:
+            return None
+        return Correction(
+            by=timedelta(seconds=self._difference - self._confirmed),
+            # The monotonic clock of Linux counts from the start of the computer.
+            since=datetime.fromtimestamp(self._confirmed, UTC),
+            until=datetime.fromtimestamp(self._confirmed + self._steady_since, UTC),
+        )
+
+    def confirm(self) -> None:
+        self._confirmed = self._difference
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +157,7 @@ class Worker:
         self._next_cleanup = 0.0
         self._next_humidity = 0.0
         self._unchecked: deque[int] = deque()  # the rooms that this round still has to check
+        self._next_correction = 0.0
         self._wrong_times_forgotten = False  # since the clock is steady
 
     def stop(self) -> None:
@@ -312,8 +340,9 @@ class Worker:
             self._next_check = now + CHECK_INTERVAL
 
     def _check_humidity(self, store: ReadingStore, moment: Moment) -> None:
-        """Do one step: find the rooms, or check one of them. As soon as the clock can be trusted,
-        no room is checked before the readings with a wrong time are marked.
+        """Do one step: find the rooms, or check one of them. After the clock was set, no room is
+        checked before the pauses are corrected. As soon as the clock can be trusted, no room is
+        checked before the readings with a wrong time are marked.
 
         An error here must never stop the storing of readings. The next round tries again.
         """
@@ -322,7 +351,19 @@ class Worker:
         if not moment.clock_is_steady:
             self._wrong_times_forgotten = False
         try:
-            if moment.clock_is_steady and not self._wrong_times_forgotten:
+            if correction := self._clock.correction():
+                if now >= self._next_correction:
+                    what = "the rooms after the clock was set"
+                    self._next_correction = now + HUMIDITY_INTERVAL  # if this fails
+                    store.correct_resets(
+                        correction.by,
+                        since=correction.since,
+                        until=correction.until,
+                        now=moment.utc,
+                    )
+                    self._clock.confirm()
+                    self._next_correction = now
+            elif moment.clock_is_steady and not self._wrong_times_forgotten:
                 if now >= self._next_humidity and self._is_still_right(moment):
                     self._next_humidity = now + HUMIDITY_INTERVAL  # if this fails
                     if marked := store.forget_wrong_times(moment.utc):

@@ -6,7 +6,7 @@ import pytest
 
 from home_control_room.collectors.govee.simulator import simulated_sensors
 from home_control_room.server import accounts, demo
-from home_control_room.server.humidity import Limits, evaluate
+from home_control_room.server.humidity import Limits, Opening, evaluate
 
 NOW = datetime(2030, 6, 15, 12, 0, 30, tzinfo=UTC)
 LOGINS = {"alex": "invented hash", "sam": "invented hash"}
@@ -55,13 +55,13 @@ def test_there_is_always_an_open_ticket_in_the_bathroom(hours):
     now = NOW + timedelta(days=hours, hours=hours)
     for sensor in simulated_sensors():
         rows = [(row[0], Decimal(str(row[2]))) for row in demo.history(sensor, now)]
-        episodes = evaluate(rows, Limits(Decimal(65), Decimal(60), 30), is_open=False)
+        events = evaluate(rows, Limits(Decimal(65), Decimal(60), 30), is_open=False)
         if sensor.room != "bathroom":
-            assert episodes == []
+            assert events == []
             continue
-        assert len(episodes) > 5
-        assert [one.closed_at is None for one in episodes] == [False] * (len(episodes) - 1) + [True]
-        assert episodes[-1].opened_at > now - timedelta(hours=1)
+        assert len(events) > 10
+        assert isinstance(events[-1], Opening)
+        assert events[-1].time > now - timedelta(minutes=demo.LAST_SHOWER[0])
         # The live readings start here. They neither close the ticket nor open another one.
         assert 60 < sensor.typical_humidity < 65
 
