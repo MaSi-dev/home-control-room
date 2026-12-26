@@ -359,13 +359,13 @@ can never run commands, because it contains only data.
 A **restore** replaces all data, also the tickets, the users with their passwords and the audit log.
 Everyone must log in again. On a new Pi, run `install` first.
 
-- The backup goes into a second database, where everything is checked. The old data is deleted only after
-  all programs run with the new data. If something fails before, the script returns to the old data and
-  starts the programs again.
-- For this, the Pi needs space for both databases. The script checks this first.
-- New readings wait and are stored afterwards.
-- If the Pi loses power during a restore, run `deploy/server.sh install`. It continues with the old data
-  or with the complete backup, and deletes nothing before the server runs.
+- The backup goes into a second database. Then all programs run with it, but closed: nobody can open the
+  web app, and new readings wait. Only if everything works does the backup become the active data. If
+  something fails before, the script returns to the old data and starts the programs again.
+- After this moment, nothing is undone any more. The web app opens, and the old data is deleted.
+- For this, the Pi needs space for both databases and a copy of the backup. The script checks this first.
+- If the Pi loses power during a restore, run `deploy/server.sh install`. It continues with the old data,
+  or with the backup if it was already the active data. It says which one.
 
 ### Update the server
 
@@ -375,19 +375,20 @@ deploy/server.sh install
 ```
 
 The script builds the new version while the old one runs. If the update changes the tables of the
-database, it first saves them in `data/backups/before-update-DATE.tar.gz`. If the update fails, it says
-what happened:
+database, it first saves them in `data/backups/before-update-DATE.tar.gz`. The new version also starts
+closed, and opens only if everything works. If the update fails, the script says what happened:
 
 - **If the tables are still the same,** the old version runs again, with all data and its old settings.
-- **If the tables were already changed,** the old version cannot use them. Readings wait in the broker.
-  Solve the problem and run `install` again, or go back to the old version.
+- **If the tables were already changed,** the old version cannot use them. The server stays stopped, and
+  readings wait in the broker. Solve the problem and run `install` again, or go back to the old version.
 
 If the Pi loses power during an update, run `deploy/server.sh install` again. Until then, the programs
-can stay stopped.
+can stay stopped, or the web app closed.
 
 To **go back to an older version**, also some time after an update, restore the backup from before the
-update with the older version. After a failed update, the script prints these commands with the right names. If `.env` has
-changed since the last version that ran, it also prints how to get the old settings back:
+update with the older version. After a failed update, the script prints these commands with the right
+names, also after several failed updates. If `.env` has changed since the last version that ran, it also
+prints how to get the old settings back:
 
 ```sh
 git switch --detach OLD_VERSION
@@ -599,9 +600,10 @@ with Docker, this script creates such a system and removes it again. It needs a 
 tests/deploy/in_throwaway_system.sh test_server.sh
 tests/deploy/in_throwaway_system.sh test_update.sh updates
 tests/deploy/in_throwaway_system.sh test_update.sh restores
+tests/deploy/in_throwaway_system.sh test_update.sh interruptions
 ```
 
 A new table in the database needs a decision: is its content part of a backup? Add it to one of the two
-lists in [backup.py](src/home_control_room/server/backup.py). A test fails until you have done this. A new
-right of a program needs a statement in
-[self_test.py](src/home_control_room/server/self_test.py).
+lists in [backup.py](src/home_control_room/server/backup.py), with the number of its migration. A test
+fails until you have done this. A new right of a program, or a new column that it can read, needs a
+statement in [self_test.py](src/home_control_room/server/self_test.py).
