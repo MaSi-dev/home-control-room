@@ -350,9 +350,10 @@ and restart the Pi. The server also runs without the limits.
 
 ### Backup and restore
 
-A **backup** contains all readings, room names, limits, tickets with their comments, users and the
-audit log. Passwords are only in it as hashes. Sessions and network addresses are not in it. Copy it to
-another place, because the SD card can fail. Old backups are not deleted.
+A **backup** contains all readings and heating values, room names, limits, tickets with their comments,
+users and the audit log. Passwords are only in it as hashes. Sessions, network addresses and the pairing
+with a Bosch controller are not in it. Copy it to another place, because the SD card can fail. Old backups
+are not deleted.
 
 **Keep backups as safe as the Pi itself.** Whoever can read one sees all data. Whoever can change one
 can change the data, for example add an admin, and you would not notice it after a restore. But a backup
@@ -527,6 +528,9 @@ command shows its name, which starts with `oss_home_control_room_`. Do the same 
 have the key. Values that are already stored stay until they are too old. `uninstall --delete-data` removes
 the pairing too, and `uninstall` alone keeps it.
 
+An update also brings a new version of this program. If it does not run, the update still works, and the
+script says what is wrong. The rest of the server does not need it.
+
 The key and the address are in `/etc/home-control-room/bosch/`. Only the administrator and this container can
 read them. They are not in a backup of the database, so on a new Pi, pair again.
 
@@ -678,10 +682,11 @@ tests/deploy/in_throwaway_system.sh test_server.sh
 tests/deploy/in_throwaway_system.sh test_update.sh updates
 tests/deploy/in_throwaway_system.sh test_update.sh restores
 tests/deploy/in_throwaway_system.sh test_update.sh interruptions
+tests/deploy/in_throwaway_system.sh test_bosch.sh
 ```
 
-[test_bosch.sh](tests/deploy/test_bosch.sh) runs in the same way. It pairs the server with an invented Bosch
-controller, which the demo and the other tests use too.
+[test_bosch.sh](tests/deploy/test_bosch.sh) pairs the server with an invented Bosch controller, which the
+demo and the other tests use too.
 
 A new table in the database needs a decision: is its content part of a backup? Add it to one of the two
 lists in [backup.py](src/home_control_room/server/backup.py), with the number of its migration. A test

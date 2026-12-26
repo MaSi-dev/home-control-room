@@ -49,6 +49,32 @@ starts with `oss_home_control_room_`.
 | A table of its own, `heating_readings` | The thermostat is close to the radiator, so its temperature is another one than that of the sensor. It never changes the humidity, tickets or the risk of mould | The table of the sensors |
 | A container of its own, which exists only after the pairing | Without Bosch, nothing changes. An error here does not affect the sensors | A part of the worker |
 | `data/bosch-paired` switches it on | It stays when an update fails or `.env` is replaced | A line in `.env` |
+| "All rooms are fine" is not said while a room has only heating | Nobody measures the humidity there, see [0011](0011-mould-risk.md) | Leaving out this room |
+
+## A wrong clock
+
+The same rules as for the readings of humidity count, see [0006](0006-humidity-tickets.md): values with a
+wrong time are marked as soon as the clock can be trusted, in the same step as the readings. A real value
+replaces a marked one, but the same message again does not. What was stored since that moment is never
+marked, also if the marking works only later.
+
+One thing is stricter. The clock of a sensor's collector may be 5 minutes ahead. The collector for Bosch
+runs on the same computer as the server and has the same clock. So every value from the future is wrong,
+and the web app never shows one.
+
+## Updates
+
+**A broken connection to Bosch never stops an update, a restore or the return to the version before.** Only
+the database, the broker, the web app and the worker decide about these, see
+[0009](0009-backup-and-update.md).
+
+1. Until the new version is final, nobody touches the collector. The old one goes on sending, and its
+   messages wait in the broker. So a new worker must also understand the messages of the version before.
+2. After the web app is open again, the script replaces the collector by the one of the new version.
+3. If it does not run after a minute, the script says so, and the update is still complete. Docker goes on
+   trying to start it.
+
+The pairing is not part of a version or a backup. All versions use the same files.
 
 ## Network
 
@@ -89,3 +115,7 @@ Measured on 2026-12-26 on a virtual Debian 13 arm64 machine, with 3 invented roo
 - The values are kept as long as readings. They show when a home is empty, for example if the heating is
   low for days. So keep backups safe.
 - The simulator is part of the same program, but a normal start never uses it.
+- If the clock is corrected by less than about an hour, some wrong values can be shown before they are
+  marked. This is the same as for the sensors.
+- A version from before this decision does not know the collector. Going back to one stops it, and its key
+  stays. The next update starts it again. To delete the key, run `unpair-bosch` before going back.
