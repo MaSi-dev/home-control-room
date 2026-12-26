@@ -115,7 +115,7 @@ when they no longer count.
       "name": "living_room",
       "status": "ok",
       "latest": {"measured_at": "2030-01-01T12:00:00Z", "temperature": 21.5, "humidity": 45.0, "battery": 87, "rssi": -66},
-      "climate": {"dew_point": 9.1, "absolute_humidity": 8.5, "surface_humidity": 61, "mould_risk": "low"},
+      "climate": {"dew_point": 9.1, "absolute_humidity": 8.5, "known_hours": 24, "damp_hours": 0, "surface_humidity": 61, "mould_risk": "low"},
       "limits": {"open_above": 65.0, "close_below": 60.0, "minutes": 30},
       "open_ticket": {"id": 7, "number": "INC-000007"}
     }
@@ -147,10 +147,15 @@ those of the example. `open_ticket` is `null` without an open ticket.
 
 - `dew_point` in °C and `absolute_humidity` in g/m³ belong to `latest`, however old it is. Both are `null`
   without a reading. Air with a humidity of 0 % has no `dew_point` either.
-- `mould_risk` is `low`, `medium` (from 70 %) or `high` (from 80 %). It is an **estimate** from
-  `surface_humidity`, the humidity directly at an assumed cold spot of the wall, in whole %. This is an
-  average of the last 24 hours, in which each hour counts the same.
-- Both are `null` if fewer than 12 of these hours have a reading, or if the `status` is not `ok`.
+- The others are about the 24 hours before `server_time`. Later readings never count for them, also if
+  `latest` is one. `known_hours` is the number of these hours with a reading.
+- `surface_humidity` is an **estimate** of the humidity directly at a cold spot of the wall, in whole %. It is
+  an average, in which each hour counts the same. `damp_hours` is the number of hours in which it was 80 % or
+  more.
+- `mould_risk` is `high` from 80 % or 12 damp hours on, `medium` from 70 % or 6 damp hours on, and otherwise
+  `low`.
+- These three are `null` if `known_hours` is below 12. All four are `null` while the sensor is not `ok`, or if
+  the newest reading that counts is 10 minutes old or older.
 - This value never opens a ticket, and is not in the audit log.
 
 `GET /api/rooms/{id}/history?range=24h|7d|30d`:

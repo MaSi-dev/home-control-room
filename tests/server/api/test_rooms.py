@@ -47,7 +47,9 @@ def test_rooms_follow_the_contract(resident, owner):
         "climate": {
             "dew_point": 9.1,
             "absolute_humidity": 8.5,
-            "surface_humidity": None,  # two readings are not enough
+            "known_hours": 1,  # not enough for an estimate
+            "damp_hours": None,
+            "surface_humidity": None,
             "mould_risk": None,
         },
         "limits": {"open_above": 65.0, "close_below": 60.0, "minutes": 30},

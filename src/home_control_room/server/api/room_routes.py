@@ -44,7 +44,7 @@ def _room(row: dict) -> Room:
         name=row["name"],
         status=status,
         latest=None if row["measured_at"] is None else Reading.model_validate(row),
-        climate=_climate(row, status),
+        climate=_climate(row),
         limits=HumidityLimits.model_validate(row),
         open_ticket=None
         if row["ticket_id"] is None
@@ -52,20 +52,28 @@ def _room(row: dict) -> Room:
     )
 
 
-def _climate(row: dict, status: RoomStatus) -> Climate:
-    dew_point = absolute = surface = None
+def _climate(row: dict) -> Climate:
+    dew_point = absolute = known_hours = estimate = None
     if row["measured_at"] is not None:
         latest = row["temperature"], row["humidity"]
         dew_point, absolute = climate.dew_point(*latest), climate.absolute_humidity(*latest)
-    # Without current and trustworthy readings, a risk would look as if it were from now.
+    # Without current and trustworthy readings, a risk would look as if it were from now. This can
+    # differ from the status of the room, because `latest` can be from the next minutes.
+    status = room_status(
+        latest_at=row["newest_of_day"],
+        last_rejected_at=row["last_rejected_at"],
+        now=row["server_time"],
+    )
     if status == RoomStatus.OK:
-        hours = zip(row["hourly_temperature"], row["hourly_humidity"], strict=True)
-        surface = climate.surface_humidity(list(hours))
+        hours = list(zip(row["hourly_temperature"], row["hourly_humidity"], strict=True))
+        known_hours, estimate = len(hours), climate.estimate(hours)
     return Climate(
         dew_point=None if dew_point is None else round(dew_point, 1),
         absolute_humidity=None if absolute is None else round(absolute, 1),
-        surface_humidity=surface,
-        mould_risk=None if surface is None else climate.mould_risk(surface),
+        known_hours=known_hours,
+        damp_hours=None if estimate is None else estimate.damp_hours,
+        surface_humidity=None if estimate is None else estimate.surface_humidity,
+        mould_risk=None if estimate is None else estimate.mould_risk,
     )
 
 

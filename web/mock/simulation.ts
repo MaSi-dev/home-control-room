@@ -214,6 +214,8 @@ export function climateOf(
   const climate: Climate = {
     dew_point: null,
     absolute_humidity: null,
+    known_hours: hours?.length ?? null,
+    damp_hours: null,
     surface_humidity: null,
     mould_risk: null,
   };
@@ -225,11 +227,16 @@ export function climateOf(
     }
   }
   if (hours && hours.length >= 12) {
-    const temperature = mean(hours.map((one) => one.temperature));
-    const spot = temperature - 0.3 * Math.max(temperature - 5, 0);
-    const surface = Math.round((100 * mean(hours.map(pressure))) / saturation(spot));
-    climate.surface_humidity = Math.min(surface, 100);
-    climate.mould_risk = surface >= 80 ? "high" : surface >= 70 ? "medium" : "low";
+    const surfaces = hours.map((one) => {
+      const spot = one.temperature - 0.3 * Math.max(one.temperature - 5, 0);
+      return Math.min((100 * pressure(one)) / saturation(spot), 100);
+    });
+    const average = Math.round(mean(surfaces));
+    const damp = surfaces.filter((surface) => Math.round(surface) >= 80).length;
+    climate.surface_humidity = average;
+    climate.damp_hours = damp;
+    climate.mould_risk =
+      average >= 80 || damp >= 12 ? "high" : average >= 70 || damp >= 6 ? "medium" : "low";
   }
   return climate;
 }

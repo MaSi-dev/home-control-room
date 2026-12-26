@@ -37,6 +37,8 @@ def test_each_room_has_its_own_risk(resident, owner):
     assert climate_of(resident) == {
         "dew_point": 13.2,
         "absolute_humidity": 11.2,
+        "known_hours": 24,
+        "damp_hours": 24,
         "surface_humidity": 86,
         "mould_risk": "high",
     }
@@ -50,6 +52,27 @@ def test_the_average_of_the_day_counts_and_not_the_latest_reading(resident, owne
     assert climate_of(resident)["dew_point"] == 18.3
 
 
+def test_a_day_with_many_damp_hours_is_no_low_risk(resident, owner):
+    """The average alone would say 67 %, low."""
+    add_day(owner, "bathroom", 20, 36, hours=11)
+    add_day(owner, "bathroom", 20, 63, hours=13, until=11)
+    assert estimate(resident) == (67, "high")
+    assert climate_of(resident)["damp_hours"] == 13
+
+
+def test_says_how_many_hours_are_known(resident, owner):
+    add_day(owner, "bathroom", 20, 40, hours=9)
+    add_day(owner, "bathroom", 20, 63, hours=5, until=12)
+    climate = climate_of(resident)
+    assert (climate["known_hours"], climate["damp_hours"]) == (14, 5)
+
+
+def test_warm_and_cold_hours_are_not_mixed(resident, owner):
+    add_day(owner, "bathroom", 16, 64, hours=12)
+    add_day(owner, "bathroom", 24, 55, hours=12, until=12)
+    assert estimate(resident) == (79, "medium")  # 80 % would be more than in any hour
+
+
 def test_older_readings_do_not_count(resident, owner):
     add_day(owner, "bathroom", 20, 45)
     add_day(owner, "bathroom", 20, 99, hours=48, until=24)
@@ -59,6 +82,7 @@ def test_older_readings_do_not_count(resident, owner):
 def test_it_needs_readings_from_12_hours(resident, owner):
     add_day(owner, "bathroom", 20, 65, hours=10)
     assert estimate(resident) == (None, None)
+    assert climate_of(resident)["known_hours"] == 10
     # Many readings do not replace hours.
     owner.execute(
         "INSERT INTO readings SELECT 1, now() - n * interval '7 seconds', 20, 65, 87, -66 "
@@ -93,6 +117,8 @@ def test_no_risk_that_looks_fresh_without_trustworthy_readings(resident, owner, 
     assert room["climate"] == {
         "dew_point": 13.2,
         "absolute_humidity": 11.2,
+        "known_hours": None,
+        "damp_hours": None,
         "surface_humidity": None,
         "mould_risk": None,
     }
@@ -112,10 +138,43 @@ def test_readings_from_a_wrong_clock_never_count(resident, owner):
     assert climate_of(resident) == before
 
 
-def test_readings_in_the_future_do_not_fill_the_12_hours(resident, owner):
-    add_day(owner, "bathroom", 20, 65, hours=10)
-    add_day(owner, "bathroom", 20, 65, hours=10, until=-11)
+def add_ahead(owner, minutes, humidity=99):
+    """So little ahead that the reading itself is shown."""
+    owner.execute(
+        "INSERT INTO readings SELECT id, now() + %s * interval '1 minute', 20, %s, 87, -66 "
+        "FROM rooms",
+        [minutes, humidity],
+    )
+
+
+@pytest.mark.parametrize("minutes", [1, 4])
+def test_a_reading_from_the_next_minutes_does_not_change_the_estimate(resident, owner, minutes):
+    add_day(owner, "bathroom", 20, 51, hours=12)
+    before = climate_of(resident)
+    assert (before["surface_humidity"], before["mould_risk"]) == (68, "low")
+    add_ahead(owner, minutes)
+    (room,) = resident.get("/api/rooms").json()["items"]
+    assert room["latest"]["humidity"] == 99
+    # The dew point and the water in the air belong to the reading that is shown.
+    of_latest = {"dew_point": 19.8, "absolute_humidity": 17.1}
+    assert room["climate"] == before | of_latest
+
+
+@pytest.mark.parametrize("minutes", [1, 4])
+def test_a_reading_from_the_next_minutes_is_no_hour(resident, owner, minutes):
+    add_day(owner, "bathroom", 20, 65, hours=11)
+    add_ahead(owner, minutes)
+    assert climate_of(resident)["known_hours"] == 11
     assert estimate(resident) == (None, None)
+
+
+@pytest.mark.parametrize("minutes", [1, 4])
+def test_a_reading_from_the_next_minutes_does_not_make_old_ones_current(resident, owner, minutes):
+    add_day(owner, "bathroom", 20, 65)
+    owner.execute("DELETE FROM readings WHERE measured_at > now() - interval '11 minutes'")
+    add_ahead(owner, minutes)
+    climate = climate_of(resident)
+    assert (climate["known_hours"], climate["mould_risk"]) == (None, None)
 
 
 def test_a_reading_without_water_has_no_dew_point(resident, owner):

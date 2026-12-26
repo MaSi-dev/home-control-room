@@ -216,6 +216,8 @@ describe("rooms", () => {
     for (const { status, climate, latest } of items) {
       expect(climate.mould_risk !== null, status).toBe(status === "ok");
       expect(climate.surface_humidity !== null, status).toBe(status === "ok");
+      expect(climate.known_hours !== null, status).toBe(status === "ok");
+      expect(climate.damp_hours !== null, status).toBe(status === "ok");
       expect(climate.dew_point !== null, status).toBe(latest !== null);
     }
     expect(new Set(items.map((room) => room.climate.mould_risk))).toEqual(
@@ -235,7 +237,41 @@ describe("rooms", () => {
       surface_humidity: surface,
       dew_point: dew,
     });
-    expect(climateOf(reading, Array(11).fill(reading)).mould_risk).toBeNull();
+    expect(climateOf(reading, Array(11).fill(reading))).toMatchObject({
+      mould_risk: null,
+      known_hours: 11,
+      damp_hours: null,
+    });
+  });
+
+  it.each([
+    // The same examples as in tests/server/test_climate.py: long damp times, and mixed hours.
+    [
+      [20, 63, 13],
+      [20, 36, 11],
+      [67, 13, "high"],
+    ],
+    [
+      [20, 63, 6],
+      [20, 36, 18],
+      [57, 6, "medium"],
+    ],
+    [
+      [20, 63, 5],
+      [20, 36, 19],
+      [55, 5, "low"],
+    ],
+    [
+      [16, 64, 12],
+      [24, 55, 12],
+      [79, 0, "medium"],
+    ],
+  ] as const)("look at each hour alone: %s and %s", (first, second, expected) => {
+    const hours = [first, second].flatMap(([temperature, humidity, count]) =>
+      Array(count).fill({ temperature, humidity }),
+    );
+    const climate = climateOf(null, hours);
+    expect([climate.surface_humidity, climate.damp_hours, climate.mould_risk]).toEqual(expected);
   });
 
   it.each([
