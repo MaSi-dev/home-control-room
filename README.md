@@ -352,10 +352,10 @@ and restart the Pi. The server also runs without the limits.
 
 ### Backup and restore
 
-A **backup** contains all readings and heating values, room names, limits, tickets with their comments,
-users and the audit log. Passwords are only in it as hashes. Sessions, network addresses and the pairing
-with a Bosch controller are not in it. Copy it to another place, because the SD card can fail. Old backups
-are not deleted.
+A **backup** contains all readings, heating values and states of lights, room names, limits, tickets with
+their comments, users and the audit log. Passwords are only in it as hashes. Sessions, network addresses and
+the pairings with a Bosch controller or an IKEA gateway are not in it. Copy it to another place, because the
+SD card can fail. Old backups are not deleted.
 
 **Keep backups as safe as the Pi itself.** Whoever can read one sees all data. Whoever can change one
 can change the data, for example add an admin, and you would not notice it after a restore. But a backup
@@ -591,6 +591,9 @@ no way to remove only this name. If somebody else may have the key, only a reset
 this removes your lights from it too. States that are already stored stay until they are too old.
 `uninstall --delete-data` removes the pairing too, and `uninstall` alone keeps it.
 
+An update also brings a new version of this program. If it does not run, the update still works, and the
+script says what is wrong. The rest of the server does not need it.
+
 The key and the address are in `/etc/home-control-room/ikea/`. Only the administrator and this container can read
 them. They are not in a backup of the database, so on a new Pi, pair again. The states of the lights are in the
 database and its backups, but never in a ticket or a log.
@@ -614,8 +617,8 @@ This was never tested with a real gateway until now. The reasons for all this ar
 
 With 10 sensors, a year of readings needs about 500 MB, and the heating of 7 rooms about 320 MB. 10 lights
 that change 20 times a day need about 10 MB. Old readings are deleted once a day, but only if the clock of
-the Pi was not set during the last hour. Otherwise a wrong clock could delete all of them. A room also keeps them as long as its humidity could
-not be checked. The log of the worker then says so once a day.
+the Pi was not set during the last hour. Otherwise a wrong clock could delete all of them. A room also keeps
+them as long as its humidity could not be checked. The log of the worker then says so once a day.
 
 ### Uninstall
 
@@ -744,6 +747,7 @@ tests/deploy/in_throwaway_system.sh test_update.sh updates
 tests/deploy/in_throwaway_system.sh test_update.sh restores
 tests/deploy/in_throwaway_system.sh test_update.sh interruptions
 tests/deploy/in_throwaway_system.sh test_bosch.sh
+tests/deploy/in_throwaway_system.sh test_ikea.sh
 ```
 
 [test_bosch.sh](tests/deploy/test_bosch.sh) pairs the server with an invented Bosch controller, which the
