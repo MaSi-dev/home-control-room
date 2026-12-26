@@ -1,4 +1,12 @@
-import type { HeatingStatus, MouldRisk, Reading, Room, RoomStatus } from "../api/types.ts";
+import type {
+  HeatingStatus,
+  Light,
+  LightStatus,
+  MouldRisk,
+  Reading,
+  Room,
+  RoomStatus,
+} from "../api/types.ts";
 import type { Dictionary } from "../i18n/en.ts";
 
 /** Below this, the battery should be changed soon. */
@@ -46,13 +54,31 @@ export function hasOnlyHeating(room: Room): boolean {
   return room.status === "no_data" && room.heating !== null;
 }
 
+export function lightStatusOf(light: Light, now: number): LightStatus {
+  return light.status === "ok" && !isFresh(light, now) ? "silent" : light.status;
+}
+
+/** The light with the newest message, if this room has nothing but lights. */
+export function onlyLightOf({ status, heating, lights }: Room): Light | null {
+  if (status !== "no_data" || heating !== null) return null;
+  const time = (light: Light) => Date.parse(light.measured_at);
+  return lights.toSorted((a, b) => time(b) - time(a))[0] ?? null;
+}
+
+/** A room without a sensor is no fault, as long as something else in it reports. */
+function isMissingNothing(room: Room, now: number): boolean {
+  return (
+    room.status === "no_data" &&
+    (heatingStatusOf(room, now) === "ok" ||
+      room.lights.some((light) => lightStatusOf(light, now) === "ok"))
+  );
+}
+
 /** Everything that needs attention, the most important first. */
 export function issuesOf(room: Room, now: number): Issue[] {
   const issues: Issue[] = [];
   const status = statusOf(room, now);
-  if (status !== "ok" && !(hasOnlyHeating(room) && heatingStatusOf(room, now) === "ok")) {
-    issues.push(status);
-  }
+  if (status !== "ok" && !isMissingNothing(room, now)) issues.push(status);
   if (isTooHumid(room, now)) issues.push("too_humid");
   if (room.open_ticket) issues.push("ticket");
   if (room.latest && room.latest.battery <= LOW_BATTERY) issues.push("low_battery");

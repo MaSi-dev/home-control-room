@@ -8,6 +8,7 @@ import {
   issuesOf,
   isTooHumid,
   mouldRiskOf,
+  onlyLightOf,
   roomName,
   statusOf,
 } from "../lib/rooms.ts";
@@ -93,8 +94,9 @@ function RoomPlate({
   const { latest } = room;
   // The heating has its place on the page of the room. Here it only fills an empty plate.
   const heating = hasOnlyHeating(room) ? room.heating : null;
+  const light = onlyLightOf(room);
   const tooHumid = !old && isTooHumid(room, now);
-  const faded = old || !isFresh(heating ?? latest, now);
+  const faded = old || !isFresh(heating ?? light ?? latest, now);
   const status = statusOf(room, now);
   return (
     <li class={`plate ${tooHumid ? "humid" : ""} ${faded ? "faded" : ""}`}>
@@ -103,7 +105,7 @@ function RoomPlate({
           {/* The link covers the whole plate, but a screen reader reads only the name. */}
           <a href={href({ page: "room", id: room.id, range: "24h" })}>{name}</a>
         </h2>
-        {!heating && <SensorStatus status={status} old={old} />}
+        {!heating && !light && <SensorStatus status={status} old={old} />}
       </div>
       {latest ? (
         <>
@@ -158,6 +160,13 @@ function RoomPlate({
           <p class="plate-empty">{t.heating.only}</p>
           <p class="plate-foot">
             <Age reading={heating} now={now} />
+          </p>
+        </>
+      ) : light ? (
+        <>
+          <p class="plate-empty">{t.lights.only}</p>
+          <p class="plate-foot">
+            <Age reading={light} now={now} />
           </p>
         </>
       ) : (

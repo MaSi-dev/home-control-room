@@ -127,6 +127,19 @@ export const de: Dictionary = {
     only: "In diesem Raum gibt es keinen Feuchtesensor. Die Werte kommen von der Heizung.",
   },
 
+  lights: {
+    title: "Lampen",
+    on: "an",
+    onWith: (brightness) => `an, ${brightness}`,
+    off: "aus",
+    notReachable: "nicht erreichbar",
+    last: (state) => `Zuletzt bekannt: ${state}`,
+    silent:
+      "Einige Lampen haben seit 10 Minuten oder länger nichts gemeldet. Der zuletzt bekannte Zustand ist alt und kann jetzt falsch sein.",
+    note: "Die App zeigt die Lampen nur an und kann sie nicht schalten. Das geht am Lichtschalter, mit der Fernbedienung oder in der App des Herstellers. Eine Lampe, die nicht erreichbar ist, hat oft keinen Strom, zum Beispiel wegen eines Wandschalters.",
+    only: "In diesem Raum gibt es keinen Feuchtesensor. Die App kennt nur seine Lampen.",
+  },
+
   status: {
     ok: "Sensor OK",
     silent: "Sensor still",

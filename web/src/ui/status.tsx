@@ -1,10 +1,13 @@
-import type { MouldRisk, Reading, RoomStatus } from "../api/types.ts";
+import type { Light, MouldRisk, Reading, RoomStatus } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
 import { LOW_BATTERY } from "../lib/rooms.ts";
 import {
   BatteryIcon,
   CheckIcon,
   LevelIcon,
+  LightOffIcon,
+  LightOnIcon,
+  LightUnknownIcon,
   NoDataIcon,
   SilentIcon,
   WarningIcon,
@@ -48,6 +51,23 @@ export function Mould({ risk }: { risk: MouldRisk | null }) {
         <NoDataIcon />
       )}
       {t.mould.risk(risk ? t.mould.levels[risk] : t.mould.unknown)}
+    </span>
+  );
+}
+
+/** `old`: nobody knows whether this is still so. Then it must not look like the state of now. */
+export function LightState({ light, old }: { light: Light; old: boolean }) {
+  const { t, format } = useLanguage();
+  const { on, brightness } = light;
+  let state = t.lights.off;
+  if (on === null) state = t.lights.notReachable;
+  else if (on) state = brightness ? t.lights.onWith(format.percent(brightness)) : t.lights.on;
+  let Sign = on ? LightOnIcon : LightOffIcon;
+  if (old || on === null) Sign = LightUnknownIcon;
+  return (
+    <span class={`light-state ${old ? "old" : ""}`}>
+      <Sign />
+      {old ? t.lights.last(state) : state}
     </span>
   );
 }

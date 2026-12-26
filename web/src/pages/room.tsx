@@ -5,6 +5,7 @@ import type {
   HeatingStatus,
   History,
   HistoryRange,
+  Light,
   MouldRisk,
   Reading,
   Room,
@@ -18,7 +19,9 @@ import {
   hasOnlyHeating,
   heatingStatusOf,
   isFresh,
+  lightStatusOf,
   mouldRiskOf,
+  onlyLightOf,
   roomName,
   signalOf,
   statusOf,
@@ -38,7 +41,7 @@ import { Chart } from "../ui/chart.tsx";
 import { Choices } from "../ui/form.tsx";
 import { BackIcon, TicketIcon } from "../ui/icons.tsx";
 import { LoadError, Loading, PageTitle } from "../ui/page.tsx";
-import { Age, Battery, Mould, SensorStatus } from "../ui/status.tsx";
+import { Age, Battery, LightState, Mould, SensorStatus } from "../ui/status.tsx";
 import { LimitsDialog } from "./limits.tsx";
 
 /** The smallest step of a chart. Asking more often would show nothing new. */
@@ -77,13 +80,16 @@ export function RoomPage(props: { id: number; range: HistoryRange; admin: boolea
   const { latest, climate, heating } = room;
   const status = statusOf(room, now);
   const onlyHeating = hasOnlyHeating(room);
-  const help = onlyHeating ? t.heating.only : t.statusHelp[status];
+  const onlyLights = onlyLightOf(room) !== null;
+  let help = t.statusHelp[status];
+  if (onlyHeating) help = t.heating.only;
+  if (onlyLights) help = t.lights.only;
   return (
     <>
       {back}
       <header class="page-head">
         <PageTitle name={t.room.title}>{name}</PageTitle>
-        {!onlyHeating && <SensorStatus status={status} old={old} />}
+        {!onlyHeating && !onlyLights && <SensorStatus status={status} old={old} />}
       </header>
       {help && !old && <p class={`explain ${status}`}>{help}</p>}
       {room.open_ticket && (
@@ -144,6 +150,7 @@ export function RoomPage(props: { id: number; range: HistoryRange; admin: boolea
       {heating && (
         <HeatingPanel heating={heating} status={heatingStatusOf(room, now)} old={old} now={now} />
       )}
+      {room.lights.length > 0 && <LightsPanel lights={room.lights} old={old} now={now} />}
       <Limits room={room} name={name} admin={admin} />
     </>
   );
@@ -233,6 +240,39 @@ function HeatingPanel({ heating, status, old, now }: HeatingProps) {
         </div>
       </dl>
       <p class="quiet">{t.heating.note}</p>
+    </section>
+  );
+}
+
+interface LightsProps {
+  lights: Light[];
+  old: boolean;
+  now: number;
+}
+
+/** Only text here too: this app cannot switch a light. */
+function LightsPanel({ lights, old, now }: LightsProps) {
+  const { t, format } = useLanguage();
+  const sorted = lights.toSorted((a, b) => a.name.localeCompare(b.name, format.locale));
+  const isSilent = (light: Light) => lightStatusOf(light, now) === "silent";
+  return (
+    <section class="panel lights-panel">
+      <h2>{t.lights.title}</h2>
+      {!old && lights.some(isSilent) && <p class="explain silent">{t.lights.silent}</p>}
+      <dl class="facts">
+        {sorted.map((light) => (
+          <div key={light.name}>
+            <dt>{light.name}</dt>
+            <dd>
+              <LightState light={light} old={old || isSilent(light)} />
+              <small>
+                <Age reading={light} now={now} />
+              </small>
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <p class="quiet">{t.lights.note}</p>
     </section>
   );
 }

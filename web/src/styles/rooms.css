@@ -215,18 +215,37 @@
   list-style: disc;
 }
 
-.heating-panel {
+.heating-panel,
+.lights-panel {
   margin-top: 1.5rem;
 }
 
 .heating-panel > .explain,
-.heating-panel > .quiet {
+.heating-panel > .quiet,
+.lights-panel > .explain,
+.lights-panel > .quiet {
   max-width: 44rem;
   margin-top: 1rem;
 }
 
-.heating-panel .facts {
+.heating-panel .facts,
+.lights-panel .facts {
   margin-top: 1rem;
+}
+
+/* Our own names for the lights can be long. */
+.lights-panel dt {
+  overflow-wrap: anywhere;
+}
+
+.light-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.light-state.old {
+  color: var(--ink-soft);
 }
 
 .plate-foot {
