@@ -331,6 +331,8 @@ test("the same person hears that nobody knows whether a change was saved", async
 test("data that was asked for before the break is asked for again", async ({ page, openAs }) => {
   await page.clock.install();
   await openAs("resident");
+  // Otherwise the jump of the clock ends the first question, and the next one comes much later.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("5 rooms need a look");
   const old = await holdAnswer(page, "**/api/rooms");
   await page.clock.runFor(31_000);
   await old.arrived;
