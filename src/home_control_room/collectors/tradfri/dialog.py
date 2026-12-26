@@ -6,6 +6,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
+from home_control_room.collectors.pairing_dialog import (
+    Cancelled,
+    agrees,
+    is_home_address,
+    printable,
+)
 from home_control_room.collectors.tradfri import pairing
 from home_control_room.collectors.tradfri.client import Client
 from home_control_room.collectors.tradfri.dtls import GatewayError, KeyRefused
@@ -15,7 +21,6 @@ from home_control_room.collectors.tradfri.settings import (
     ChosenLight,
     Settings,
     delete_other_keys,
-    is_home_address,
     load,
     load_key,
     save,
@@ -25,10 +30,6 @@ from home_control_room.mqtt import SettingsError, problem_with_room
 
 CODE_ATTEMPTS = 3
 NAME_ATTEMPTS = 3
-
-
-class Cancelled(Exception):
-    """The user, or a failed step, has ended the dialog. The text says what to do next."""
 
 
 def pair(
@@ -41,9 +42,7 @@ def pair(
     except SettingsError:
         old = None
     try:
-        if old and _agrees(
-            "There is already a pairing. Keep it, and only choose the lights again?"
-        ):
+        if old and agrees("There is already a pairing. Keep it, and only choose the lights again?"):
             new = replace(old, address=_ask_address(old.address))
         else:
             address = _ask_address(old.address if old else None)
@@ -146,16 +145,14 @@ def _read_lights(client: Client) -> dict[int, str]:
         raise Cancelled(
             f"cannot read the lights: {error}. Run this command again to choose them"
         ) from None
-    lights = {n: _printable(d.get(NAME)) for n, d in devices.items() if d and is_light(d)}
+    lights = {
+        n: printable(d.get(NAME), "light without a name")
+        for n, d in devices.items()
+        if d and is_light(d)
+    }
     if not lights:
         raise Cancelled("the gateway has no lights")
     return lights
-
-
-def _printable(name: object) -> str:
-    """Remove what could change the terminal."""
-    text = "".join(c for c in name if c.isprintable()).strip() if isinstance(name, str) else ""
-    return text or "light without a name"
 
 
 def _choose_lights(
@@ -198,10 +195,3 @@ def _ask_name(what: str, suggestion: str | None, taken: set[str]) -> str | None:
         if problem is None:
             return name
         print(f"    This is not possible: {problem}.")
-
-
-def _agrees(question: str) -> bool:
-    while True:
-        answer = input(f"{question} [Y/n]: ").strip().casefold()
-        if answer in ("", "y", "yes", "n", "no"):
-            return not answer.startswith("n")

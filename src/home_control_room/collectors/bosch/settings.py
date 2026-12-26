@@ -9,7 +9,6 @@ always belong together.
 """
 
 import contextlib
-import ipaddress
 import json
 import os
 from collections.abc import Mapping
@@ -17,6 +16,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from home_control_room.collectors.bosch.connection import ClientFiles
+from home_control_room.collectors.pairing_dialog import is_home_address
 from home_control_room.mqtt import SettingsError, problem_with_room
 
 FOLDER = Path("/run/bosch")  # in the container
@@ -36,21 +36,6 @@ class Settings:
 
 def client_files(folder: Path, client: str) -> ClientFiles:
     return ClientFiles(folder / f"{client}.crt", folder / f"{client}.key")
-
-
-def is_home_address(text: str) -> bool:
-    """Whether this can be the address of a device in the home network."""
-    try:
-        address = ipaddress.IPv4Address(text)
-    except ValueError:
-        return False
-    return (
-        address.is_private
-        and not address.is_loopback
-        and not address.is_link_local
-        and not address.is_unspecified
-        and not address.is_reserved
-    )
 
 
 def load(folder: Path) -> Settings:

@@ -8,7 +8,6 @@ belong together.
 """
 
 import contextlib
-import ipaddress
 import json
 import os
 import re
@@ -16,6 +15,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from home_control_room.collectors.pairing_dialog import is_home_address
 from home_control_room.mqtt import SettingsError, problem_with_room
 
 FOLDER = Path("/run/ikea")  # in the container
@@ -41,21 +41,6 @@ class Settings:
     address: str = field(repr=False)
     identity: str = field(repr=False)  # our name in the gateway; it is random
     lights: Mapping[int, ChosenLight] = field(repr=False)  # by their number in the gateway
-
-
-def is_home_address(text: str) -> bool:
-    """Whether this can be the address of a device in the home network."""
-    try:
-        address = ipaddress.IPv4Address(text)
-    except ValueError:
-        return False
-    return (
-        address.is_private
-        and not address.is_loopback
-        and not address.is_link_local
-        and not address.is_unspecified
-        and not address.is_reserved
-    )
 
 
 def is_key(text: object) -> bool:
