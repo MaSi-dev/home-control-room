@@ -76,6 +76,14 @@ def test_events_change_only_their_value(home):
     assert home.rooms() == {"bedroom": RoomHeating(18, 22.5, 35)}
 
 
+def test_the_target_temperature_can_be_text(home):
+    """As in the documentation of Bosch."""
+    home.apply(target("21.5"))
+    assert home.rooms()["bedroom"].target_temperature == 21.5
+    home.apply(target("5.0"))
+    assert home.rooms()["bedroom"].target_temperature == 5
+
+
 def test_a_room_without_valves_has_no_position(home):
     for name in ("valve_1", "valve_2"):
         home.apply({"@type": "DeviceServiceData", "id": "ValveTappet", "deviceId": name,
@@ -134,7 +142,26 @@ def test_without_temperature_or_target_the_room_is_unknown(home, event):
     assert home.rooms() == {}
 
 
-@pytest.mark.parametrize("value", [None, True, "19", float("nan"), 1e999, -300, 500, [], {}])
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        True,
+        float("nan"),
+        1e999,
+        -300,
+        500,
+        [],
+        {},
+        "",
+        "warm",
+        "NaN",
+        "1e1",
+        "19,5",
+        " 19",
+        "500",
+    ],
+)
 def test_an_impossible_value_is_unknown(home, value):
     home.apply(temperature(value))
     assert home.rooms() == {}
