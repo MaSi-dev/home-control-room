@@ -206,7 +206,8 @@ export class MockApi {
 
   async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    this.requests.push(`${request.method} ${url.pathname}`);
+    const route = `${request.method} ${url.pathname}`;
+    this.requests.push(route);
     try {
       if (this.failure) throw new Refusal(503, this.failure);
       const { status = 200, body, headers = {} } = await this.#answer(request, url);
@@ -218,10 +219,11 @@ export class MockApi {
       if (!(error instanceof Refusal)) throw error;
       const { code, fields } = error;
       const body = { error: { code, message: `Mock: ${code}`, ...(fields && { fields }) } };
-      return new Response(JSON.stringify(body), {
-        status: error.status,
-        headers: { ...COMMON_HEADERS, ...error.headers },
-      });
+      const headers: Record<string, string> = { ...COMMON_HEADERS, ...error.headers };
+      // After a login that failed, nobody is logged in. Other websites cannot do this.
+      const failedLogin = route === "POST /api/session" && code !== "csrf";
+      if (failedLogin && tokenOf(request)) headers["Set-Cookie"] = cookie("", 0);
+      return new Response(JSON.stringify(body), { status: error.status, headers });
     }
   }
 
@@ -233,16 +235,21 @@ export class MockApi {
     if (method !== "GET" && request.headers.get("Origin") !== url.origin) {
       throw new Refusal(403, "csrf");
     }
-    if (route === "POST /session") return this.#login(request, await readBody(request, LOGIN));
+    if (route === "POST /session") {
+      const old = this.#sessionOf(request);
+      if (old) this.#endSession(old);
+      return this.#login(await readBody(request, LOGIN));
+    }
 
-    const { user, session, token } = this.#whoIs(request);
+    const current = this.#sessionOf(request);
+    if (!current) throw new Refusal(401, "not_logged_in");
+    const { user, session } = current;
     if (method !== "GET" && request.headers.get("X-CSRF-Token") !== session.csrf) {
       throw new Refusal(403, "csrf");
     }
     if (route === "GET /session") return { body: sessionBody(user, session) };
     if (route === "DELETE /session") {
-      this.#sessions.delete(token);
-      this.#log(user, "logout", `user:${user.id}`);
+      this.#endSession(current);
       return { status: 204, headers: { "Set-Cookie": cookie("", 0) } };
     }
     if (route === "PUT /me/password") {
@@ -304,7 +311,7 @@ export class MockApi {
     throw new Refusal(404, "not_found");
   }
 
-  #login(request: Request, body: { username: string; password: string }): Answer {
+  #login(body: { username: string; password: string }): Answer {
     const time = this.now();
     const name = body.username.toLowerCase();
     const recent = this.#failedLogins.filter(
@@ -322,19 +329,23 @@ export class MockApi {
       else this.#log(null, "login.failed", null);
       throw new Refusal(401, "wrong_login");
     }
-    this.#sessions.delete(tokenOf(request)); // the browser forgets it
     user.last_login_at = iso(time);
     this.#log(user, "login.succeeded", `user:${user.id}`);
     return this.#startSession(user).answer;
   }
 
-  #whoIs(request: Request) {
+  #endSession({ user, token }: { user: Account; token: string }) {
+    this.#sessions.delete(token);
+    this.#log(user, "logout", `user:${user.id}`);
+  }
+
+  #sessionOf(request: Request) {
     const token = tokenOf(request);
     const session = this.#sessions.get(token);
     const time = this.now();
     const alive = session && time - session.used < 7 * DAY && time - session.created < 30 * DAY;
     const user = alive && this.#users.find((one) => one.id === session.user && one.active);
-    if (!user) throw new Refusal(401, "not_logged_in");
+    if (!user) return null;
     session.used = time;
     return { user, session, token };
   }
