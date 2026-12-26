@@ -169,6 +169,52 @@
   fill: var(--ink);
 }
 
+/* It is only an estimate. So it never has the colour of a warning, and "low" steps back. */
+.mould {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.plate-mould {
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.plate-mould .medium,
+.plate-mould .high {
+  color: var(--ink);
+}
+
+.plate-mould .high {
+  font-weight: 560;
+}
+
+.mould-panel {
+  margin-top: 1.5rem;
+}
+
+.mould-panel > * {
+  max-width: 44rem;
+}
+
+.mould-panel > * + * {
+  margin-top: 0.75rem;
+}
+
+.mould-panel h3 {
+  margin-top: 1.25rem;
+  font-size: 1rem;
+  font-weight: 620;
+}
+
+.mould-panel ul {
+  display: grid;
+  gap: 0.375rem;
+  padding-left: 1.125rem;
+  list-style: disc;
+}
+
 .plate-foot {
   display: flex;
   flex-wrap: wrap;
@@ -228,6 +274,11 @@
 .facts dt {
   color: var(--ink-soft);
   font-size: 0.875rem;
+}
+
+.facts small {
+  display: block;
+  color: var(--ink-soft);
 }
 
 .blank {

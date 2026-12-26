@@ -1,5 +1,6 @@
 import type { FailureCode } from "../api/client.ts";
 import type {
+  MouldRisk,
   Priority,
   Role,
   RoomStatus,
@@ -68,6 +69,7 @@ export const en = {
     attention: (count: number) =>
       count === 1 ? "1 room needs a look" : `${count} rooms need a look`,
     oneIssue: (room: string, issue: string) => `${room}: ${issue}`,
+    notUrgent: "Nothing urgent",
     notCurrent: "No current values",
     rooms: (count: number) => (count === 1 ? "1 room" : `${count} rooms`),
     asOf: (time: string) => `as of ${time}`,
@@ -87,9 +89,41 @@ export const en = {
     lastReading: "Last reading",
     justNow: "just now",
     tooHumid: "Too humid",
+    dewPoint: "Dew point",
+    dewPointNote: "Colder surfaces get wet",
+    absoluteHumidity: "Absolute humidity",
+    absoluteHumidityNote: "Water in the air",
     back: "All rooms",
     unknown: "This room does not exist",
     unknownText: "Maybe the link is old.",
+  },
+
+  mould: {
+    risk: (level: string) => `Mould risk: ${level}`,
+    levels: { low: "low", medium: "medium", high: "high" } satisfies Record<MouldRisk, string>,
+    unknown: "not known",
+    surface: (humidity: string) =>
+      `We estimate that the air at a cold spot of the wall had a humidity of about ${humidity} on average in the last 24 hours. Mould can grow there from about 80%, and more rarely from 70%.`,
+    notEnough:
+      "There is not enough data yet. We need readings from at least 12 of the last 24 hours.",
+    notCurrent: "Right now there are no current and reliable readings for an estimate.",
+    estimate:
+      "This is an estimate: we do not measure the temperature of the wall. We assume a cold corner as in a newer building when it is 5 °C outside. With old, cold walls the risk can be higher. In summer and in well insulated buildings it is usually lower.",
+    advice: {
+      title: "What you can do",
+      nothing: "You do not have to do anything special.",
+      look: "Look at the corners of outside walls and behind furniture.",
+      expert:
+        "If you see mould, or if the risk stays high for days, ask an expert or your landlord for advice.",
+      laundry: "Do not dry laundry in this room.",
+      furniture: "Leave a gap of a few centimetres between furniture and outside walls.",
+      heating: "Heat evenly, also when you use the room only a little.",
+      shower:
+        "After a shower or after cooking, close the door and open the window, so that the humid air does not spread to other rooms.",
+      airingTitle: "Does airing help?",
+      airing:
+        "Only if the air outside contains less water than the air in the room. We do not know that, because there is no sensor outside. Usually it is true when it is clearly colder outside than inside. Then open the windows wide for a short time, instead of tilting them for hours. On warm, humid summer days, airing can make it worse.",
+    },
   },
 
   status: {

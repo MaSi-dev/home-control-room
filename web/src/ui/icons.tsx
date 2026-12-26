@@ -91,6 +91,22 @@ export const DropIcon = () => (
     <path d="M12 3.5c3.5 4.2 5.5 7.2 5.5 10a5.5 5.5 0 0 1-11 0c0-2.8 2-5.8 5.5-10Z" />
   </Icon>
 );
+/** Three bars, and as many are filled as the level says. */
+export const LevelIcon = ({ level }: { level: 1 | 2 | 3 }) => (
+  <Icon>
+    {[1, 2, 3].map((bar) => (
+      <rect
+        key={bar}
+        x={bar * 6.5 - 3.5}
+        y={18.5 - bar * 4.5}
+        width="4.5"
+        height={bar * 4.5 + 1}
+        rx="1"
+        fill={bar <= level ? "currentColor" : "none"}
+      />
+    ))}
+  </Icon>
+);
 export const OfflineIcon = () => (
   <Icon>
     <path d="M7 18h9.5M19.8 16.2A4 4 0 0 0 17 9.5a6 6 0 0 0-8.3-3M6.3 8.6A6 6 0 0 0 6 10a4 4 0 0 0 1 8M4 4l16 16" />

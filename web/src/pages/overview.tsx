@@ -1,14 +1,22 @@
 import type { Room } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
 import { useNow } from "../lib/clock.ts";
-import { type Issue, isFresh, issuesOf, isTooHumid, roomName, statusOf } from "../lib/rooms.ts";
+import {
+  type Issue,
+  isFresh,
+  issuesOf,
+  isTooHumid,
+  mouldRiskOf,
+  roomName,
+  statusOf,
+} from "../lib/rooms.ts";
 import { href } from "../lib/router.ts";
 import { useStore } from "../lib/store.ts";
 import { isOld, roomsState, serverNow } from "../state/rooms.ts";
 import { Value } from "../ui/chart.tsx";
 import { DropIcon, TicketIcon } from "../ui/icons.tsx";
 import { Notice, PageTitle } from "../ui/page.tsx";
-import { Age, Battery, HumidityScale, SensorStatus } from "../ui/status.tsx";
+import { Age, Battery, HumidityScale, Mould, SensorStatus } from "../ui/status.tsx";
 
 export function Overview() {
   const { t, format } = useLanguage();
@@ -39,6 +47,8 @@ export function Overview() {
   else if (old) verdict = t.overview.notCurrent;
   else if (troubled.length > 1) verdict = t.overview.attention(troubled.length);
   else if (first) verdict = t.overview.oneIssue(first.name, t.issues[first.issues[0] as Issue]);
+  // An estimate is no reason for an alarm, but "all rooms are fine" would contradict it.
+  else if (rooms.some((room) => mouldRiskOf(room, now) === "high")) verdict = t.overview.notUrgent;
 
   return (
     <>
@@ -82,6 +92,7 @@ function RoomPlate({
   const { latest } = room;
   const tooHumid = !old && isTooHumid(room, now);
   const faded = old || !isFresh(latest, now);
+  const status = statusOf(room, now);
   return (
     <li class={`plate ${tooHumid ? "humid" : ""} ${faded ? "faded" : ""}`}>
       <div class="plate-head">
@@ -89,7 +100,7 @@ function RoomPlate({
           {/* The link covers the whole plate, but a screen reader reads only the name. */}
           <a href={href({ page: "room", id: room.id, range: "24h" })}>{name}</a>
         </h2>
-        <SensorStatus status={statusOf(room, now)} old={old} />
+        <SensorStatus status={status} old={old} />
       </div>
       {latest ? (
         <>
@@ -121,6 +132,11 @@ function RoomPlate({
               </dd>
             </div>
           </dl>
+          {!old && status === "ok" && (
+            <p class="plate-mould">
+              <Mould risk={mouldRiskOf(room, now)} />
+            </p>
+          )}
           <p class="plate-foot">
             <Age reading={latest} now={now} />
             <Battery level={latest.battery} />
