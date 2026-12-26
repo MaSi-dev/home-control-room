@@ -441,20 +441,26 @@ for up to 15 minutes. People who are logged in are not affected.
 
 ### Humidity tickets
 
-If the humidity of a room is above 65 % for 30 minutes, the server opens a ticket. If it is below
-60 % for 30 minutes, the server closes it. A room has at most one open ticket. A sensor that is
-silent never opens or closes one.
+If the average humidity of a room is above 65 % over 30 minutes, the server opens a ticket. If all
+readings are below 60 % for 30 minutes, the server closes it. A room has at most one open ticket. A
+sensor that is silent never opens or closes one.
+
+An ordinary shower of 10 minutes can already open a ticket. It closes half an hour after the room is
+dry again. If you do not want this, give the bathroom a longer time, for example 60 minutes.
 
 - **Handle a ticket:** everyone can change its status, priority and assignee, and write comments. The
   priority sets the target time: 4 hours for critical, 8 for high, 24 for medium and 72 for low.
-- **Close it yourself:** if the room stays too humid, a new ticket opens after another 30 minutes.
+- **Close it yourself:** if the room stays too humid, a new ticket opens only after 12 hours, or
+  earlier if the humidity was below 60 % in between.
+- **Reopen it:** a closed ticket can be opened again with a reason, if the room has no other open
+  ticket. The target time then counts from the reopening.
 - **Change the limits:** admins open the room and choose "Change limits". Each room has its own.
-- Every change is in the history of the ticket and in the audit log. The audit log only says that
-  there is a new comment, without its text.
+- Every change is in the history of the ticket and in the audit log. The audit log does not
+  contain the text of comments and reasons.
 
 There are no messages to your phone, so you have to look into the web app. The exact rules are in
-[api.md](docs/api.md#when-tickets-open-and-close), and the reasons in
-[decision 0006](docs/decisions/0006-humidity-tickets.md).
+[api.md](docs/api.md#when-tickets-open-and-close), and the reasons in the decisions
+[0006](docs/decisions/0006-humidity-tickets.md) and [0008](docs/decisions/0008-ticket-rules.md).
 
 ### How long data is kept
 

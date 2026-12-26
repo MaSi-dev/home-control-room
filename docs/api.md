@@ -33,7 +33,7 @@ The codes in `fields` are `required`, `too_short`, `too_long` and `invalid`. An 
 | 401 | `not_logged_in`, `wrong_login` |
 | 403 | `forbidden`, `csrf`, `password_change_required` |
 | 404 | `not_found`, also for a method that the path does not have |
-| 409 | `username_taken`, `last_admin`, `conflict` |
+| 409 | `username_taken`, `last_admin`, `conflict`, `room_has_open_ticket` |
 | 422 | `invalid`, with `"fields": {"password": "too_short"}` |
 | 429 | `too_many_attempts`, with the header `Retry-After` in whole seconds |
 | 503 | `unavailable`: the database does not answer, or too many logins are waiting |
@@ -200,6 +200,7 @@ to choose an assignee.
 | `GET /api/tickets/{id}` | | Ticket with `history` |
 | `PATCH /api/tickets/{id}` | `{"version", ...}` and any of `status`, `priority`, `assignee_id` | Ticket with `history` |
 | `POST /api/tickets/{id}/comments` | `{"text"}` | 201 Ticket with `history` |
+| `POST /api/tickets/{id}/reopen` | `{"version", "reason"}` | 200 Ticket with `history` |
 
 ```json
 {
@@ -213,6 +214,7 @@ to choose an assignee.
   "opened_at": "2030-01-01T12:00:00Z",
   "due_at": "2030-01-02T12:00:00Z",
   "overdue": false,
+  "reopened_at": null,
   "closed_at": null,
   "version": 3,
   "details": {"open_above": 65.0, "close_below": 60.0, "minutes": 30, "highest_humidity": 71.2},
@@ -227,25 +229,35 @@ to choose an assignee.
 ```
 
 - `status`: `new`, `in_progress`, `on_hold`, `closed`. All changes are allowed, but a closed
-  ticket can only get comments: another change is 409 `conflict`.
+  ticket can only get comments or be reopened: `PATCH` is 409 `conflict`.
+- **Reopen:** only a closed ticket (otherwise 409 `conflict`), and only if the room has no other
+  open ticket (otherwise 409 `room_has_open_ticket`). The `version` must be the current one. The
+  `reason` follows the rules of a comment, and stands in the history as `text`. The ticket is then
+  `in_progress`, `closed_at` is `null`, and `reopened_at` is the time of the request. It stays the
+  time of the last reopening when the ticket is closed again. Without a reopening, it is `null`.
 - `assignee` is `null` or `{"id": 1, "display_name": "Alex"}`. `assignee_id: null` removes the
   assignee. A new assignee must be an active user (`invalid`). A user who becomes inactive stays
   the assignee until someone changes it.
-- `priority` and target time after the opening: `critical` 4 hours, `high` 8 hours, `medium` 24
-  hours, `low` 72 hours. A new ticket has `medium`. A new priority changes `due_at`. `overdue` is
-  true if the ticket is not closed and `due_at` is in the past.
+- `priority` and target time after the opening, or after the last reopening: `critical` 4 hours,
+  `high` 8 hours, `medium` 24 hours, `low` 72 hours. Without the second rule, a reopened ticket would
+  be overdue at once. A new ticket has `medium`. A new priority changes `due_at`. `overdue` is true if
+  the ticket is not closed and `due_at` is in the past.
 - `actor` is `null` for the system. The `kind` of an entry in `history` is `opened`, `changed`,
-  `comment` or `closed`. A person who closes a ticket and changes other fields in the same request
-  makes one entry, `closed`, with all `changes`. If the system closes a ticket, `changes` has the
-  `status`.
-- `closed_at` is never before `opened_at`, even if the clock was wrong in between.
+  `comment`, `closed` or `reopened`. Only `comment` and `reopened` have a `text`. A person who closes a
+  ticket and changes other fields in the same request makes one entry, `closed`, with all `changes`.
+  If the system closes a ticket, `changes` has the `status`. After a reopening, the first opening and
+  all earlier closings stay in the history.
+- `closed_at` is never before `opened_at` or `reopened_at`, even if the clock was wrong in between.
 - `opened_at`, `closed_at` and the `time` of entries by the system are the times of the readings.
   Entries by people have the time of the request. `history` has the order in which the entries were
   made. After an interruption, the `time` of an entry by the system can therefore be earlier than
   the one before.
-- `highest_humidity` is the highest value since the beginning of the series that opened the ticket.
-  It goes up while the ticket is open, without a new `version`. Readings that arrive late are
-  included when the ticket is closed.
+- `highest_humidity` is the highest value from the first reading that counted for the opening until
+  the closing. While the ticket is open, it is calculated for each answer, also with readings that
+  arrive late. So it can go up without a new `version`. The closing stores it, and then it stays the
+  same. After a reopening, it is calculated again from the first opening on, so also with the time in
+  which the ticket was closed. If a ticket stays open for longer than the readings are kept, a high
+  value from the deleted ones is lost, except those that opened it.
 - Numbers go up, but some can be missing.
 - `version` starts at 1 and goes up by 1 with each request that changes the ticket, also with a
   comment. A change of several fields is one entry in `history`. A request that changes nothing
@@ -261,30 +273,50 @@ The worker checks every room once a minute. It uses the times of the readings, s
 the same after an interruption. It checks each reading only once, and only a **new** reading, later
 than all that were checked before, can open or close a ticket.
 
-- **Open:** all readings of the last `minutes` are above `open_above`, and the room has no open
-  ticket.
+- **Open:** the average of all readings of the last `minutes` is above `open_above`, there are enough
+  of them, and the room has no open ticket. Nothing else counts, so the newest reading itself can be
+  lower.
+  - The last `minutes` end with the new reading. A reading that is exactly `minutes` older does not
+    count any more. With one reading per minute, 30 minutes are 30 readings.
+  - The average is that of the readings, each with the same weight. It is calculated without rounding.
+    An average that is exactly `open_above` is not above it.
+  - Enough readings: less than 10 minutes in a row are without one, also at the beginning of the
+    `minutes`, and at least half as many different minutes of the clock have one as `minutes`. So with
+    30 minutes, a sensor that was silent needs 21 minutes with readings before a ticket opens.
 - **Close:** all readings of the last `minutes` are below `close_below`. This works in every
-  status, and also if a person changed the ticket. The system is the actor. Only a ticket that a
-  person closed has an effect on the next one, see below.
-- "All readings of the last `minutes`" means a series that lasts at least that long, without a
-  gap of 10 minutes or more. A silent sensor therefore never opens or closes a ticket. Rejected
-  readings do not count as readings.
-- Between the two limits nothing changes, but the series ends: both need `minutes` in a row.
-- **Closed by a person:** only readings after the closing count for the next ticket. If the
-  humidity stays high, a new ticket opens after another `minutes`.
-- **Changed limits** apply from the next new reading. Older readings count as part of the series, but
-  do not open or close a ticket themselves. `details` of a ticket keep the limits from its opening,
-  and closing uses the current ones.
+  status, and also if a person changed the ticket. The system is the actor.
+  - This means a series that lasts at least that long, without a gap of 10 minutes or more. One
+    reading that is not below `close_below` starts it again. It can begin before the opening.
+- A silent sensor never opens or closes a ticket. Rejected readings do not count as readings.
+- **Closed by a person:** then there is a pause, in which no ticket opens. It ends in one of two ways:
+  - With the first reading after the closing that is below `close_below`. Only this reading and later
+    ones count for the average. So the next ticket needs at least 21 more minutes with a time of 30
+    minutes, and the humid time before never opens it.
+  - Without such a reading, 12 hours after the closing. Then all readings after the closing count.
+
+  The last closing or reopening in the room decides, whatever its time says. If it was a closing by
+  the system, there is no pause.
+- **Reopened:** only readings after the last reopening close the ticket.
+- **Changed limits** apply from the next new reading. Older readings count for the average and for the
+  series, but do not open or close a ticket themselves. `details` of a ticket keep the limits from its
+  opening, and closing uses the current ones.
 - **After an interruption**, all new readings are checked in the order of their times, with the
   current limits. So a room that was too humid only in between gets a ticket that is already closed.
+  But if a person closed or reopened a ticket in the meantime, the readings before that do not open or
+  close anything any more.
 - **Late readings**, from a time that was already checked, do not open or close a ticket. They only
-  count as the beginning of a series. Readings in the future wait until it is their time. If the
-  clock was not set for an hour and they are still more than 5 minutes ahead, they are marked as
-  wrong. Then no part of the API ever shows or counts them, also when their time comes. Only a new
-  reading with exactly the same time replaces them.
+  count for the average and the series of later ones. Readings in the future wait until it is their
+  time. If the clock was not set for an hour and they are still more than 5 minutes ahead, they are
+  marked as wrong. Then no part of the API ever shows or counts them, also when their time comes. Only
+  a new reading with exactly the same time replaces them.
 - **A wrong clock:** if somebody sets the clock back, the check waits until the time of the last
   checked reading comes again. If that takes longer, it goes on when the clock was not set for an
   hour. Readings from later than the time at that moment are then marked as wrong too.
+- **A pause and a wrong clock:** if somebody sets the clock forward, the closing by a person moves with
+  it, so the pause stays as long as it was. If somebody sets the clock back and the closing would be
+  in the future, the pause starts again at that moment. So it never disappears, and never lasts longer
+  than 12 hours from then on. The worker must run to notice this. If it did not run when the clock was
+  set forward, the pause can end too early.
 - Readings from before this function was installed do not create tickets. This is also true for rooms
   that become known later.
 
@@ -299,8 +331,9 @@ than all that were checked before, can open or close a ticket.
 
 `actor` is `null` for the system or the command line. Actions: `login.succeeded`,
 `login.failed`, `logout`, `password.changed`, `password.reset`, `user.created`, `user.changed`,
-`room.limits_changed`, `ticket.opened`, `ticket.changed`, `ticket.commented`, `ticket.closed`.
-Details never contain passwords, tokens, network addresses or the text of comments.
+`room.limits_changed`, `ticket.opened`, `ticket.changed`, `ticket.commented`, `ticket.closed`,
+`ticket.reopened`.
+Details never contain passwords, tokens, network addresses, or the text of comments and reasons.
 
 - `user.created` has `username` and `role`.
 - `user.changed` has `username` and `changes`, with the old and the new value of each field that
@@ -308,12 +341,13 @@ Details never contain passwords, tokens, network addresses or the text of commen
 - `login.failed` has `actor: null`. If the user exists, `target` is the user and the details have
   `username`. Otherwise `target` is `null` and the details are empty, because people sometimes
   type their password into the wrong field.
-- `ticket.opened`, `ticket.changed`, `ticket.commented` and `ticket.closed` have the `target`
-  `ticket:7`, and `number` and `room`, the name of the room. If fields were changed, they also have
-  `changes`, as in the history of the ticket:
+- `ticket.opened`, `ticket.changed`, `ticket.commented`, `ticket.closed` and `ticket.reopened`
+  have the `target` `ticket:7`, and `number` and `room`, the name of the room. If fields were changed,
+  they also have `changes`, as in the history of the ticket:
   `{"number": "INC-000007", "room": "bathroom", "changes": {"status": ["new", "closed"]}}`.
   With a new assignee, `changes` also has the IDs, because two people can have the same name:
-  `{"assignee": [null, "Sam"], "assignee_id": [null, 2]}`.
+  `{"assignee": [null, "Sam"], "assignee_id": [null, 2]}`. `ticket.closed` also has the
+  `highest_humidity` that the closing stores.
 - `room.limits_changed` has the `target` `room:3` and `changes`, with the limits that are different:
   `{"changes": {"open_above": [65.0, 70.0]}}`. The same limits again make no entry.
 - All other details are empty.
