@@ -1,0 +1,16 @@
+-- Browsers in which a user has logged in before. They have their own limit for failed logins.
+-- Two users of one browser have two rows with the same token. As for a session, only its hash is
+-- stored.
+CREATE TABLE known_devices (
+    token_hash bytea NOT NULL CHECK (length(token_hash) = 32),
+    user_id integer NOT NULL REFERENCES users (id),
+    last_login_at timestamptz NOT NULL,
+    PRIMARY KEY (token_hash, user_id)
+);
+CREATE INDEX known_devices_user ON known_devices (user_id);
+
+-- Null: not a known device. It is no reference, because a device can be forgotten at any time.
+ALTER TABLE login_attempts ADD COLUMN device_hash bytea CHECK (length(device_hash) = 32);
+
+GRANT SELECT, INSERT, DELETE ON known_devices TO hcr_app;
+GRANT UPDATE (last_login_at) ON known_devices TO hcr_app;

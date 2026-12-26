@@ -11,13 +11,15 @@ from fastapi import Depends, Request, Response
 from fastapi.dependencies.models import Dependant
 from psycopg_pool import ConnectionPool
 
-from home_control_room.server import sessions
+from home_control_room.server import known_devices, sessions
 from home_control_room.server.api.guard import SAFE_METHODS
 from home_control_room.server.errors import Refused, invalid_fields
+from home_control_room.server.login import NewLogin
 from home_control_room.server.passwords import Passwords
 from home_control_room.server.sessions import Login
 
 COOKIE = "__Host-hcr_session"
+DEVICE_COOKIE = "__Host-hcr_device"  # gives no rights, see `known_devices`
 
 
 def _pool(request: Request) -> ConnectionPool:
@@ -33,9 +35,14 @@ def _address(request: Request) -> str:
     return request.client.host if request.client else ""
 
 
+def _device(request: Request) -> str | None:
+    return request.cookies.get(DEVICE_COOKIE)
+
+
 Database = Annotated[ConnectionPool, Depends(_pool)]
 PasswordChecks = Annotated[Passwords, Depends(_passwords)]
 ClientAddress = Annotated[str, Depends(_address)]
+DeviceToken = Annotated[str | None, Depends(_device)]
 
 
 def only_known_parameters(request: Request) -> None:
@@ -78,12 +85,17 @@ Resident = Annotated[Login, Depends(_role("resident", "admin"))]
 Admin = Annotated[Login, Depends(_role("admin"))]
 
 
-def set_cookie(response: Response, token: str) -> None:
-    age = int(sessions.MAX_AGE.total_seconds())
-    response.set_cookie(
-        COOKIE, token, max_age=age, path="/", secure=True, httponly=True, samesite="strict"
-    )
+def set_cookies(response: Response, new: NewLogin) -> None:
+    for name, token, max_age in (
+        (COOKIE, new.token, sessions.MAX_AGE),
+        (DEVICE_COOKIE, new.device_token, known_devices.MAX_AGE),
+    ):
+        age = int(max_age.total_seconds())
+        response.set_cookie(
+            name, token, max_age=age, path="/", secure=True, httponly=True, samesite="strict"
+        )
 
 
-def delete_cookie(response: Response) -> None:
+def delete_session_cookie(response: Response) -> None:
+    """The cookie of the device stays. It gives no rights."""
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")

@@ -446,11 +446,12 @@ test_backup() {
     before=$(test_data)
     quietly script backup
     quietly script backup "$file"
-    refuse "it contains no sessions and network addresses" grep -qE \
-        "TABLE DATA hcr (sessions|login_attempts) " <(
+    refuse "it contains no sessions, known devices and network addresses" grep -qE \
+        "TABLE DATA hcr (sessions|known_devices|login_attempts) " <(
         in_docker exec -i "$(container db)" pg_restore --list <"$file"
     )
     # Like a file from another program, which contains them.
+    expect "there is a known device" test "$(query "SELECT count(*) > 0 FROM known_devices")" = t
     in_docker exec "$(container db)" pg_dump --username=hcr_owner --dbname=hcr --schema=hcr \
         --format=custom >"$WORK/complete.dump"
     expect "only the user can read a backup" test "$(stat -c %a "$file")" = 600
@@ -478,8 +479,9 @@ test_backup() {
     expect "the API runs again" healthy api
     expect "a session from the backup does not work" answers 401 "$ADDRESS" GET /api/session \
         "$SESSION"
-    expect "sessions and failed logins are deleted" test \
-        "$(query "SELECT (SELECT count(*) FROM sessions) + (SELECT count(*) FROM login_attempts)")" = 0
+    expect "sessions, known devices and failed logins are deleted" test \
+        "$(query "SELECT (SELECT count(*) FROM sessions) + (SELECT count(*) FROM login_attempts)
+            + (SELECT count(*) FROM known_devices)")" = 0
     expect "the user from the backup can log in" quietly log_in "$ADDRESS" alex "$TEMPORARY_PASSWORD"
     expect "a reading that arrived meanwhile is stored" wait_for 20 stored test_meanwhile 1
     query "DELETE FROM readings USING rooms WHERE rooms.id = room_id AND name = 'test_meanwhile'"

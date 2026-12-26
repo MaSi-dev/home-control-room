@@ -2,7 +2,8 @@
 
 import secrets
 import threading
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Hashable, Iterator, Mapping
 from contextlib import contextmanager
 
 import argon2
@@ -16,7 +17,7 @@ MAX_LENGTH = 128
 MEMORY = 64 * 1024  # KiB for each password that is being checked
 ROUNDS = 3
 PARALLEL = 2  # passwords at the same time, so 128 MiB at most
-WAITING = 8  # requests that may wait for that. All others are refused at once
+WAITING = 12  # requests that may wait for that. All others are refused at once
 
 
 class Hasher:
@@ -54,15 +55,26 @@ class Passwords:
             argon or argon2.PasswordHasher(time_cost=ROUNDS, memory_cost=MEMORY, parallelism=1)
         )
         self._running = threading.BoundedSemaphore(parallel)
-        self._places = threading.BoundedSemaphore(parallel + waiting)
+        self._total = parallel + waiting
+        self._lock = threading.Lock()
+        self._taken = Counter()  # places by key. The key None counts all of them
 
     @contextmanager
-    def slot(self) -> Iterator[Hasher]:
-        """Wait until it is this request's turn. Refuse it if too many are waiting already."""
-        if not self._places.acquire(blocking=False):
-            raise Refused("unavailable", "Too many logins at the same time.", retry_after=5)
+    def slot(self, limits: Mapping[Hashable, int] | None = None) -> Iterator[Hasher]:
+        """Wait until it is this request's turn. Refuse it if too many are waiting already.
+
+        `limits` has the highest number of requests with the same key, for example an address. So
+        one client cannot take all places.
+        """
+        limits = {None: self._total, **(limits or {})}
+        with self._lock:
+            if any(self._taken[key] >= limit for key, limit in limits.items()):
+                raise Refused("unavailable", "Too many logins at the same time.", retry_after=5)
+            self._taken.update(limits.keys())
         try:
             with self._running:
                 yield self._hasher
         finally:
-            self._places.release()
+            with self._lock:
+                self._taken.subtract(limits.keys())
+                self._taken += Counter()  # removes the keys that are at zero

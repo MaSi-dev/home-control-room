@@ -11,7 +11,7 @@ from collections.abc import Mapping
 import psycopg
 from psycopg.rows import class_row
 
-from home_control_room.server import audit, sessions
+from home_control_room.server import audit, known_devices, sessions
 from home_control_room.server.errors import Refused
 from home_control_room.server.sessions import Login
 from home_control_room.server.user import USER_COLUMNS, User
@@ -146,6 +146,8 @@ def change(
         )
         if "role" in different or not new["active"]:
             sessions.end_all(connection, user_id)
+        if not new["active"]:
+            known_devices.forget_all(connection, user_id)
         audit.record(
             connection,
             "user.changed",
@@ -211,6 +213,8 @@ def _set_password(
         [password_hash, must_change, user_id],
     )
     sessions.end_all(connection, user_id)
+    # One of them could be lost or stolen, and that can be the reason for the new password.
+    known_devices.forget_all(connection, user_id)
 
 
 def _select(connection: psycopg.Connection, condition: str, value: object) -> User | None:

@@ -4,16 +4,23 @@ No database connection is held while a password is checked, because that takes l
 are only a few connections.
 """
 
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 
 import psycopg
 from psycopg_pool import ConnectionPool
 
-from home_control_room.server import accounts, audit, login_limit, sessions
+from home_control_room.server import accounts, audit, known_devices, login_limit, sessions
 from home_control_room.server.errors import Refused, invalid_fields
 from home_control_room.server.passwords import Hasher, Passwords
 from home_control_room.server.sessions import Login
 from home_control_room.server.user import User
+
+
+@dataclass(frozen=True, slots=True)
+class NewLogin(Login):
+    device_token: str = field(repr=False)
 
 
 def log_in(
@@ -23,24 +30,34 @@ def log_in(
     username: str,
     password: str,
     address: str,
+    device_token: str | None,
     old_token: str | None,
-) -> Login:
+) -> NewLogin:
     """Create a new session. It replaces the old one of this browser."""
-    # Wait first and count after that. So at most two attempts that may still turn out to be
-    # right are counted at any time.
-    with passwords.slot() as hasher:
-        attempt = _check(pool, hasher, username=username, password=password, address=address)
-        with pool.connection() as connection, connection.transaction():
-            if _finish(connection, attempt):
-                user = attempt.user
-                connection.execute(
-                    "UPDATE users SET last_login_at = now() WHERE id = %s", [user.id]
-                )
-                if old_token:
-                    sessions.end(connection, old_token)
-                token = sessions.create(connection, user.id)
-                audit.record(connection, "login.succeeded", actor=user.id, target=user.target)
-                return Login(accounts.get(connection, user.id), token)
+    with (
+        _check(
+            pool,
+            passwords,
+            username=username,
+            password=password,
+            address=address,
+            device_token=device_token,
+        ) as (_, attempt),
+        pool.connection() as connection,
+        connection.transaction(),
+    ):
+        if _finish(connection, attempt):
+            user = attempt.user
+            connection.execute("UPDATE users SET last_login_at = now() WHERE id = %s", [user.id])
+            if old_token:
+                sessions.end(connection, old_token)
+            token = sessions.create(connection, user.id)
+            audit.record(connection, "login.succeeded", actor=user.id, target=user.target)
+            return NewLogin(
+                accounts.get(connection, user.id),
+                token,
+                known_devices.remember(connection, user.id, device_token),
+            )
     raise _wrong_login()
 
 
@@ -58,16 +75,18 @@ def change_password(
     current_password: str,
     new_password: str,
     address: str,
-) -> Login:
-    """End all sessions of the user, and create a new one."""
-    with passwords.slot() as hasher:
-        attempt = _check(
-            pool,
-            hasher,
-            username=login.user.username,
-            password=current_password,
-            address=address,
-        )
+    device_token: str | None,
+) -> NewLogin:
+    """End all sessions of the user, and create a new one. Only this browser stays known."""
+    with _check(
+        pool,
+        passwords,
+        username=login.user.username,
+        password=current_password,
+        address=address,
+        device_token=device_token,
+        session_token=login.token,
+    ) as (hasher, attempt):
         new_hash = None
         if attempt.is_right and new_password != current_password:
             new_hash = hasher.hash(new_password)
@@ -84,8 +103,12 @@ def change_password(
                 try:
                     with sessions.change_by(connection, login) as user:
                         accounts.set_own_password(connection, user, new_hash)
-                        token = sessions.create(connection, user.id)
-                        return Login(accounts.get(connection, user.id), token)
+                        return NewLogin(
+                            accounts.get(connection, user.id),
+                            sessions.create(connection, user.id),
+                            # A new token, because somebody could have a copy of the old one.
+                            known_devices.remember(connection, user.id, None),
+                        )
                 except Refused as error:
                     problem = error
     raise problem
@@ -101,23 +124,46 @@ class _Attempt:
     new_hash: str | None  # if the stored one was made with old parameters
 
 
+@contextmanager
 def _check(
-    pool: ConnectionPool, hasher: Hasher, *, username: str, password: str, address: str
-) -> _Attempt:
-    """Count an attempt and check the password. `_finish` must follow.
+    pool: ConnectionPool,
+    passwords: Passwords,
+    *,
+    username: str,
+    password: str,
+    address: str,
+    device_token: str | None,
+    session_token: str | None = None,
+) -> Iterator[tuple[Hasher, _Attempt]]:
+    """Count an attempt and check the password. `_finish` must follow inside of this.
 
-    Unknown and inactive users take the same way as a wrong password, so that the time of the
-    answer says nothing about them.
+    Unknown and inactive users take the same way as a wrong password, and unknown devices the same
+    as known ones, so that the time of the answer says nothing about them.
     """
     username = username.lower()
-    with pool.connection() as connection:
-        attempt = login_limit.count(connection, username=username, address=address)
+
+    def find(connection: psycopg.Connection) -> tuple[User | None, login_limit.Client]:
         user = accounts.find(connection, accounts.normal_username(username) or "")
-    is_right = hasher.verify(password, user.password_hash if user else None)
-    new_hash = None
-    if is_right and hasher.is_outdated(user.password_hash):
-        new_hash = hasher.hash(password)
-    return _Attempt(attempt, user, is_right, new_hash)
+        device = known_devices.find(connection, device_token, user.id if user else None)
+        if device is None and session_token:
+            # Also logged in before, but the device was forgotten, or this was before an update.
+            device = sessions.hash_of(session_token)
+        return user, login_limit.Client(username, address, device)
+
+    with pool.connection() as connection:
+        _, client = find(connection)
+        login_limit.check(connection, client)  # a blocked attempt takes nobody's place
+    # Wait first and count after that. So at most two attempts that may still turn out to be
+    # right are counted at any time.
+    with passwords.slot(client.places()) as hasher:
+        with pool.connection() as connection:
+            user, client = find(connection)  # again, because waiting can take a while
+            attempt = login_limit.count(connection, client)
+        is_right = hasher.verify(password, user.password_hash if user else None)
+        new_hash = None
+        if is_right and hasher.is_outdated(user.password_hash):
+            new_hash = hasher.hash(password)
+        yield hasher, _Attempt(attempt, user, is_right, new_hash)
 
 
 def _finish(connection: psycopg.Connection, attempt: _Attempt) -> bool:

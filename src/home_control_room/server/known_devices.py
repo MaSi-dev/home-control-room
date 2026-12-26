@@ -1,0 +1,73 @@
+"""Browsers in which a user has logged in before, recognised by a cookie of their own.
+
+Such a cookie gives no rights. It only decides which failed logins count, see `login_limit`. So
+nobody else can lock the login of this browser.
+"""
+
+import secrets
+from datetime import timedelta
+
+import psycopg
+
+from home_control_room.server.sessions import hash_of
+
+MAX_AGE = timedelta(days=180)  # after the last login
+MAX_PER_USER = 20
+
+
+def find(connection: psycopg.Connection, token: str | None, user_id: int | None) -> bytes | None:
+    """Return the hash of the token if this user has logged in with it before.
+
+    This does the same work without a token and without a user, so that the time says nothing.
+    """
+    token_hash = hash_of(token or "")
+    known = connection.execute(
+        "SELECT FROM known_devices WHERE token_hash = %s AND user_id = %s "
+        "AND last_login_at > now() - %s",
+        [token_hash, user_id or 0, MAX_AGE],
+    ).fetchone()
+    return None if known is None else token_hash
+
+
+def remember(connection: psycopg.Connection, user_id: int, token: str | None) -> str:
+    """The user has logged in with this browser. Return the token for its cookie.
+
+    It keeps a token that we gave to another user of the same browser, so that both are known.
+    """
+    if token is None or not _exists(connection, token):
+        token = secrets.token_urlsafe(32)  # 256 bits
+    token_hash = hash_of(token)
+    connection.execute(
+        "INSERT INTO known_devices (token_hash, user_id, last_login_at) "
+        "VALUES (%s, %s, clock_timestamp()) ON CONFLICT (token_hash, user_id) "
+        "DO UPDATE SET last_login_at = excluded.last_login_at",
+        [token_hash, user_id],
+    )
+    # Never this one, even if the others are from the future because the clock was set back.
+    connection.execute(
+        "DELETE FROM known_devices WHERE user_id = %(user)s AND token_hash IN ("
+        "SELECT token_hash FROM known_devices WHERE user_id = %(user)s AND token_hash <> %(this)s "
+        "ORDER BY last_login_at DESC OFFSET %(others)s)",
+        {"user": user_id, "this": token_hash, "others": MAX_PER_USER - 1},
+    )
+    return token
+
+
+def forget_all(connection: psycopg.Connection, user_id: int) -> None:
+    connection.execute("DELETE FROM known_devices WHERE user_id = %s", [user_id])
+
+
+def delete_expired(connection: psycopg.Connection) -> None:
+    connection.execute("DELETE FROM known_devices WHERE last_login_at <= now() - %s", [MAX_AGE])
+
+
+def _exists(connection: psycopg.Connection, token: str) -> bool:
+    """Return whether the token is from us. Nobody else may choose one."""
+    return (
+        connection.execute(
+            "SELECT FROM known_devices WHERE token_hash = %s AND last_login_at > now() - %s "
+            "LIMIT 1",
+            [hash_of(token), MAX_AGE],
+        ).fetchone()
+        is not None
+    )
