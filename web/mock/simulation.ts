@@ -1,5 +1,6 @@
 import type {
   Climate,
+  Heating,
   History,
   HistoryPoint,
   HistoryRange,
@@ -35,6 +36,15 @@ export interface SimulatedRoom {
   shower?: boolean;
   /** Only if they are different from the normal ones. */
   limits?: HumidityLimits;
+  heating?: SimulatedHeating;
+}
+
+export interface SimulatedHeating {
+  temperature: number;
+  target: number;
+  valve: number | null;
+  /** How old the last message was at `START`, in milliseconds. Without it, there are new ones. */
+  silentFor?: number;
 }
 
 export const LIMITS: HumidityLimits = { open_above: 65, close_below: 60, minutes: 30 };
@@ -49,6 +59,7 @@ export const ROOMS: readonly SimulatedRoom[] = [
     rssi: -71,
     gaps: [],
     shower: true,
+    heating: { temperature: 23.4, target: 23, valve: 0 },
   },
   {
     id: 2,
@@ -80,8 +91,18 @@ export const ROOMS: readonly SimulatedRoom[] = [
     battery: 64,
     rssi: -88,
     gaps: [{ from: 3.2 * HOUR, to: 0 }],
+    heating: { temperature: 19.2, target: 18.5, valve: null },
   },
-  { id: 5, name: "kitchen", temperature: 21.7, humidity: 57, battery: 78, rssi: -58, gaps: [] },
+  {
+    id: 5,
+    name: "kitchen",
+    temperature: 21.7,
+    humidity: 57,
+    battery: 78,
+    rssi: -58,
+    gaps: [],
+    heating: { temperature: 20.4, target: 21, valve: 40, silentFor: 2 * HOUR },
+  },
   {
     id: 1,
     name: "living_room",
@@ -90,6 +111,7 @@ export const ROOMS: readonly SimulatedRoom[] = [
     battery: 92,
     rssi: -66,
     gaps: [{ from: 3 * DAY, to: 2.8 * DAY }],
+    heating: { temperature: 21.9, target: 22, valve: 35 },
   },
   {
     id: 7,
@@ -192,6 +214,19 @@ function latestReading(room: SimulatedRoom, now: number): Reading | null {
   };
 }
 
+function heatingOf({ heating }: SimulatedRoom, now: number): Heating | null {
+  if (!heating) return null;
+  const time =
+    heating.silentFor === undefined ? Math.floor(now / MINUTE) * MINUTE : START - heating.silentFor;
+  return {
+    measured_at: iso(time),
+    temperature: heating.temperature,
+    target_temperature: heating.target,
+    valve_position: heating.valve,
+    status: now - time >= 10 * MINUTE ? "silent" : "ok",
+  };
+}
+
 function statusOf(room: SimulatedRoom, latest: Reading | null, now: number): RoomStatus {
   if (room.suspicious) return "suspicious";
   if (!latest) return "no_data";
@@ -266,6 +301,7 @@ export function simulatedRooms(rooms: readonly SimulatedRoom[], now: number): Ro
       status,
       latest,
       climate: climateOf(latest, status === "ok" ? lastDay(room, now) : null),
+      heating: heatingOf(room, now),
       limits: room.limits ?? LIMITS,
       open_ticket: null,
     };

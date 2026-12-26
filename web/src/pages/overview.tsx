@@ -2,6 +2,7 @@ import type { Room } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
 import { useNow } from "../lib/clock.ts";
 import {
+  hasOnlyHeating,
   type Issue,
   isFresh,
   issuesOf,
@@ -90,8 +91,10 @@ function RoomPlate({
 }) {
   const { t, format } = useLanguage();
   const { latest } = room;
+  // The heating has its place on the page of the room. Here it only fills an empty plate.
+  const heating = hasOnlyHeating(room) ? room.heating : null;
   const tooHumid = !old && isTooHumid(room, now);
-  const faded = old || !isFresh(latest, now);
+  const faded = old || !isFresh(heating ?? latest, now);
   const status = statusOf(room, now);
   return (
     <li class={`plate ${tooHumid ? "humid" : ""} ${faded ? "faded" : ""}`}>
@@ -100,7 +103,7 @@ function RoomPlate({
           {/* The link covers the whole plate, but a screen reader reads only the name. */}
           <a href={href({ page: "room", id: room.id, range: "24h" })}>{name}</a>
         </h2>
-        <SensorStatus status={status} old={old} />
+        {!heating && <SensorStatus status={status} old={old} />}
       </div>
       {latest ? (
         <>
@@ -140,6 +143,21 @@ function RoomPlate({
           <p class="plate-foot">
             <Age reading={latest} now={now} />
             <Battery level={latest.battery} />
+          </p>
+        </>
+      ) : heating ? (
+        <>
+          <dl class="readings">
+            <div class="reading temperature">
+              <dt>{t.heating.temperature}</dt>
+              <dd>
+                <Value measure={format.temperature(heating.temperature)} />
+              </dd>
+            </div>
+          </dl>
+          <p class="plate-empty">{t.heating.only}</p>
+          <p class="plate-foot">
+            <Age reading={heating} now={now} />
           </p>
         </>
       ) : (

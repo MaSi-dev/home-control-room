@@ -74,6 +74,17 @@ export interface Climate {
   mould_risk: MouldRisk | null;
 }
 
+/** What the thermostats report. It is separate from the humidity sensor of the room. */
+export interface Heating {
+  measured_at: Time;
+  temperature: number;
+  target_temperature: number;
+  valve_position: number | null;
+  status: HeatingStatus;
+}
+
+export type HeatingStatus = "ok" | "silent";
+
 export interface HumidityLimits {
   open_above: number;
   close_below: number;
@@ -86,6 +97,7 @@ export interface Room {
   status: RoomStatus;
   latest: Reading | null;
   climate: Climate;
+  heating: Heating | null;
   limits: HumidityLimits;
   open_ticket: { id: number; number: string } | null;
 }

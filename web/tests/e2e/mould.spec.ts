@@ -77,7 +77,7 @@ test("the room explains the estimate and gives honest advice", async ({ page, op
   await expect(panel(page)).toContainText(
     /Does airing help\?Only if the air outside contains less water.*The app does not know/,
   );
-  const facts = page.locator(".facts");
+  const facts = page.locator(".facts").first();
   await expect(facts).toContainText(/Dew point\d\d\.\d°C/);
   await expect(facts).toContainText(/Absolute humidity\d\d\.\d\sg\/m³/);
 
@@ -103,7 +103,7 @@ test("says why there is no estimate", async ({ page, mock, openAs }) => {
     await expect(panel(page)).toContainText(
       /Mould risk: not known.*no current and reliable readings/,
     );
-    await expect(page.locator(".facts")).toContainText("Dew point"); // of the last reading
+    await expect(page.locator(".facts").first()).toContainText("Dew point"); // of the last reading
   }
   await page.goto("/#/rooms/6"); // never had a reading
   await expect(page.getByText("There is no reading from this room yet.")).toBeVisible();

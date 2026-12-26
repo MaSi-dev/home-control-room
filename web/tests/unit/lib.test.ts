@@ -9,6 +9,8 @@ import { createNewest } from "../../src/lib/newest.ts";
 import { generatePassword } from "../../src/lib/password.ts";
 import { startPolling } from "../../src/lib/poll.ts";
 import {
+  hasOnlyHeating,
+  heatingStatusOf,
   isFresh,
   issuesOf,
   isTooHumid,
@@ -109,6 +111,7 @@ describe("issues", () => {
       surface_humidity: 85,
       mould_risk: "high",
     },
+    heating: null,
     limits: { open_above: 65, close_below: 60, minutes: 30 },
     open_ticket: null,
     ...change,
@@ -142,6 +145,31 @@ describe("issues", () => {
     expect(mouldRiskOf(room({ status: "suspicious" }), NOW)).toBeNull();
     // It is an estimate, and not a problem that someone must handle.
     expect(issuesOf(room({}), NOW)).toEqual([]);
+  });
+
+  it("does not miss a sensor in a room that has only heating", () => {
+    const heating = {
+      measured_at: "2030-01-01T12:00:00Z",
+      temperature: 19.5,
+      target_temperature: 21,
+      valve_position: 35,
+      status: "ok",
+    } as const;
+    const only = room({ status: "no_data", latest: null, heating });
+    expect(hasOnlyHeating(only)).toBe(true);
+    expect(hasOnlyHeating(room({ heating }))).toBe(false);
+    expect(hasOnlyHeating(room({ status: "no_data", latest: null }))).toBe(false);
+    expect(issuesOf(only, NOW)).toEqual([]);
+    // But then nothing in the room says anything about now.
+    expect(issuesOf(only, OLD)).toEqual(["no_data"]);
+    // The heating can be old without a new answer of the server, and never hides the sensor.
+    expect(heatingStatusOf(only, OLD - 1)).toBe("ok");
+    expect(heatingStatusOf(only, OLD)).toBe("silent");
+    expect(heatingStatusOf(room({ heating: { ...heating, status: "silent" } }), NOW)).toBe(
+      "silent",
+    );
+    expect(heatingStatusOf(room({}), NOW)).toBeNull();
+    expect(issuesOf(room({ status: "silent", heating }), NOW)).toEqual(["silent"]);
   });
 
   it("puts the most important first", () => {

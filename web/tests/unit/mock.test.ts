@@ -194,6 +194,10 @@ describe("rooms", () => {
       expect(climate.surface_humidity !== null, status).toBe(status === "ok");
       expect(climate.dew_point !== null, status).toBe(latest !== null);
     }
+    // Current heating, old heating, and rooms without.
+    expect(new Set(items.map((room) => room.heating?.status))).toEqual(
+      new Set(["ok", "silent", undefined]),
+    );
     expect(new Set(items.map((room) => room.climate.mould_risk))).toEqual(
       new Set(["low", "medium", "high", null]),
     );

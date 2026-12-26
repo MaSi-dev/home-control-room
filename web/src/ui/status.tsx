@@ -67,7 +67,8 @@ export function Battery({ level, named = false }: { level: number; named?: boole
 }
 
 /** How long ago the reading was made, by the clock of the server. */
-export function Age({ reading, now }: { reading: Reading; now: number }) {
+export function Age(props: { reading: Pick<Reading, "measured_at">; now: number }) {
+  const { reading, now } = props;
   const { t, format } = useLanguage();
   const age = now - Date.parse(reading.measured_at);
   return (
