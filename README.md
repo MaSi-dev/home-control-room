@@ -346,8 +346,9 @@ and restart the Pi. The server also runs without the limits.
 | Give a user a temporary password | `deploy/server.sh reset-password USERNAME` |
 
 - A **backup** contains all readings, room names, limits, tickets with their comments, users and
-  the audit log, so treat it as private. Passwords are only in it as hashes, and sessions are not in it. Copy it to another
-  place, because the SD card can fail. Old backups are not deleted.
+  the audit log, so treat it as private. Passwords are only in it as hashes. Sessions
+  and [known browsers](#web-app-on-the-server) are not in it. Copy it to another place, because the
+  SD card can fail. Old backups are not deleted.
 - A **restore** replaces all data, also the tickets, the users with their passwords and the audit
   log. Everyone must log in again. It fills a second database first and swaps them only if
   everything worked, so for a moment it needs the space of the database twice. If something
@@ -389,8 +390,11 @@ Use **Chrome, Edge or Firefox**. They accept secure cookies on `http://localhost
 does not accept ours there (checked with version 27.0.1), so you would see the login page again
 and again. This also means that phones cannot use the web app yet.
 
-After 5 wrong passwords for the same user, or 20 for all users together, logins are refused
-for up to 15 minutes. People who are logged in are not affected.
+A browser in which you have logged in before has its own limit: after 10 wrong passwords, it must wait
+for up to 15 minutes. Nobody else can lock it. In a new browser, logins are refused after 5 wrong
+passwords for the same user, or 20 for all users together. For now, all new browsers share this limit,
+so somebody who guesses passwords can keep them out. People who are logged in are not affected. The
+reasons are in [decision 0007](docs/decisions/0007-login-limit.md).
 
 ### Humidity tickets
 
@@ -417,6 +421,7 @@ There are no messages to your phone, so you have to look into the web app. The e
 | Readings that wait in the broker while the database is down | until they are stored, up to 50 000. That is 3 days for 10 sensors |
 | Readings that wait in the collector while the broker is down | up to 6000. That is 10 hours for 10 sensors |
 | Sessions of the web app | 7 days without use, 30 days at most |
+| Known browsers, without a name or address | 180 days after the last login, 20 for each user |
 | Network addresses of failed logins | about 15 minutes |
 | Tickets, their comments, users and the audit log | for ever. Users can be set to inactive |
 | Log of each container, without readings | the last 15 MB |

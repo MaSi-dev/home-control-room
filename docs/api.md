@@ -36,7 +36,7 @@ The codes in `fields` are `required`, `too_short`, `too_long` and `invalid`. An 
 | 409 | `username_taken`, `last_admin`, `conflict` |
 | 422 | `invalid`, with `"fields": {"password": "too_short"}` |
 | 429 | `too_many_attempts`, with the header `Retry-After` in whole seconds |
-| 503 | `unavailable`: the database does not answer, or too many logins are waiting |
+| 503 | `unavailable`: the database does not answer, or too many logins are waiting, also from the same browser or address |
 | 500 | `unavailable`: an error in the program. The log says where |
 
 ### Login and safety
@@ -44,6 +44,10 @@ The codes in `fields` are `required`, `too_short`, `too_long` and `invalid`. An 
 - The session is a random token in the cookie `__Host-hcr_session`: `Secure`, `HttpOnly`,
   `SameSite=Strict`, `Path=/`. The database stores only its SHA-256 hash. A session ends after
   7 days without use and after 30 days at the latest.
+- After a login, the browser also has the cookie `__Host-hcr_device`, a random token with the same
+  attributes. It stays for 180 days after the last login, also after a logout. It gives no rights
+  and only decides which [limit for failed logins](#limits-for-failed-logins) counts. The database
+  stores only its hash.
 - Every request that changes something needs the header `X-CSRF-Token` with the value from the
   session, and its `Origin` must be our own. `POST /api/session` has no token yet and needs
   only the right `Origin`. Both problems are 403 `csrf`.
@@ -81,10 +85,10 @@ a temporary one. Both are in the audit log with `actor: null`.
 
 | Request | Body | Answer |
 |---|---|---|
-| `POST /api/session` | `{"username", "password"}` | 200 Session, sets the cookie |
+| `POST /api/session` | `{"username", "password"}` | 200 Session, sets both cookies |
 | `GET /api/session` | | 200 Session, or 401 |
-| `DELETE /api/session` | | 204, deletes the cookie |
-| `PUT /api/me/password` | `{"current_password", "new_password"}` | 200 Session with a new cookie and a new CSRF token. All other sessions of the user end |
+| `DELETE /api/session` | | 204, deletes the cookie of the session |
+| `PUT /api/me/password` | `{"current_password", "new_password"}` | 200 Session with new cookies and a new CSRF token. All other sessions of the user end, and their browsers are no longer known |
 
 ```json
 {
@@ -98,10 +102,28 @@ takes equally long. A wrong `current_password` is also 401 `wrong_login`, and it
 failed login. Passwords have 12 to 128 characters. If `new_password` is the same as the current
 one, the answer is 422, and the code of the field `new_password` is `invalid`.
 
-Limits for failed logins, counted in the database: 5 in 15 minutes for the same user name and
-network address, 20 in 15 minutes for the same address, and 50 in 15 minutes for the same user
-name. Then even the right password is refused until `Retry-After`. The addresses are deleted
-when they no longer count.
+### Limits for failed logins
+
+They are counted in the database for 15 minutes. After that many, even the right password is refused
+until `Retry-After`.
+
+| Who | Failed logins in 15 minutes |
+|---|---|
+| A known browser: this user has logged in with it before | 10 for this browser and user. Nothing else counts, and it counts for nobody else |
+| Everyone else | 5 for the same user name and network address, 20 for the same address, 50 for the same user name |
+
+- A browser is known by its cookie `__Host-hcr_device`. Several users of one browser can be known,
+  each with an own limit. A cookie that is unknown, expired or only known for other users counts as
+  no cookie, and the answer does not say so.
+- Each user has at most 20 known browsers. The one with the oldest login is forgotten first.
+- A new own password keeps only this browser known, with a new token. A reset by an admin or on the
+  command line, and becoming inactive, forget all browsers of the user.
+- `PUT /api/me/password` has the same limits. A browser with a session always counts as known there.
+- Only a few passwords are checked at the same time, and the others wait. One known browser has 2
+  places, an address 6, and all unknown browsers together 10 of 14. More are refused at once with 503.
+- The addresses are deleted when they no longer count.
+
+The reasons are in [decision 0007](decisions/0007-login-limit.md).
 
 ## Rooms and readings
 
@@ -175,7 +197,7 @@ are `invalid`. If two admins change the limits, the last one wins.
 | `GET /api/users` | | `{"items": [User]}` |
 | `POST /api/users` | `{"username", "display_name", "role", "password"}` | 201 User. The password is temporary: `must_change_password` is true |
 | `PATCH /api/users/{id}` | any of `display_name`, `role`, `active` | 200 User |
-| `PUT /api/users/{id}/password` | `{"password"}` | 204. Temporary password. All sessions of the user end |
+| `PUT /api/users/{id}/password` | `{"password"}` | 204. Temporary password. All sessions of the user end, and no browser is known any more |
 
 ```json
 {"id": 2, "username": "sam", "display_name": "Sam", "role": "resident", "active": true,
@@ -185,7 +207,8 @@ are `invalid`. If two admins change the limits, the last one wins.
 - `username`: 3 to 32 characters from `a-z 0-9 . _ -`, stored in lower case, cannot be changed.
   `display_name`: 1 to 60 characters.
 - Users are never deleted, because tickets and the audit log refer to them. They are set to
-  inactive. This ends their sessions at once, and so does a new role.
+  inactive. This ends their sessions at once, and so does a new role. An inactive user has no known
+  browsers any more.
 - There is always at least one active admin (`last_admin`).
 
 `GET /api/people` (both roles) returns `{"items": [{"id", "display_name"}]}` with the active users,
