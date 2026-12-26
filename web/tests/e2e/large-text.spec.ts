@@ -98,7 +98,7 @@ for (const language of ["en", "de"]) {
 
     test(`dialogs work with text at 200 %: ${language}`, async ({ page, openAs }) => {
       await openAs("admin", "/#/users");
-      const dialog = page.locator("dialog");
+      const dialog = page.getByRole("dialog");
       const submit = dialog.locator("[type=submit]");
       const check = async (name: string) => {
         await expect(dialog).toBeVisible();

@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { LOGINS } from "../../mock/api.ts";
-import { expect, logIn, setVisible, test } from "./fixtures.ts";
+import { expect, holdAnswer, logIn, setVisible, test } from "./fixtures.ts";
 
 /** All tabs share one cookie. If the person changes in one tab, no tab may show old data. */
 
@@ -127,6 +127,106 @@ for (const [when, wake] of [
     await isAtStartAsResident(page);
   });
 }
+
+test("after a break without a connection, nothing private is shown", async ({
+  page,
+  openAs,
+  become,
+  expectProblem,
+}) => {
+  expectProblem(/ERR_INTERNET_DISCONNECTED/);
+  await openAs("admin", "/#/users");
+  await showSecret(page);
+  await setVisible(page, false);
+  await expect(page.getByText(SECRET)).toBeHidden(); // so it cannot flash up later
+  await become("resident");
+  await page.context().setOffline(true);
+  await setVisible(page, true);
+  await expect(page.getByRole("heading", { name: "No connection" })).toBeVisible();
+  // Escape closes dialogs, but not this page.
+  for (const _ of [1, 2, 3]) await page.keyboard.press("Escape");
+  await expect(page.getByRole("heading", { name: "No connection" })).toBeVisible();
+  for (const text of [SECRET, "Robin", "Users"]) {
+    for (const one of await page.getByText(text).all()) await expect(one).toBeHidden();
+  }
+  await expect(page).toHaveTitle("No connection – Home Control Room");
+
+  await page.context().setOffline(false);
+  await isAtStartAsResident(page);
+});
+
+test("an answer from before the break does not count", async ({ page, openAs, become }) => {
+  await page.clock.install();
+  await openAs("admin", "/#/users");
+  await showSecret(page);
+  const old = await holdAnswer(page, "**/api/session");
+  await page.clock.runFor(31_000);
+  await old.arrived; // the server has answered "admin", but the tab falls asleep before
+  await setVisible(page, false);
+  await become("resident");
+  const next = await holdAnswer(page, "**/api/session");
+  await setVisible(page, true);
+  await next.arrived;
+  await old.release();
+  await expect(page.getByText(SECRET)).toBeHidden();
+  await next.release();
+  await isAtStartAsResident(page);
+});
+
+test("an answer that comes during the next break shows nothing", async ({ page, openAs }) => {
+  await openAs("admin", "/#/users");
+  await showSecret(page);
+  const answer = await holdAnswer(page, "**/api/session");
+  await setVisible(page, false);
+  await setVisible(page, true);
+  await answer.arrived;
+  await setVisible(page, false);
+  await answer.release();
+  await expect(page.getByText(SECRET)).toBeHidden();
+  await setVisible(page, true);
+  await expect(page.getByText(SECRET)).toBeVisible();
+});
+
+test("the same person finds everything as before the break", async ({
+  page,
+  openAs,
+  expectProblem,
+}) => {
+  expectProblem(/ERR_INTERNET_DISCONNECTED/);
+  await openAs("admin", "/#/users");
+  await page.getByRole("button", { name: "Add user" }).click();
+  const name = page.getByLabel("Name", { exact: true });
+  await name.fill("Jo");
+  await setVisible(page, false);
+  await page.context().setOffline(true);
+  await setVisible(page, true);
+  await expect(page.getByRole("heading", { name: "No connection" })).toBeVisible();
+  await expect(name).toBeHidden();
+  await page.context().setOffline(false);
+  await expect(name).toBeVisible();
+  await expect(name).toHaveValue("Jo");
+  await expect(name).toBeFocused();
+  await expect(page).toHaveTitle("Users – Home Control Room");
+});
+
+test("a short break moves nothing", async ({ page, openAs }) => {
+  await page.setViewportSize({ width: 390, height: 400 });
+  await openAs("resident", "/#/tickets/1");
+  const comment = page.getByRole("textbox");
+  await comment.fill("half a sen");
+  await comment.scrollIntoViewIfNeeded();
+  const before = await page.evaluate(() => scrollY);
+  expect(before).toBeGreaterThan(0);
+  const answer = await holdAnswer(page, "**/api/session");
+  await setVisible(page, false);
+  await setVisible(page, true);
+  await answer.arrived;
+  await expect(comment).toBeHidden();
+  await answer.release();
+  await expect(comment).toBeFocused();
+  await expect(comment).toHaveValue("half a sen");
+  expect(await page.evaluate(() => scrollY)).toBe(before);
+});
 
 test("typed passwords do not stay for the next person", async ({ page, openAs, become }) => {
   await openAs("admin", "/#/account");

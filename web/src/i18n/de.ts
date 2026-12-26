@@ -64,6 +64,7 @@ export const de: Dictionary = {
   },
 
   room: {
+    title: "Raum",
     temperature: "Temperatur",
     humidity: "Luftfeuchte",
     battery: "Batterie",
@@ -145,6 +146,7 @@ export const de: Dictionary = {
 
   tickets: {
     title: "Tickets",
+    one: "Ticket",
     states: { open: "Offen", closed: "Geschlossen", all: "Alle" },
     which: "Welche Tickets",
     empty: {

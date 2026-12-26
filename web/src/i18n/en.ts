@@ -76,6 +76,7 @@ export const en = {
   },
 
   room: {
+    title: "Room",
     temperature: "Temperature",
     humidity: "Humidity",
     battery: "Battery",
@@ -157,6 +158,7 @@ export const en = {
 
   tickets: {
     title: "Tickets",
+    one: "Ticket",
     states: { open: "Open", closed: "Closed", all: "All" } satisfies Record<TicketState, string>,
     which: "Which tickets",
     empty: {

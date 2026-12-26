@@ -8,7 +8,6 @@ const chart = (page: Page, name: string) => page.getByRole("region", { name });
 
 test("the bathroom has two charts, and humidity shows its limits", async ({ page, openAs }) => {
   await openAs("resident", "/#/rooms/3");
-  await expect(page).toHaveTitle("Bathroom – Home Control Room");
   await expect(chart(page, "Temperature").locator("path.line")).toHaveCount(1);
   await expect(chart(page, "Temperature").locator("path.band")).toHaveCount(1);
   await expect(chart(page, "Temperature").locator("line.limit")).toHaveCount(0);

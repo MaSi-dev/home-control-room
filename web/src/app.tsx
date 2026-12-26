@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import type { FailureCode } from "./api/client.ts";
 import type { Session } from "./api/types.ts";
 import { useLanguage } from "./i18n/index.ts";
 import { useNow } from "./lib/clock.ts";
@@ -17,7 +18,7 @@ import { TicketPage } from "./pages/ticket.tsx";
 import { TicketsPage } from "./pages/tickets.tsx";
 import { UsersPage } from "./pages/users.tsx";
 import { isOld, loadRooms, REFRESH, roomsState } from "./state/rooms.ts";
-import { checkSession, personOf, sessionState } from "./state/session.ts";
+import { checkSession, coverState, personOf, sessionState, uncover } from "./state/session.ts";
 import {
   AccountIcon,
   LogIcon,
@@ -39,7 +40,11 @@ export function App() {
         </main>
       );
     case "unreachable":
-      return <UnreachablePage unavailable={state.code !== "network"} />;
+      return (
+        <main class="gate">
+          <Unreachable code={state.code} ask={checkSession} />
+        </main>
+      );
     case "anonymous":
       return (
         <>
@@ -50,34 +55,79 @@ export function App() {
     case "active": {
       const { user } = state.session;
       // With the key, nothing of one person stays for the next: no list, dialog or typed text.
-      return user.must_change_password ? (
-        <FirstPasswordPage key={personOf(user)} user={user} />
-      ) : (
-        <Shell key={personOf(user)} session={state.session} />
+      return (
+        <Covered key={personOf(user)}>
+          {user.must_change_password ? (
+            <FirstPasswordPage user={user} />
+          ) : (
+            <Shell session={state.session} />
+          )}
+        </Covered>
       );
     }
   }
 }
 
-/** The app opened, but the server does not answer. It tries again by itself. */
-function UnreachablePage({ unavailable }: { unavailable: boolean }) {
+/**
+ * Hides the page after a break until the server has said who is logged in. The page stays as it
+ * is, with its scroll position, open dialogs and typed text, for the case that nothing changed.
+ */
+function Covered({ children }: { children: ComponentChildren }) {
   const { t } = useLanguage();
-  usePolling(checkSession, 10_000);
+  const state = useStore(coverState);
+  const front = useRef<HTMLDialogElement>(null);
+  const covered = state !== null;
+
+  // A dialog, because only a dialog can lie on top of another one. It gives the focus back.
+  useLayoutEffect(() => {
+    if (!covered) return;
+    front.current?.showModal();
+    return () => front.current?.close();
+  }, [covered]);
+
+  return (
+    <>
+      <div class={covered ? "covered" : undefined}>{children}</div>
+      <dialog
+        ref={front}
+        class="cover"
+        aria-label={t.appName}
+        // Escape twice closes every dialog, whatever the page says.
+        onClose={() => coverState.get() !== null && front.current?.showModal()}
+      >
+        <div class="gate">
+          {state === "checking" && <Loading />}
+          {covered && state !== "checking" && <Unreachable code={state} ask={uncover} />}
+        </div>
+      </dialog>
+    </>
+  );
+}
+
+/** The server does not say who is logged in. `ask` asks it again, also without a click. */
+function Unreachable({ code, ask }: { code: FailureCode; ask: () => Promise<void> }) {
+  const { t } = useLanguage();
+  usePolling(ask, 10_000);
+  const unavailable = code !== "network";
   const title = unavailable ? t.connection.unavailable : t.connection.offlineTitle;
   useEffect(() => {
+    const before = document.title;
     document.title = `${title} – ${t.appName}`;
+    return () => {
+      document.title = before;
+    };
   }, [title, t]);
   return (
-    <main class="gate">
+    <>
       <div class="notice" role="status">
         <OfflineIcon />
         <h1>{title}</h1>
         <p>{unavailable ? t.connection.unavailableText : t.connection.offlineText}</p>
       </div>
-      <button type="button" class="button primary" onClick={checkSession}>
+      <button type="button" class="button primary" onClick={ask}>
         {t.retry}
       </button>
-    </main>
+    </>
   );
 }
 

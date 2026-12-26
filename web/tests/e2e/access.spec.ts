@@ -195,3 +195,21 @@ for (const path of [
     }
   });
 }
+
+// The browser keeps the titles in its history, where the next person can read them.
+for (const [locale, room, ticket] of [
+  ["en-GB", "Room", "Ticket"],
+  ["de-DE", "Raum", "Ticket"],
+] as const) {
+  test.describe(`titles in ${locale}`, () => {
+    test.use({ locale });
+    test("say nothing about the home", async ({ page, openAs }) => {
+      await openAs("resident", "/#/rooms/3");
+      await expect(page.getByRole("slider").first()).toBeVisible();
+      await expect(page).toHaveTitle(`${room} – Home Control Room`);
+      await page.goto("/#/tickets/57");
+      await expect(page.getByText("INC-000057")).toBeVisible();
+      await expect(page).toHaveTitle(`${ticket} – Home Control Room`);
+    });
+  });
+}
