@@ -303,6 +303,9 @@ prepare_version() {
     use_version "$NEW" closed
     check_space "$(docker_folder)" 1000000000
     build
+    # Otherwise the server would be closed during the download, or stay closed if it fails.
+    compose pull --quiet --policy missing db mqtt caddy ||
+        fail "the images of the other programs could not be downloaded. $NOTHING_CHANGED"
     check_port
 }
 

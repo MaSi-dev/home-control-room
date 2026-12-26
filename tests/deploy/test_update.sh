@@ -94,6 +94,12 @@ test_failed_update_with_the_same_tables() {
     in_docker start "$(container caddy)" >/dev/null
     expect "nothing was touched" test "$(containers)" = "$before"
 
+    sed -i "s|image: caddy:.*|image: localhost:1/caddy:missing|" "$CHECKOUT/compose.yaml"
+    refuse "an update that needs a missing image fails" quietly script install
+    repair_files
+    expect "it says why" says "could not be downloaded. Nothing was changed."
+    expect "this is true" test "$(containers)" = "$before"
+
     for program in api proxy; do
         "break_$program"
         refuse "an update whose $program does not start fails" quietly script install
