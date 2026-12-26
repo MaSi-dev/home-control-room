@@ -39,6 +39,8 @@ ALLOWED = {
     "sensor name": r"(?i:GVH5075_(?:AB12(?:_X)?|CD34|EF56|0000|9999|9F9F))",
     "email address": r"noreply@(?:anthropic|github)\.com|[\w.+-]+@(?:[\w-]+\.)*(?:example|invalid)"
     r"|(?:systemd-)?[\w-]+@govee-collector\.(?:conf|service|socket)|git@github\.com",
+    # The invented home network of tests/deploy/test_https.sh.
+    "private network address": r"192\.168\.77\.\d{1,3}",
     "home folder": r"/home/(?:tester|node|app)",
     # Passwords in tests and examples must contain one of these words.
     "password": r"(?is).*(?:invented|example|wrong|too_short).*",

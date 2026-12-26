@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs the server in containers: MQTT broker, database and our own programs.
+# Runs the server in containers: MQTT broker, database, our own programs and a proxy for HTTPS.
 # Run it as your normal user. It uses sudo only for the steps that need it.
 #
 #   secrets/        random passwords, created once
@@ -24,11 +24,14 @@ OLD_SECRETS=(db_app_password) # of older versions
 # All services that use the database, in the order of their start. The worker is the last one,
 # because the broker forgets each reading that it has stored. Until then, everything can be undone.
 PROGRAMS=(api worker)
+PROXY=caddy # empty in the demo
 BACKUPS=$ROOT/data/backups
 INSTALLED=$ROOT/data/installed
 
 # shellcheck source=deploy/collector-account.sh
 source "$ROOT/deploy/collector-account.sh"
+# shellcheck source=deploy/authority.sh
+source "$ROOT/deploy/authority.sh"
 BROKER_UID=1883 # the user mosquitto in the container
 
 DOCKER=(docker)
@@ -46,6 +49,11 @@ Usage: deploy/server.sh COMMAND
 
   create-admin               create the first user of the web app
   reset-password USERNAME    give a user a temporary password
+
+  certificate                copy the certificate for the phones, and show its fingerprint
+  backup-authority [FILE]    save the certificate authority with its key, encrypted
+  restore-authority FILE     use a saved certificate authority again
+  replace-authority [--yes]  create a new one, for example if the key was stolen
 
   demo [--quiet-logins]      start a second server with invented sensors; can hide the passwords
   demo-logins                show the address and the logins of the demo again
@@ -182,14 +190,9 @@ check_space() {
 docker_folder() { "${DOCKER[@]}" info --format '{{.DockerRootDir}}'; }
 
 check_port() {
-    local address port
-    address=$(setting HCR_HTTP_ADDRESS)
-    port=$(setting HCR_HTTP_PORT)
-    port=${port:-8080}
-    if [[ $(compose port api 8080 2>/dev/null) == *:"$port" ]]; then return; fi # it is ours
-    if (exec 4<>"/dev/tcp/${address:-127.0.0.1}/$port") 2>/dev/null; then
-        fail "another program uses the port $port. Stop it, or change HCR_HTTP_PORT in .env." \
-            "Nothing was changed."
+    if [[ -n $(compose ps --quiet --status running caddy) ]]; then return; fi # it is ours
+    if [[ -n $(ss --listening --tcp --numeric --no-header "sport = :443") ]]; then
+        fail "another program uses the port 443. Stop it first. Nothing was changed."
     fi
 }
 
@@ -201,6 +204,8 @@ build() {
 
 # Everything that can be found out before something changes.
 prepare_version() {
+    set_hostname
+    if [[ -z $NEW_AUTHORITY ]]; then have_authority_for "$(setting HCR_HOSTNAME)"; fi
     check_space "$(docker_folder)" 1000000000
     build
     check_port
@@ -219,7 +224,11 @@ start_version() {
             python -m home_control_room.server.self_test "$program" ||
             fail "the program $program cannot work with the database."
     done
-    for program in "${PROGRAMS[@]}"; do start_services --remove-orphans "$program"; done
+    for program in "${PROGRAMS[@]}"; do
+        start_services --remove-orphans "$program"
+        # The proxy needs the API for its health check. It is always new, like the broker.
+        if [[ $program == api && -n $PROXY ]]; then start_services --force-recreate "$PROXY"; fi
+    done
 }
 
 # Images that were replaced, and containers of commands that were killed.
@@ -238,10 +247,12 @@ finish_version() {
     local new=$INSTALLED.new name
     CHANGING=
     REPLACED=
+    NEW_AUTHORITY=
+    remove_unused_authority
     rm -rf "${new:?}"
     install -d -m 0700 "$ROOT/data" "$new" "$new/deploy"
     cp "$ROOT/compose.yaml" "$new/"
-    cp -R "$ROOT/deploy/mosquitto" "$new/deploy/"
+    cp -R "$ROOT/deploy/mosquitto" "$ROOT/deploy/caddy" "$new/deploy/"
     {
         cat "$ROOT/.env"
         echo
@@ -255,6 +266,8 @@ finish_version() {
     rm -rf "${INSTALLED:?}"
     mv "$new" "$INSTALLED"
     for name in "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
+    # Older versions had a port for the web app, in this network.
+    "${DOCKER[@]}" network rm "${PROJECT}_web" >/dev/null 2>&1 || true
     remove_replaced
     remove_remains
 }
@@ -302,6 +315,7 @@ UNFINISHED_BACKUP=
 CHANGING=  # the containers are not those of data/installed/
 RESTORING= # hcr_restore may exist
 REPLACED=  # the name that the real database gets during a restore
+NEW_AUTHORITY= # "prepared" or "used", while the certificate authority is replaced
 
 # In a trap, a `return` without a number returns the error from before the trap.
 clean_up() {
@@ -313,6 +327,10 @@ clean_up() {
         return 0
     fi
     if [[ -n $RESTORING ]]; then remove_unfinished_restore || true; fi
+    if [[ $NEW_AUTHORITY == used ]]; then
+        compose rm --stop --force caddy && exchange_authority || true
+    fi
+    if [[ -n $NEW_AUTHORITY ]]; then remove_unused_authority || true; fi
     if [[ -n $CHANGING ]]; then return_to_installed || true; fi
 } >&2
 trap clean_up EXIT
@@ -336,6 +354,20 @@ create_secrets() {
         chmod 0644 "$SECRETS_DIR/$name.new"
         mv "$SECRETS_DIR/$name.new" "$SECRETS_DIR/$name"
     done
+}
+
+# The name of the web app in the home network. Its certificate is only valid for this name.
+set_hostname() {
+    local name label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    name=$(setting HCR_HOSTNAME)
+    if [[ -z $name ]]; then
+        # Raspberry Pi OS announces this name in the network (mDNS).
+        name=$(uname -n | cut -d. -f1 | tr '[:upper:]' '[:lower:]').local
+        printf '\n# The web app has the address https://HCR_HOSTNAME\nHCR_HOSTNAME=%s\n' "$name" \
+            >>"$ROOT/.env"
+    fi
+    [[ ${#name} -le 253 && $name =~ ^($label\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] ||
+        fail "HCR_HOSTNAME in .env must be a name like raspberrypi.local, in small letters."
 }
 
 setting() {
@@ -418,7 +450,7 @@ install_server() {
     check_collector
     find_docker
     if [[ ! -e $ROOT/.env ]]; then
-        cp "$ROOT/.env.example" "$ROOT/.env"
+        install -m 0600 "$ROOT/.env.example" "$ROOT/.env"
         echo "Created .env with the default settings"
     fi
     folder=$(setting MQTT_SOCKET_DIR)
@@ -435,16 +467,92 @@ install_server() {
         compose stop "${PROGRAMS[@]}" # new readings wait in the MQTT broker
         write_backup "$BACKUPS/before-update-$(date +%Y%m%d-%H%M%S).tar.gz"
     fi
+    if [[ -n $NEW_AUTHORITY ]]; then
+        compose rm --stop --force caddy
+        exchange_authority
+        NEW_AUTHORITY=used
+    fi
     start_services db
     tables || fail "the tables could not be updated."
     start_version
     finish_version
     connect_collector "$folder"
-    echo "The server is running."
+    echo "The server is running: https://$(setting HCR_HOSTNAME)"
     if [[ $(query --tuples-only --no-align --command="
         SELECT count(*) FROM hcr.users WHERE active AND role = 'admin'") == 0 ]]; then
         echo "Next, create the first user of the web app: deploy/server.sh create-admin"
+        echo "Then get the certificate for your devices: deploy/server.sh certificate"
     fi
+}
+
+# --- The certificate authority ---
+
+# A copy without the key, at a place that the user can reach from another computer.
+certificate() {
+    local file=$ROOT/data/certificate/home-control-room.crt
+    require_installation
+    sudo test -e "$AUTHORITY/root.crt" || fail "there is no certificate yet. Run: deploy/server.sh install"
+    install -d -m 0700 "$ROOT/data" "$ROOT/data/certificate"
+    sudo cat "$AUTHORITY/root.crt" | openssl x509 -out "$file"
+    cat <<TEXT
+Certificate for your devices: $file
+Only valid for:               $(authority_name "$AUTHORITY")
+$(certificate_info "$AUTHORITY" -startdate -enddate | sed 's/^notBefore=/Valid from:                   /
+    s/^notAfter=/Valid until:                  /')
+SHA-256 fingerprint:
+  $(authority_fingerprint "$AUTHORITY")
+
+It contains no secret. How to install it: docs/guides/phone.en.md or phone.de.md
+TEXT
+}
+
+backup_authority() {
+    local file=${1:-$ROOT/data/authority-$(date +%Y%m%d-%H%M%S).pem}
+    require_installation
+    [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
+    [[ ! -e $file && ! -L $file ]] || fail "$file already exists."
+    sudo test -e "$AUTHORITY/root.key" || fail "there is no certificate authority yet."
+    UNFINISHED_BACKUP=$(mktemp "$file.unfinished.XXXXXX") || fail "cannot create $file."
+    echo "Choose a password for the file, with at least 5 words. Without it, the file is useless."
+    write_authority_backup >"$UNFINISHED_BACKUP" || fail "the backup failed."
+    sync
+    mv --no-target-directory --update=none-fail "$UNFINISHED_BACKUP" "$file" ||
+        fail "$file already exists."
+    UNFINISHED_BACKUP=
+    echo "Saved $file"
+}
+
+restore_authority() {
+    [[ -f ${1:-} ]] || fail "which file? Example: deploy/server.sh restore-authority FILE"
+    require_installation
+    only_one_at_a_time
+    [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
+    set_hostname
+    NEW_AUTHORITY=prepared
+    read_authority_backup "$1" "$(setting HCR_HOSTNAME)"
+    install_server
+    echo "The server uses the certificate authority from $1."
+}
+
+replace_authority() {
+    local old='' answer
+    require_installation
+    only_one_at_a_time
+    if [[ ${1:-} != --yes ]]; then
+        echo "After this, no device can open the web app until you have installed the new certificate"
+        echo "on it, see docs/guides/. The old key is deleted."
+        read -r -p "Type yes to continue: " answer <&3 || true
+        [[ ${answer:-} == yes ]] || fail "stopped. Nothing was changed."
+    fi
+    if sudo test -e "$AUTHORITY/root.crt"; then old=$(authority_fingerprint "$AUTHORITY"); fi
+    set_hostname
+    NEW_AUTHORITY=prepared
+    make_authority "$(setting HCR_HOSTNAME)"
+    install_server
+    echo "The server has a new certificate authority. Remove the old certificate from all devices."
+    echo "Its SHA-256 fingerprint: ${old:-unknown}"
+    echo
+    certificate
 }
 
 # Asks for passwords, so it needs the real input. The passwords never pass through this script.
@@ -553,6 +661,8 @@ uninstall() {
     if [[ -n $delete_data ]]; then
         compose down --remove-orphans --volumes
         for name in "${SECRETS[@]}" "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
+        remove_unused_authority
+        sudo rm -rf "${AUTHORITY:?}"
     else
         compose down --remove-orphans
     fi
@@ -575,14 +685,17 @@ uninstall() {
     fi
 
     if [[ -n $delete_data ]]; then
-        echo "The server and its data are removed. Backups and .env are still there."
+        echo "The server, its data and its certificate authority are removed. Backups and .env are"
+        echo "still there. Remove the certificate from your devices, see docs/guides/."
     else
-        echo "The server is removed. The readings, secrets/ and .env are still there."
+        echo "The server is removed. The readings, the certificate authority, secrets/ and .env are"
+        echo "still there."
     fi
 }
 
 use_demo() {
     PROJECT=hcr-demo
+    PROXY=
     SECRETS_DIR=$ROOT/secrets/demo
     COMPOSE_OPTIONS+=(--file "$ROOT/compose.demo.yaml" --env-file "$ROOT/deploy/demo.env")
     SECRETS+=(demo_admin_password demo_resident_password)
@@ -659,6 +772,10 @@ reset-password)
     [[ $# == 1 ]] || fail "which user? Example: deploy/server.sh reset-password alex"
     manage_users reset-password -- "$1" # a name can start with a dash
     ;;
+certificate) certificate ;;
+backup-authority) backup_authority "$@" ;;
+restore-authority) restore_authority "$@" ;;
+replace-authority) replace_authority "$@" ;;
 demo) demo "$@" ;;
 demo-logins)
     use_demo

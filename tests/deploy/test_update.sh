@@ -3,8 +3,8 @@
 # and the way back to an older version. Like test_server.sh, it needs a throwaway Debian 13 system
 # and must NEVER run on the real Pi.
 #
-# Usage: test_update.sh updates|restores. The parts need separate systems, so that they can run at the
-# same time.
+# Usage: test_update.sh updates|restores|old-port. The parts need separate systems, so that they can
+# run at the same time. "old-port" starts with the last version without HTTPS.
 #
 # The "new version" is this one with one more migration.
 #
@@ -15,16 +15,16 @@ set -euo pipefail
 # shellcheck source=tests/deploy/helpers.sh
 source "$(dirname "${BASH_SOURCE[0]}")/helpers.sh"
 PART=${1:-}
-[[ $PART == updates || $PART == restores ]] || {
-    echo "Which part? updates or restores" >&2
+[[ $PART == updates || $PART == restores || $PART == old-port ]] || {
+    echo "Which part? updates, restores or old-port" >&2
     exit 1
 }
 BACKUPS=$CHECKOUT/data/backups
-SERVER=$CHECKOUT/src/home_control_room/server
+SOURCE=$CHECKOUT/src/home_control_room/server
 
 says() { grep -qF -- "$1" "$(output)"; }
-port_is_used() { (exec 4<>/dev/tcp/127.0.0.1/8099) 2>/dev/null; }
-running() { healthy api && healthy worker && healthy mqtt; }
+port_is_open() { (exec 4<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+running() { healthy api && healthy worker && healthy mqtt && healthy caddy; }
 version() { query "SELECT max(version) FROM schema_migrations"; }
 rooms() { query "SELECT string_agg(name, ' ' ORDER BY name) FROM rooms"; }
 add_room() { query "INSERT INTO rooms (name) VALUES ('$1')"; }
@@ -36,23 +36,28 @@ set_up() { # set_up NAME VALUE   change .env
 # With this, the worker ends at once. The API is not affected, so it is already running then.
 break_worker() { set_up READINGS_RETENTION_DAYS 5; }
 repair_worker() { set_up READINGS_RETENTION_DAYS 365; }
+break_proxy() { echo "}" >>"$CHECKOUT/deploy/caddy/Caddyfile"; }
+repair_proxy() { git -C "$CHECKOUT" checkout --quiet deploy/caddy/Caddyfile; }
 
 commit() {
     git -C "$CHECKOUT" add --all
     git -C "$CHECKOUT" -c user.name=test -c user.email=test@example.invalid commit --quiet -m "$1"
     git -C "$CHECKOUT" rev-parse --short HEAD
 }
+add_migration() { # add_migration NUMBER
+    echo "ALTER TABLE rooms ADD COLUMN extra integer; CREATE TABLE extra (id integer);" \
+        >"$SOURCE/migrations/$(printf %04d "$1")_extra.sql"
+    sed -i 's/^LEFT_OUT = (/&\n    "extra",/' "$SOURCE/backup.py"
+}
 create_versions() {
     local number
     OLD=$(git -C "$CHECKOUT" rev-parse --short HEAD)
-    number=$(find "$SERVER/migrations" -name '*.sql' | wc -l)
+    number=$(find "$SOURCE/migrations" -name '*.sql' | wc -l)
     OLD_TABLES=$number
     checkout "$OLD"
-    echo "ALTER TABLE rooms ADD COLUMN extra integer; CREATE TABLE extra (id integer);" \
-        >"$SERVER/migrations/$(printf %04d $((number + 1)))_extra.sql"
-    sed -i 's/^LEFT_OUT = (/&\n    "extra",/' "$SERVER/backup.py"
+    add_migration $((number + 1))
     NEW=$(commit "New version")
-    echo "SELECT invented_error;" >"$SERVER/migrations/$(printf %04d $((number + 2)))_error.sql"
+    echo "SELECT invented_error;" >"$SOURCE/migrations/$(printf %04d $((number + 2)))_error.sql"
     BROKEN=$(commit "Broken version")
     checkout "$OLD"
 }
@@ -86,30 +91,37 @@ interrupted() {
 
 # --- Tests ---
 
+containers() {
+    in_docker inspect -f '{{.Id}}' "$(container api)" "$(container worker)" "$(container db)" \
+        "$(container mqtt)" "$(container caddy)"
+}
+
 test_failed_update_with_the_same_tables() {
     echo "== A failed update that does not change the tables"
     local before
-    before=$(in_docker inspect -f '{{.Id}}' "$(container api)" "$(container worker)" \
-        "$(container db)" "$(container mqtt)")
-    python3 -m http.server --bind 127.0.0.1 8099 >/dev/null 2>&1 &
-    local other=$!
-    set_up HCR_HTTP_PORT 8099
-    wait_for 10 port_is_used || failed "the other program does not run"
+    before=$(containers)
+    in_docker stop "$(container caddy)" >/dev/null
+    sudo python3 -m http.server --bind 127.0.0.1 443 >/dev/null 2>&1 &
+    wait_for 10 port_is_open 443 || failed "the other program does not run"
     refuse "a port that another program uses is noticed" quietly script install
-    expect "it says which" says "another program uses the port 8099"
+    expect "it says which" says "another program uses the port 443"
     refuse "also before a restore" quietly script restore "$BACKUPS/first.tar.gz" --yes
-    kill "$other"
-    set_up HCR_HTTP_PORT 8080
-    expect "nothing was touched" test "$(in_docker inspect -f '{{.Id}}' "$(container api)" \
-        "$(container worker)" "$(container db)" "$(container mqtt)")" = "$before"
+    sudo pkill -f "http.server --bind 127.0.0.1 443"
+    in_docker start "$(container caddy)" >/dev/null
+    expect "nothing was touched" test "$(containers)" = "$before"
 
-    set_up HCR_PUBLIC_ORIGINS http://not-allowed.example
-    refuse "an update whose API does not start fails" quietly script install
-    set_up HCR_PUBLIC_ORIGINS ""
+    break_proxy
+    refuse "an update whose proxy does not start fails" quietly script install
+    repair_proxy
     expect "the version from before runs again" running
     expect "it says so" says "The version from before runs again, with the data from before."
-    expect "it is really the old one" answers 200 localhost:8080 GET /api/health
+    expect "it is really the old one" answers 200 "$ADDRESS" GET /api/health
     refuse "no backup was needed" compgen -G "$BACKUPS/before-update-*"
+}
+
+follow() { # follow COMMANDS   what the script advises after a failed update
+    (cd "$CHECKOUT" && bash -euc "${1/%.tar.gz/.tar.gz --yes}") >"$(output)" 2>&1 ||
+        { cat "$(output)" && failed "the way back"; }
 }
 
 test_failed_update_with_new_tables() {
@@ -141,8 +153,7 @@ test_failed_update_with_new_tables() {
     expect "it says which commands lead back" test "$(wc -l <<<"$commands")" = 3
     expect "also to the old settings" grep -q "cp data/installed/settings .env" <<<"$commands"
     reading test_waiting 1 | publish
-    (cd "$CHECKOUT" && bash -euc "${commands/%.tar.gz/.tar.gz --yes}") >"$(output)" 2>&1 ||
-        { cat "$(output)" && failed "the way back"; }
+    follow "$commands"
     expect "the old version runs" running
     expect "with the old tables" test "$(version)" = "$OLD_TABLES"
     refuse "the setting that broke the worker is gone" \
@@ -295,8 +306,74 @@ test_socket_folder() {
     set_up MQTT_SOCKET_DIR /var/lib/home-control-room/mqtt
 }
 
+# --- From the version without HTTPS, which has a port only for the Pi itself ---
+
+old_port_works() { healthy api && healthy worker && answers 200 localhost:8080 GET /api/health; }
+proxy_is_gone() { ! port_is_open 443 && ! in_docker inspect "$(container caddy)" >/dev/null 2>&1; }
+
+test_old_port() {
+    local new added number
+    new=$(git -C "$CHECKOUT" rev-parse HEAD)
+    added=$(git -C "$CHECKOUT" log --diff-filter=A --format=%H -- deploy/caddy/Caddyfile | tail -n 1)
+    checkout "$added^" || failed "this test needs the full history of Git"
+    expect "install the version without HTTPS" quietly script install
+    expect "it has a port" old_port_works
+    add_room first
+
+    echo "== Failed updates return to it"
+    checkout "$new"
+    break_proxy
+    refuse "an update whose proxy does not start fails" quietly script install </dev/null
+    repair_proxy
+    expect "it says so" says "The version from before runs again, with the data from before."
+    expect "the port is there again" old_port_works
+    expect "there is no proxy" proxy_is_gone
+
+    number=$(find "$SOURCE/migrations" -name '*.sql' | wc -l)
+    add_migration $((number + 1))
+    commit "With other tables" >/dev/null
+    break_worker
+    refuse "an update that fails after a change of the tables" quietly script install </dev/null
+    follow "$(grep '^  ' "$(output)")"
+    expect "the commands that it says lead back to the port" old_port_works
+    expect "there is no proxy" proxy_is_gone
+    expect "the data is there" test "$(rooms)" = first
+
+    echo "== The update"
+    checkout "$new"
+    expect "it asks no questions" quietly script install </dev/null
+    expect "everything runs" running
+    expect "it says the new address" says "https://$ADDRESS"
+    expect "the web app has HTTPS" answers 200 "$ADDRESS" GET /api/health
+    refuse "the port is closed" port_is_open 8080
+    refuse "its network is gone" grep -q "${PROJECT}_web" <(in_docker network ls)
+    expect "the data is there" test "$(rooms)" = first
+
+    echo "== The way back"
+    checkout "$added^"
+    expect "install the old version" quietly script install
+    expect "the port is there again" old_port_works
+    expect "there is no proxy" proxy_is_gone
+    expect "the data is there" test "$(rooms)" = first
+    checkout "$new"
+    expect "update again" quietly script install
+    expect "everything runs" running
+}
+
+finish() {
+    quietly script uninstall --delete-data
+    refuse "nothing is left" grep -q "$PROJECT" \
+        <(in_docker ps -a && in_docker volume ls && in_docker image ls)
+    echo "All tests of the part $PART passed in $SECONDS seconds."
+}
+
 echo "== Install"
 git clone --quiet "$REPO" "$CHECKOUT"
+if [[ $PART == old-port ]]; then
+    test_old_port
+    finish
+    exit
+fi
 create_versions
 install_interrupter
 expect "install the server" quietly script install
@@ -312,6 +389,4 @@ else
     test_interruptions
     test_socket_folder
 fi
-quietly script uninstall --delete-data
-refuse "nothing is left" grep -q "$PROJECT" <(in_docker ps -a && in_docker volume ls && in_docker image ls)
-echo "All tests of the part $PART passed in $SECONDS seconds."
+finish
