@@ -10,6 +10,7 @@ import contextlib
 import json
 import logging
 import math
+import re
 import threading
 import time
 import traceback
@@ -144,6 +145,9 @@ class Home:
 
 
 def _number(value: object, lowest: float, highest: float) -> float | None:
+    # The documentation of Bosch says that the target temperature is text, for example "21.5".
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]{1,3}(\.[0-9]{1,3})?", value):
+        value = float(value)
     # Python counts True and False as numbers, and reads NaN from JSON.
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None

@@ -247,9 +247,9 @@ class ReadingStore:
         """
         return self._connection.execute(_DELETE_WRONG_LIGHTS, [now]).rowcount
 
-    def correct_times(self, by: timedelta, *, since: datetime, until: datetime) -> None:
-        """Keep the pauses and the open tickets right when the clock was set."""
-        humidity_check.correct_times(self._connection, by, since=since, until=until)
+    def correct_times(self, until: datetime) -> None:
+        """Begin the check of all rooms again after the clock was set. Before, it said `until`."""
+        humidity_check.correct_times(self._connection, until)
 
     def check_humidity(self, room_id: int) -> bool:
         """Open and close tickets of one room. Return whether there are more readings to check."""

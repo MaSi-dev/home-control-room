@@ -84,16 +84,6 @@ class BrokerError(Exception):
     """There is no working connection to the MQTT broker."""
 
 
-@dataclass(frozen=True, slots=True)
-class Correction:
-    """Somebody has set the clock `by` this time. Before, it had shown the times from `since`, when
-    the computer started, to `until`."""
-
-    by: timedelta
-    since: datetime
-    until: datetime
-
-
 class ClockWatch:
     """Notices when somebody or something sets the clock of the computer.
 
@@ -120,16 +110,11 @@ class ClockWatch:
         trusted = monotonic - self._not_set_since - STEADY_TIME
         return utc - timedelta(seconds=trusted) if trusted >= 0 else None
 
-    def correction(self) -> Correction | None:
-        """Return how the clock was set since the last `confirm`."""
+    def correction(self) -> datetime | None:
+        """If the clock was set since the last `confirm`, return what it said directly before."""
         if self._confirmed is None or self._difference == self._confirmed:
             return None
-        return Correction(
-            by=timedelta(seconds=self._difference - self._confirmed),
-            # The monotonic clock of Linux counts from the start of the computer.
-            since=datetime.fromtimestamp(self._confirmed, UTC),
-            until=datetime.fromtimestamp(self._confirmed + self._not_set_since, UTC),
-        )
+        return datetime.fromtimestamp(self._confirmed + self._not_set_since, UTC)
 
     def confirm(self) -> None:
         self._confirmed = self._difference
@@ -394,17 +379,17 @@ class Worker:
             self._next_check = now + CHECK_INTERVAL
 
     def _correct_times(self, store: ReadingStore, moment: Moment) -> None:
-        """After the clock was set, correct the times that people and tickets have. This comes
-        before the next reading is stored, because later nobody can tell old and new ones apart.
+        """After the clock was set, begin the check of all rooms again. This comes before the next
+        reading is stored, because later nobody can tell old and new ones apart.
 
         But an error here must never stop the storing. Then this tries again a minute later.
         """
-        correction = self._clock.correction()
-        if correction is None or moment.monotonic < self._next_correction:
+        until = self._clock.correction()
+        if until is None or moment.monotonic < self._next_correction:
             return
         self._next_correction = moment.monotonic + HUMIDITY_INTERVAL
         try:
-            store.correct_times(correction.by, since=correction.since, until=correction.until)
+            store.correct_times(until)
         except Exception as error:
             if store.closed:
                 raise  # as in `_check_humidity`

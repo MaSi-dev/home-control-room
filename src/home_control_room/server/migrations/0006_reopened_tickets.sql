@@ -2,13 +2,11 @@
 ALTER TABLE tickets
     ADD COLUMN reopened_at timestamptz, -- the last time, null: never
     -- The first reading that counted when the ticket was opened. The highest humidity is from the
-    -- time since then.
+    -- time since then. After the clock was set, this begins again.
     ADD COLUMN counts_from timestamptz,
     ADD CHECK (closed_at >= reopened_at);
 UPDATE tickets SET counts_from = opened_at - minutes * interval '1 minute';
-ALTER TABLE tickets
-    ALTER COLUMN counts_from SET NOT NULL,
-    ADD CHECK (counts_from <= opened_at);
+ALTER TABLE tickets ALTER COLUMN counts_from SET NOT NULL;
 
 ALTER TABLE ticket_history
     DROP CONSTRAINT ticket_history_kind_check,
@@ -19,15 +17,13 @@ ALTER TABLE ticket_history
         CHECK ((kind IN ('comment', 'reopened')) = (text IS NOT NULL));
 
 -- When a person last closed or reopened a ticket of this room. Readings from before do not count
--- any more. Null: never, or the system closed one since then.
+-- any more. After the clock was set, all rooms begin again in the same way. Null: never, or the
+-- system closed a ticket since then.
 ALTER TABLE rooms
     ADD COLUMN humidity_reset_at timestamptz,
     -- After a closing by a person, no ticket opens until then if the room was not dry in between.
     -- Null: there is no pause.
     ADD COLUMN humidity_paused_until timestamptz,
-    -- After somebody set the clock back: until then, there are readings from before and after this
-    -- in the wrong order. They open and close no ticket. Null: this never happened.
-    ADD COLUMN humidity_mixed_until timestamptz,
     ADD CHECK (humidity_paused_until IS NULL OR humidity_reset_at IS NOT NULL);
 UPDATE rooms SET humidity_reset_at = time, humidity_paused_until = time + interval '12 hours'
 FROM (
@@ -41,7 +37,6 @@ GRANT UPDATE (reopened_at) ON tickets TO hcr_api;
 GRANT INSERT (counts_from) ON tickets TO hcr_worker;
 GRANT UPDATE (counts_from) ON tickets TO hcr_worker; -- after the clock was corrected
 GRANT UPDATE (humidity_reset_at, humidity_paused_until) ON rooms TO hcr_api, hcr_worker;
-GRANT UPDATE (humidity_mixed_until) ON rooms TO hcr_worker;
 
 -- The worker found the last closing there. Now it is in the room.
 DROP INDEX tickets_closed;

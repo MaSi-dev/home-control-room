@@ -5,10 +5,11 @@ through everything that arrived in the meantime, and the result is the same as w
 reading is checked twice.
 """
 
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import psycopg
 from psycopg.rows import dict_row
@@ -27,7 +28,7 @@ _NOW = "SELECT clock_timestamp()"
 # The lock stops a second worker, but not the storing of new readings.
 _ROOM = """
     SELECT humidity_open_above, humidity_close_below, humidity_minutes, humidity_checked_until,
-        humidity_reset_at, humidity_paused_until, humidity_mixed_until
+        humidity_reset_at, humidity_paused_until
     FROM rooms WHERE id = %s FOR NO KEY UPDATE
 """
 _NEW_READINGS = """
@@ -63,79 +64,54 @@ _KEEP_READING = """
     WHERE rooms.id = room_id AND name = %(room)s AND measured_at = %(measured_at)s
         AND clock_was_wrong AND (temperature, humidity, battery, rssi) = (
             %(temperature)s::numeric(4, 1), %(humidity)s::numeric(4, 1), %(battery)s, %(rssi)s)
+    RETURNING room_id
 """
-# If the room was dry since the closing by a person, the pause is over. This must be stored before
-# the times of the readings and of the closing do not fit together any more. Readings that wait for
-# their time do not count yet.
-_END_PAUSES = """
-    UPDATE rooms SET humidity_paused_until = NULL,
-        humidity_reset_at = first_dry - interval '1 microsecond' -- so that this reading counts
-    FROM rooms AS same CROSS JOIN LATERAL (
-        SELECT min(measured_at) AS first_dry FROM readings
-        WHERE room_id = same.id AND measured_at > same.humidity_reset_at
-            AND measured_at <= greatest(same.humidity_checked_until, %(until)s)
-            AND NOT clock_was_wrong AND humidity < same.humidity_close_below
-    ) AS dry
-    WHERE same.id = rooms.id AND rooms.humidity_paused_until IS NOT NULL AND first_dry IS NOT NULL
-"""
-_MOVE_RESETS = """
-    UPDATE rooms SET humidity_reset_at = humidity_reset_at + %(by)s
-    WHERE humidity_reset_at BETWEEN %(since)s AND %(until)s
-"""
-# The closing was 12 hours before the end of the pause.
-_MOVE_PAUSES = """
-    UPDATE rooms SET humidity_paused_until = humidity_paused_until + %(by)s,
-        humidity_reset_at = greatest(humidity_reset_at, humidity_paused_until - %(pause)s + %(by)s)
-    WHERE humidity_paused_until - %(pause)s BETWEEN %(since)s AND %(until)s
-"""
-_SHORTEN_PAUSES = """
-    UPDATE rooms SET humidity_paused_until = %(now)s + %(pause)s
-    WHERE humidity_paused_until > %(now)s + %(pause)s
-"""
-# The clock is right since `since`. What a person did from then until now has the right time. If
-# there is a pause, its end says when that was. Without one, it was a reopening, or the time is that
-# of the first dry reading, which can be wrong itself. All other later times are wrong.
-_SET_RESETS_BACK = """
-    UPDATE rooms SET humidity_reset_at = CASE
-        WHEN humidity_paused_until - %(pause)s > %(since)s
-            AND humidity_paused_until - %(pause)s <= %(now)s THEN humidity_paused_until - %(pause)s
-        WHEN humidity_paused_until IS NULL AND humidity_reset_at <= %(now)s AND NOT EXISTS (
-            SELECT FROM readings WHERE room_id = rooms.id AND clock_was_wrong
-                AND measured_at = humidity_reset_at + interval '1 microsecond'
-        ) THEN humidity_reset_at
-        ELSE %(since)s END
-    WHERE humidity_reset_at > %(since)s
-"""
-# Directly after the clock was set back, all readings with a later time are old.
-_SKIP_OLD_DRY_READINGS = f"""
-    UPDATE rooms SET humidity_reset_at = {tickets.AFTER_OLD_ONES.format("humidity_reset_at")}
-    WHERE humidity_paused_until IS NOT NULL AND humidity_reset_at >= %(since)s
-"""  # noqa: S608
-# The times of the last hours come again. Readings from later than one hour are marked as wrong when
-# the clock was steady for that long. The others are mixed with the new ones.
-_NOTE_MIXED_READINGS = """
-    UPDATE rooms SET humidity_mixed_until = (
+# After the clock was set, the check of a room begins again, without a pause. If the clock was set
+# back, the times of the last hours come again. Then only what is later than the old readings of the
+# next hour counts. Still later ones are marked as soon as the clock can be trusted.
+_BEGIN_AGAIN = """
+    UPDATE rooms SET humidity_paused_until = NULL, humidity_reset_at = greatest(%(now)s, (
         SELECT max(measured_at) FROM readings
-        WHERE room_id = rooms.id AND NOT clock_was_wrong
-            AND measured_at > %(since)s
-            AND measured_at <= %(since)s + interval '1 hour' + %(future)s
+        WHERE room_id = rooms.id AND NOT clock_was_wrong AND measured_at > %(now)s
+            AND measured_at <= %(now)s + interval '1 hour' + %(max_future)s
+    ))
+"""
+# An open ticket keeps its highest humidity: from the readings before the clock was set, and, if it
+# was opened with a clock that was ahead, from those with that clock.
+_BEGIN_TICKETS_AGAIN = """
+    UPDATE tickets SET counts_from = humidity_reset_at,
+        highest_humidity = CASE WHEN status = 'closed' THEN highest_humidity
+            ELSE greatest(highest_humidity, (
+                SELECT max(humidity) FROM readings
+                WHERE readings.room_id = tickets.room_id AND NOT clock_was_wrong
+                    AND measured_at >= counts_from
+                    AND (measured_at <= least(%(now)s, %(until)s) OR measured_at BETWEEN opened_at
+                        AND greatest(humidity_checked_until, %(until)s))
+            )) END
+    FROM rooms WHERE rooms.id = room_id AND (status <> 'closed' OR counts_from > %(now)s)
+"""
+# The same after the marking, if something of the room was wrong. All readings since `right_since`
+# are right, and also what a person has closed or reopened since then.
+_BEGIN_AFTER_WRONG_TIMES = """
+    UPDATE rooms SET
+        humidity_reset_at = coalesce(
+            CASE WHEN closed_at BETWEEN %(right_since)s AND %(now)s THEN closed_at END,
+            (SELECT reopened_at FROM tickets WHERE room_id = rooms.id AND status <> 'closed'
+                AND reopened_at BETWEEN %(right_since)s AND %(now)s),
+            %(right_since)s
+        ),
+        humidity_paused_until = CASE WHEN closed_at BETWEEN %(right_since)s AND %(now)s
+            THEN rooms.humidity_paused_until END
+    FROM (SELECT id, humidity_paused_until - %(pause)s AS closed_at FROM rooms) AS pause
+    WHERE pause.id = rooms.id AND (
+        rooms.id = ANY(%(marked)s) OR humidity_reset_at > %(now)s OR closed_at > %(now)s
+        OR EXISTS (SELECT FROM tickets
+            WHERE room_id = rooms.id AND status <> 'closed' AND counts_from > %(now)s)
     )
 """
-_FORGET_MIXED = """
-    UPDATE rooms SET humidity_mixed_until = %(now)s WHERE humidity_mixed_until > %(now)s
+_FORGET_STARTS = """
+    UPDATE tickets SET counts_from = %(right_since)s WHERE counts_from > %(now)s
 """
-# The highest humidity of a ticket counts from then on. There can be older readings with a later
-# time, from before the ticket. So it begins after the last one that would change the value.
-_SET_STARTS_BACK = """
-    UPDATE tickets SET counts_from = greatest(%(since)s, (
-        SELECT max(measured_at) + interval '1 microsecond' FROM readings
-        WHERE readings.room_id = tickets.room_id AND NOT clock_was_wrong
-            AND measured_at > %(since)s AND measured_at < counts_from
-            AND humidity > highest_humidity
-    ))
-    WHERE counts_from > %(since)s
-"""
-_FORGET_STARTS = "UPDATE tickets SET counts_from = %(now)s WHERE counts_from > %(now)s"
 _FORGET_CHECKED = """
     UPDATE rooms SET humidity_checked_until = %(now)s WHERE humidity_checked_until > %(now)s
 """
@@ -172,56 +148,49 @@ def forget_wrong_times(connection: psycopg.Connection, wrong_times: WrongTimes) 
     readings.
     """
     times = {"now": wrong_times.now, "limit": wrong_times.limit}
-    marked = 0
+    marked = Counter()  # for each room
     with connection.transaction(), connection.cursor() as cursor:
         cursor.execute("SET LOCAL lock_timeout = '200ms'")
-        rooms = cursor.execute(_LOCK_ROOMS).fetchall()
-        # This needs the readings before their mark.
-        cursor.execute(_END_PAUSES, {"until": wrong_times.now})
-        for room_id, name in rooms:
+        for room_id, name in cursor.execute(_LOCK_ROOMS).fetchall():
             parameters = times | {"room": room_id, "real": wrong_times.rejections.get(name)}
-            marked += cursor.execute(_MARK_READINGS, parameters).rowcount
+            marked[room_id] += cursor.execute(_MARK_READINGS, parameters).rowcount
             cursor.execute(_FORGET_REJECTION, parameters)
         if wrong_times.readings:
-            cursor.executemany(_KEEP_READING, map(asdict, wrong_times.readings.values()))
-            marked -= cursor.rowcount
+            real = map(asdict, wrong_times.readings.values())
+            cursor.executemany(_KEEP_READING, real, returning=True)
+            marked.subtract(room_id for (room_id,) in _all_rows(cursor))
         cursor.execute(_FORGET_CHECKED, times)
-        _set_back(connection, wrong_times.now)
-        # All readings from later than that are right now, and none is mixed with old ones.
-        cursor.execute(_FORGET_MIXED, times)
-        cursor.execute(_FORGET_STARTS, times)
-    return marked
+        (now,) = cursor.execute(_NOW).fetchone()  # can be much later than `wrong_times.now`
+        parameters = {
+            "now": now,
+            "right_since": wrong_times.now,
+            "pause": PAUSE,
+            "marked": [room_id for room_id, count in marked.items() if count > 0],
+        }
+        cursor.execute(_BEGIN_AFTER_WRONG_TIMES, parameters)
+        cursor.execute(_FORGET_STARTS, parameters)
+    return marked.total()
 
 
-def correct_times(
-    connection: psycopg.Connection, by: timedelta, *, since: datetime, until: datetime
-) -> None:
-    """Keep the pauses and the open tickets right when the clock was set `by` this time.
+def _all_rows(cursor: psycopg.Cursor) -> Iterator[tuple]:
+    """Return the rows of all statements of `executemany`."""
+    yield from cursor.fetchall()
+    while cursor.nextset():
+        yield from cursor.fetchall()
 
-    Forward, a pause would end too early or at once. So what a person did while the clock was
-    behind, from `since` to `until`, moves with it. Back, a pause would become longer than 12 hours
-    from now on, an open ticket would begin in the future, and old readings would seem to be new.
-    Call this before any reading with the new time is stored.
+
+def correct_times(connection: psycopg.Connection, until: datetime) -> None:
+    """Begin the check of all rooms again, because somebody has set the clock. Before, it said
+    `until`.
+
+    Nobody can know how the old and the new times fit together. So a ticket can open too early or
+    late, but every room gets its tickets, and they close. It does no harm to do this twice.
     """
     with _short_transaction(connection):
         connection.execute(_LOCK_ROOMS)
-        connection.execute(_END_PAUSES, {"until": until})
-        if by > timedelta():
-            moved = {"by": by, "since": since, "until": until, "pause": PAUSE}
-            connection.execute(_MOVE_RESETS, moved)
-            connection.execute(_MOVE_PAUSES, moved)
-        else:
-            right_since = until + by
-            _set_back(connection, right_since)
-            for statement in (_SKIP_OLD_DRY_READINGS, _NOTE_MIXED_READINGS, _SET_STARTS_BACK):
-                connection.execute(statement, {"since": right_since, "future": MAX_FUTURE})
-
-
-def _set_back(connection: psycopg.Connection, since: datetime) -> None:
-    """Correct what a person did with a clock that was ahead. It is right since `since`."""
-    (now,) = connection.execute(_NOW).fetchone()  # the rooms are locked, so nobody is faster
-    for statement in (_SET_RESETS_BACK, _SHORTEN_PAUSES):
-        connection.execute(statement, {"since": since, "now": now, "pause": PAUSE})
+        (now,) = connection.execute(_NOW).fetchone()
+        connection.execute(_BEGIN_AGAIN, {"now": now, "max_future": MAX_FUTURE})
+        connection.execute(_BEGIN_TICKETS_AGAIN, {"now": now, "until": until})
 
 
 def check_room(connection: psycopg.Connection, room_id: int, *, batch: int = BATCH) -> bool:
@@ -246,10 +215,8 @@ def check_room(connection: psycopg.Connection, room_id: int, *, batch: int = BAT
         first = checked_until - limits.duration - MAX_GAP
         before = connection.execute(_READINGS_BEFORE, [room_id, first, checked_until]).fetchall()
         series = before + new
-        if (mixed_until := room["humidity_mixed_until"]) is not None:
-            series = [one for one in series if one[0] > mixed_until]
         paused_until = None if ticket else room["humidity_paused_until"]
-        if series and paused_until is not None:
+        if paused_until is not None:
             # `evaluate` itself finds the first dry reading if it is in `series`.
             parameters = [room_id, reset_at, series[0][0], limits.close_below]
             (was_dry,) = connection.execute(_WAS_DRY, parameters).fetchone()
