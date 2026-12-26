@@ -17,6 +17,7 @@ export type ErrorCode =
   | "username_taken"
   | "last_admin"
   | "conflict"
+  | "room_has_open_ticket"
   | "invalid"
   | "too_many_attempts"
   | "unavailable";
@@ -64,6 +65,40 @@ export interface Reading {
   rssi: number;
 }
 
+export type MouldRisk = "low" | "medium" | "high";
+
+export interface Climate {
+  dew_point: number | null;
+  absolute_humidity: number | null;
+  known_hours: number | null;
+  damp_hours: number | null;
+  surface_humidity: number | null;
+  mould_risk: MouldRisk | null;
+}
+
+/** What the thermostats report. It is separate from the humidity sensor of the room. */
+export interface Heating {
+  measured_at: Time;
+  temperature: number;
+  target_temperature: number;
+  valve_position: number | null;
+  status: HeatingStatus;
+}
+
+export type HeatingStatus = "ok" | "silent";
+
+export interface Light {
+  name: string;
+  measured_at: Time;
+  reachable: boolean;
+  /** Null: unknown, because the light is not reachable. */
+  on: boolean | null;
+  brightness: number | null;
+  status: LightStatus;
+}
+
+export type LightStatus = "ok" | "silent";
+
 export interface HumidityLimits {
   open_above: number;
   close_below: number;
@@ -75,6 +110,9 @@ export interface Room {
   name: string;
   status: RoomStatus;
   latest: Reading | null;
+  climate: Climate;
+  heating: Heating | null;
+  lights: Light[];
   limits: HumidityLimits;
   open_ticket: { id: number; number: string } | null;
 }
@@ -132,6 +170,8 @@ export interface Ticket {
   opened_at: Time;
   due_at: Time;
   overdue: boolean;
+  /** The last time, or `null` if it never happened. The target time counts from here. */
+  reopened_at: Time | null;
   closed_at: Time | null;
   version: number;
   details: TicketDetails;
@@ -142,7 +182,7 @@ export interface TicketEntry {
   time: Time;
   /** `null` is the system. */
   actor: Person | null;
-  kind: "opened" | "changed" | "comment" | "closed";
+  kind: "opened" | "changed" | "comment" | "closed" | "reopened";
   /** The old and the new value of each field. */
   changes: Record<string, (string | null)[]>;
   /** What a person has typed. Never show it as HTML. */
@@ -162,6 +202,11 @@ export interface TicketChangeRequest {
 
 export interface CommentRequest {
   text: string;
+}
+
+export interface ReopenRequest {
+  version: number;
+  reason: string;
 }
 
 // Users

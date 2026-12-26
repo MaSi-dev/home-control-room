@@ -1,7 +1,17 @@
-import type { Reading, RoomStatus } from "../api/types.ts";
+import type { Light, MouldRisk, Reading, RoomStatus } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
 import { LOW_BATTERY } from "../lib/rooms.ts";
-import { BatteryIcon, CheckIcon, NoDataIcon, SilentIcon, WarningIcon } from "./icons.tsx";
+import {
+  BatteryIcon,
+  CheckIcon,
+  LevelIcon,
+  LightOffIcon,
+  LightOnIcon,
+  LightUnknownIcon,
+  NoDataIcon,
+  SilentIcon,
+  WarningIcon,
+} from "./icons.tsx";
 
 /** Always a sign and a word, never only a colour. */
 export function SensorStatus({ status, old }: { status: RoomStatus; old: boolean }) {
@@ -30,6 +40,38 @@ export function SensorStatus({ status, old }: { status: RoomStatus; old: boolean
   );
 }
 
+/** Calmer than the status of the sensor, because it is only an estimate. */
+export function Mould({ risk }: { risk: MouldRisk | null }) {
+  const { t } = useLanguage();
+  return (
+    <span class={`mould ${risk ?? "unknown"}`}>
+      {risk ? (
+        <LevelIcon level={({ low: 1, medium: 2, high: 3 } as const)[risk]} />
+      ) : (
+        <NoDataIcon />
+      )}
+      {t.mould.risk(risk ? t.mould.levels[risk] : t.mould.unknown)}
+    </span>
+  );
+}
+
+/** `old`: nobody knows whether this is still so. Then it must not look like the state of now. */
+export function LightState({ light, old }: { light: Light; old: boolean }) {
+  const { t, format } = useLanguage();
+  const { on, brightness } = light;
+  let state = t.lights.off;
+  if (on === null) state = t.lights.notReachable;
+  else if (on) state = brightness ? t.lights.onWith(format.percent(brightness)) : t.lights.on;
+  let Sign = on ? LightOnIcon : LightOffIcon;
+  if (old || on === null) Sign = LightUnknownIcon;
+  return (
+    <span class={`light-state ${old ? "old" : ""}`}>
+      <Sign />
+      {old ? t.lights.last(state) : state}
+    </span>
+  );
+}
+
 /** `named`: the word "Battery" already stands beside it. */
 export function Battery({ level, named = false }: { level: number; named?: boolean }) {
   const { t, format } = useLanguage();
@@ -45,7 +87,8 @@ export function Battery({ level, named = false }: { level: number; named?: boole
 }
 
 /** How long ago the reading was made, by the clock of the server. */
-export function Age({ reading, now }: { reading: Reading; now: number }) {
+export function Age(props: { reading: Pick<Reading, "measured_at">; now: number }) {
+  const { reading, now } = props;
   const { t, format } = useLanguage();
   const age = now - Date.parse(reading.measured_at);
   return (

@@ -56,6 +56,7 @@ export const de: Dictionary = {
     attention: (count) =>
       count === 1 ? "1 Raum braucht Aufmerksamkeit" : `${count} Räume brauchen Aufmerksamkeit`,
     oneIssue: (room, issue) => `${room}: ${issue}`,
+    notUrgent: "Nichts Dringendes",
     notCurrent: "Keine aktuellen Werte",
     rooms: (count) => (count === 1 ? "1 Raum" : `${count} Räume`),
     asOf: (time) => `Stand ${time}`,
@@ -75,9 +76,78 @@ export const de: Dictionary = {
     lastReading: "Letzte Messung",
     justNow: "gerade eben",
     tooHumid: "Zu feucht",
+    dewPoint: "Taupunkt",
+    dewPointNote: "Kältere Flächen werden nass",
+    absoluteHumidity: "Absolute Luftfeuchte",
+    absoluteHumidityNote: "Wasser in der Luft",
     back: "Alle Räume",
     unknown: "Diesen Raum gibt es nicht",
     unknownText: "Vielleicht ist der Link veraltet.",
+  },
+
+  mould: {
+    risk: (level) => `Schimmelrisiko: ${level}`,
+    levels: { low: "niedrig", medium: "mittel", high: "hoch" },
+    unknown: "nicht bekannt",
+    surface: (humidity) =>
+      `Wir schätzen, dass die Luft an einer kalten Stelle der Wand in den letzten 24 Stunden im Durchschnitt etwa ${humidity} Luftfeuchte hatte. Schimmel kann dort ab etwa 80 % wachsen, seltener schon ab 70 %.`,
+    damp: (hours, known) =>
+      `${
+        known === 24
+          ? `In ${hours} der letzten 24 Stunden`
+          : `In ${hours} der ${known} Stunden mit Messungen`
+      } waren es dort 80 % oder mehr. Je länger es so feucht bleibt, desto höher ist das Risiko, auch bei einem niedrigen Durchschnitt.`,
+    missing: (known) =>
+      `Wir haben nur Messungen aus ${known} der letzten 24 Stunden. In den anderen war es vielleicht feuchter, und dann kann das Risiko höher sein.`,
+    notEnough: (known) =>
+      `Es gibt noch nicht genug Daten. Wir brauchen Messungen aus mindestens 12 der letzten 24 Stunden, bisher haben wir ${known}.`,
+    notCurrent: "Für eine Schätzung fehlen gerade aktuelle und verlässliche Messungen.",
+    estimate:
+      "Das ist eine Schätzung: Die Temperatur der Wand messen wir nicht. Wir nehmen eine kalte Ecke an, wie in einem neueren Haus, wenn es draußen 5 °C hat. Bei alten, kalten Wänden kann das Risiko höher sein. Im Sommer und in gut gedämmten Häusern ist es meist niedriger.",
+    advice: {
+      title: "Was du tun kannst",
+      nothing: "Du musst nichts Besonderes tun.",
+      humidNow:
+        "Bei diesem Risiko geht es um die letzten 24 Stunden, bei Tickets wegen hoher Luftfeuchte aber um die letzten Minuten.",
+      look: "Schau in die Ecken der Außenwände und hinter die Möbel.",
+      expert:
+        "Wenn du Schimmel siehst oder das Risiko tagelang hoch bleibt, hol dir Rat bei Fachleuten oder bei deinem Vermieter.",
+      laundry: "Trockne in diesem Raum keine Wäsche.",
+      furniture: "Lass zwischen Möbeln und Außenwänden ein paar Zentimeter Platz.",
+      heating: "Heize gleichmäßig, auch wenn du den Raum nur wenig nutzt.",
+      shower:
+        "Mach nach dem Duschen oder Kochen die Tür zu und das Fenster auf, damit die feuchte Luft nicht in andere Räume zieht.",
+      airingTitle: "Hilft Lüften?",
+      airing:
+        "Nur, wenn die Luft draußen weniger Wasser enthält als die Luft im Raum. Ob das gerade so ist, weiß die App nicht. Meist stimmt es, wenn es draußen deutlich kälter ist als drinnen. Öffne die Fenster dann kurz und ganz, statt sie stundenlang zu kippen. An warmen, schwülen Sommertagen kann Lüften es schlimmer machen.",
+    },
+  },
+
+  heating: {
+    title: "Heizung",
+    temperature: "Temperatur am Thermostat",
+    target: "Solltemperatur",
+    valve: "Ventil",
+    valveOpen: (position) => `${position} offen`,
+    valveClosed: "geschlossen",
+    valveUnknown: "nicht bekannt",
+    lastMessage: "Letzte Meldung",
+    silent: "Die Heizung hat seit 10 Minuten oder länger nichts gemeldet. Diese Werte sind alt.",
+    note: "Die App zeigt diese Werte nur an und kann sie nicht ändern. Das geht am Thermostat oder in der App des Herstellers. Ein Thermostat sitzt oft nah am Heizkörper und kann deshalb eine andere Temperatur zeigen als der Sensor.",
+    only: "In diesem Raum gibt es keinen Feuchtesensor. Die Werte kommen von der Heizung.",
+  },
+
+  lights: {
+    title: "Lampen",
+    on: "an",
+    onWith: (brightness) => `an, ${brightness}`,
+    off: "aus",
+    notReachable: "nicht erreichbar",
+    last: (state) => `Zuletzt bekannt: ${state}`,
+    silent:
+      "Einige Lampen haben seit 10 Minuten oder länger nichts gemeldet. Der zuletzt bekannte Zustand ist alt und kann jetzt falsch sein.",
+    note: "Die App zeigt die Lampen nur an und kann sie nicht schalten. Das geht am Lichtschalter, mit der Fernbedienung oder in der App des Herstellers. Eine Lampe, die nicht erreichbar ist, hat oft keinen Strom, zum Beispiel wegen eines Wandschalters.",
+    only: "In diesem Raum gibt es keinen Feuchtesensor. Die App kennt nur seine Lampen.",
   },
 
   status: {
@@ -173,28 +243,42 @@ export const de: Dictionary = {
     nobody: "Niemand",
     you: (name) => `${name} (du)`,
     openedAt: (when) => `Geöffnet ${when}`,
+    reopenedAt: (when) => `Wieder geöffnet ${when}`,
     closedAt: (when) => `Geschlossen ${when}`,
     dueAt: (when) => `Zielzeit ${when}`,
     opened: "Geöffnet",
+    reopened: "Wieder geöffnet",
     closed: "Geschlossen",
     due: "Zielzeit",
+    dueNote: "zählt ab dem Wiederöffnen",
     overdue: "Überfällig",
     highest: "Höchste Luftfeuchte",
     limits: "Grenzen beim Öffnen",
     limitsText: (open, close, minutes) =>
-      `Öffnen über ${open}, schließen unter ${close}, jeweils für ${minutes}`,
+      `Öffnen, wenn der Durchschnitt von ${minutes} über ${open} liegt, schließen nach ${minutes} unter ${close}`,
     back: "Alle Tickets",
     toRoom: "Raum zeigen",
     handle: "Ticket bearbeiten",
     closeHint:
-      "Ein geschlossenes Ticket kann nur noch Kommentare bekommen. Bleibt der Raum zu feucht, öffnet sich ein neues.",
-    closedNote: "Dieses Ticket ist geschlossen. Es kann nur noch Kommentare bekommen.",
+      "Ist der Raum weiter zu feucht, öffnet sich nach 12 Stunden ein neues Ticket, oder früher, wenn er zwischendurch trocken war.",
+    closedNote: "Dieses Ticket ist geschlossen. Du kannst es noch kommentieren oder wieder öffnen.",
+    reopen: "Ticket wieder öffnen",
+    reopenTitle: (number) => `${number} wieder öffnen`,
+    reopenText:
+      "Das Ticket ist dann wieder in Arbeit, und seine Zielzeit zählt ab jetzt. Alle können den Grund im Verlauf lesen.",
+    reason: "Grund",
+    reopenSubmit: "Wieder öffnen",
+    reopenDone: "Das Ticket ist wieder offen.",
+    reopenConflict:
+      "Dieses Ticket wurde inzwischen geändert und ist jetzt geschlossen. Schau in den Verlauf und versuch es nochmal, wenn dein Grund noch passt.",
     saved: "Das Ticket ist gespeichert.",
     nothing: "Du hast noch nichts geändert.",
     conflict:
-      "Jemand hat dieses Ticket inzwischen geändert. Von dir ist noch nichts gespeichert. Schau dir den neuen Stand an und speichere nochmal, wenn deine Änderung noch passt.",
+      "Dieses Ticket wurde inzwischen geändert. Schau dir den neuen Stand an und speichere nochmal, wenn etwas von dir fehlt.",
     conflictClosed:
       "Dieses Ticket wurde inzwischen geschlossen. Deine Änderung ist nicht gespeichert. Du kannst aber noch kommentieren.",
+    conflictOpen:
+      "Dieses Ticket wurde inzwischen schon wieder geöffnet. Dein Grund ist nicht gespeichert. Er steht jetzt im Feld für einen neuen Kommentar, falls du ihn hinzufügen willst.",
     unavailableAssignee: "Diese Person kann nicht mehr gewählt werden.",
     history: "Verlauf",
     entries: {
@@ -202,6 +286,7 @@ export const de: Dictionary = {
       changed: "hat das Ticket geändert",
       comment: "hat kommentiert",
       closed: "hat das Ticket geschlossen",
+      reopened: "hat das Ticket wieder geöffnet",
     },
     commentLabel: "Neuer Kommentar",
     send: "Kommentieren",
@@ -212,18 +297,18 @@ export const de: Dictionary = {
   limits: {
     title: "Feuchtegrenzen",
     text: (open, close, minutes) =>
-      `Ein Ticket öffnet sich, wenn die Luftfeuchte ${minutes} über ${open} liegt. Es schließt sich, wenn sie genauso lange unter ${close} liegt.`,
+      `Ein Ticket öffnet sich, wenn die Luftfeuchte im Durchschnitt von ${minutes} über ${open} liegt. Es schließt sich, wenn genauso lange alle Werte unter ${close} liegen.`,
     minutes: (count) => (count === 1 ? "1 Minute" : `${count} Minuten`),
     change: "Grenzen ändern",
     changeTitle: (room) => `Feuchtegrenzen: ${room}`,
     openAbove: "Ticket öffnen über (%)",
     closeBelow: "Ticket schließen unter (%)",
-    duration: "So lange (Minuten)",
+    duration: "Zeit für beides (Minuten)",
     percentRule: (min, max) =>
       `Nimm eine Zahl von ${min} bis ${max} mit höchstens einer Nachkommastelle.`,
     minutesRule: (min, max) => `Nimm eine ganze Zahl von ${min} bis ${max}.`,
     orderRule: "Das muss niedriger sein als die Grenze zum Öffnen.",
-    note: "Die neuen Grenzen gelten auch für ein Ticket, das schon offen ist.",
+    note: "Zum Öffnen zählt der Durchschnitt dieser Zeit, zum Schließen zählen alle Werte. Die neuen Grenzen gelten auch für ein Ticket, das schon offen ist.",
     saved: "Die Grenzen sind gespeichert.",
   },
 
@@ -307,6 +392,7 @@ export const de: Dictionary = {
       "ticket.changed": "hat ein Ticket geändert",
       "ticket.commented": "hat ein Ticket kommentiert",
       "ticket.closed": "hat ein Ticket geschlossen",
+      "ticket.reopened": "hat ein Ticket wieder geöffnet",
       "demo.created": "hat die Daten dieser Demo angelegt",
     },
     details: {
@@ -316,6 +402,7 @@ export const de: Dictionary = {
       active: "Darf sich anmelden",
       open_above: "Zu feucht über",
       close_below: "Wieder gut unter",
+      highest_humidity: "Höchste Luftfeuchte",
       minutes: "Minuten",
       room: "Raum",
       status: "Status",
@@ -352,6 +439,8 @@ export const de: Dictionary = {
     last_admin:
       "Das ist der letzte aktive Admin. Mach zuerst jemand anderen zum Admin, sonst kann niemand mehr die Nutzer verwalten.",
     conflict: "Jemand hat das gleichzeitig geändert. Lade die Seite neu.",
+    room_has_open_ticket:
+      "Dieser Raum hat schon ein anderes offenes Ticket. Nimm dieses oder schließ es zuerst.",
     invalid: "Bitte prüfe die markierten Felder.",
     too_many_attempts: "Zu viele Versuche. Warte kurz und versuch es nochmal.",
     unavailable: "Die Zentrale hat gerade ein Problem. Versuch es gleich nochmal.",

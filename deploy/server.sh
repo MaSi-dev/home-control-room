@@ -27,7 +27,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PROJECT=${COMPOSE_PROJECT_NAME:-home-control-room}
 SECRETS_DIR=$ROOT/secrets
 SECRETS=(db_owner_password db_api_password db_worker_password
-    mqtt_collector_password mqtt_worker_password)
+    mqtt_collector_password mqtt_worker_password mqtt_bosch_password mqtt_ikea_password)
 OLD_SECRETS=(db_app_password) # of older versions
 # All services that use the database, in the order of their start.
 PROGRAMS=(api worker)
@@ -42,6 +42,8 @@ source "$ROOT/deploy/collector-account.sh"
 # shellcheck source=deploy/authority.sh
 source "$ROOT/deploy/authority.sh"
 BROKER_UID=1883 # the user mosquitto in the container
+# shellcheck source=deploy/pairing.sh
+source "$ROOT/deploy/pairing.sh"
 
 DOCKER=(docker)
 COMPOSE_OPTIONS=() # see use_checkout and use_version
@@ -55,6 +57,11 @@ Usage: deploy/server.sh COMMAND
   backup [FILE]              save the database, by default in data/backups/
   restore FILE [--yes]       replace the database by a backup, also to go back to an older version
   uninstall [--delete-data]  remove the server; keeps the data by default
+
+  pair-bosch                 read the thermostats of a Bosch controller, or choose its rooms again
+  unpair-bosch               stop this, and delete the key
+  pair-ikea                  read the lights of an IKEA TRADFRI gateway, or choose them again
+  unpair-ikea                stop this, and delete the key
 
   create-admin               create the first user of the web app
   reset-password USERNAME    give a user a temporary password
@@ -97,7 +104,11 @@ find_docker() {
 }
 
 compose() {
-    "${DOCKER[@]}" compose --progress quiet --project-name "$PROJECT" "${COMPOSE_OPTIONS[@]}" "$@"
+    local name options=("${COMPOSE_OPTIONS[@]}")
+    for name in "${PAIRED_COLLECTORS[@]}"; do
+        if is_paired "$name"; then options+=(--profile "$name"); fi
+    done
+    "${DOCKER[@]}" compose --progress quiet --project-name "$PROJECT" "${options[@]}" "$@"
 }
 
 # start_services [OPTION...] SERVICE...   start them and wait until they are healthy
@@ -399,6 +410,7 @@ install_version() {
     remove_replaced
     remove_other_authorities
     AUTHORITY=
+    update_paired_collectors
     remove_remains
     remove_other_versions
 }
@@ -456,8 +468,8 @@ return_to_installed() {
         show_way_back
     else
         rm -f "${TRIED:?}"
-        # Without `migrate`, which only runs once.
-        services=$(compose config --services | grep -vx migrate)
+        # Without `migrate`, which only runs once, and the paired collectors, which were not touched yet.
+        services=$(compose config --services | grep -vx -e migrate "${PAIRED_COLLECTORS[@]/#/-e}")
         # shellcheck disable=SC2086 # one word for each service
         if compose up --detach --wait --no-deps --remove-orphans $services; then
             echo "The version from before runs again, with the data from before."
@@ -893,6 +905,7 @@ uninstall() {
     only_one_at_a_time
     find_docker
     if is_installed; then use_installed; fi
+    if [[ -n $delete_data ]]; then remove_paired_collectors; fi
 
     if sudo test -e "$SERVER_SETTINGS"; then
         sudo rm -f "${SERVER_SETTINGS:?}" "${SERVER_PASSWORD:?}"
@@ -971,12 +984,14 @@ demo() {
     remove_remains
     compose run --rm -T --no-deps demo-data ||
         fail "no invented data. If this demo is from an older version, run demo-stop first."
-    compose up --detach --no-deps simulator
+    compose up --detach --no-deps simulator bosch-simulator ikea-simulator
     echo "Waiting for the first readings"
     end=$((SECONDS + 30))
     # The history ends a minute before it was created.
     until [[ $(query --tuples-only --no-align --command="
-        SELECT count(*) FROM hcr.readings WHERE measured_at > now() - interval '20 seconds'") != 0 ]]; do
+        SELECT EXISTS (SELECT FROM hcr.readings WHERE measured_at > now() - interval '20 seconds')
+            AND EXISTS (SELECT FROM hcr.heating_readings)
+            AND EXISTS (SELECT FROM hcr.light_states)") == t ]]; do
         ((SECONDS < end)) || fail "no readings arrive."
         sleep 1
     done
@@ -1008,6 +1023,8 @@ status) status ;;
 backup) backup "$@" ;;
 restore) restore "$@" ;;
 uninstall) uninstall "$@" ;;
+pair-bosch | pair-ikea) pair_collector "${command#pair-}" ;;
+unpair-bosch | unpair-ikea) unpair_collector "${command#unpair-}" ;;
 create-admin) manage_users create-admin ;;
 reset-password)
     [[ $# == 1 ]] || fail "which user? Example: deploy/server.sh reset-password alex"

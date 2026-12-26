@@ -390,3 +390,24 @@ test("a tab does not wait forever", async ({ page, context, mock }) => {
   await other.getByRole("button", { name: "Log in" }).click();
   await shows(other, "resident");
 });
+
+test("a reopening goes on after a new password in another tab, and happens once", async ({
+  page,
+  context,
+  become,
+  mock,
+}) => {
+  await become("admin");
+  const other = await context.newPage();
+  await other.goto("/#/tickets/55");
+  await other.getByRole("button", { name: "Reopen the ticket" }).click();
+  const dialog = other.getByRole("dialog", { name: /^Reopen INC-/ });
+  await dialog.getByLabel("Reason").fill("Still damp");
+  await start.password(page);
+  await expect(page.getByText("Your password is changed.")).toBeVisible();
+  await expect(dialog.getByLabel("Reason")).toHaveValue("Still damp");
+  await dialog.getByRole("button", { name: "Reopen" }).click();
+  await expect(other.getByText("The ticket is open again.")).toBeVisible();
+  const kinds = mock.ticket(55).history.map((one) => one.kind);
+  expect(kinds.filter((kind) => kind === "reopened")).toHaveLength(1);
+});

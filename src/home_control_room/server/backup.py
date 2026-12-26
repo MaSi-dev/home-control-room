@@ -51,6 +51,8 @@ SAVED = {
     "rooms": 1,
     "users": 2,
     "readings": 1,
+    "heating_readings": 7,
+    "light_states": 8,
     "tickets": 4,
     "ticket_history": 4,
     "audit_log": 2,

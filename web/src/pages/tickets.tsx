@@ -93,9 +93,10 @@ function TicketList({ state }: { state: TicketState }) {
 
 function Row({ ticket }: { ticket: Ticket }) {
   const { t, format } = useLanguage();
-  const { closed_at } = ticket;
+  const { reopened_at, closed_at } = ticket;
   const times = [
     t.tickets.openedAt(format.dateTime(Date.parse(ticket.opened_at))),
+    ...(reopened_at ? [t.tickets.reopenedAt(format.dateTime(Date.parse(reopened_at)))] : []),
     closed_at
       ? t.tickets.closedAt(format.dateTime(Date.parse(closed_at)))
       : t.tickets.dueAt(format.dateTime(Date.parse(ticket.due_at))),

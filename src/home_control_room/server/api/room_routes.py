@@ -1,17 +1,21 @@
 """/api/rooms"""
 
+from datetime import datetime
 from decimal import Decimal
 
 from fastapi import APIRouter
 
-from home_control_room.server import readings, rooms, tickets
+from home_control_room.server import climate, readings, rooms, tickets
 from home_control_room.server.api.access import Admin, Database, Resident
 from home_control_room.server.api.models import (
+    Climate,
+    Heating,
     History,
     HistoryPoint,
     HistoryRange,
     HumidityLimits,
     HumidityLimitsRequest,
+    Light,
     OpenTicket,
     Reading,
     Room,
@@ -19,7 +23,7 @@ from home_control_room.server.api.models import (
 )
 from home_control_room.server.errors import Refused
 from home_control_room.server.humidity import Limits
-from home_control_room.server.room_status import room_status
+from home_control_room.server.room_status import SILENCE_LIMIT, RoomStatus, room_status
 
 router = APIRouter()
 
@@ -33,19 +37,72 @@ def get_rooms(current: Resident, pool: Database) -> RoomList:
 
 
 def _room(row: dict) -> Room:
+    status = room_status(
+        latest_at=row["measured_at"],
+        last_rejected_at=row["last_rejected_at"],
+        now=row["server_time"],
+    )
     return Room(
         id=row["id"],
         name=row["name"],
-        status=room_status(
-            latest_at=row["measured_at"],
-            last_rejected_at=row["last_rejected_at"],
-            now=row["server_time"],
-        ),
+        status=status,
         latest=None if row["measured_at"] is None else Reading.model_validate(row),
+        climate=_climate(row),
+        heating=_heating(row),
+        lights=[_light(light, row["server_time"]) for light in row["lights"]],
         limits=HumidityLimits.model_validate(row),
         open_ticket=None
         if row["ticket_id"] is None
         else OpenTicket(id=row["ticket_id"], number=row["ticket_number"]),
+    )
+
+
+def _heating(row: dict) -> Heating | None:
+    if row["heating_at"] is None:
+        return None
+    return Heating(
+        measured_at=row["heating_at"],
+        temperature=row["heating_temperature"],
+        target_temperature=row["target_temperature"],
+        valve_position=row["valve_position"],
+        status=_silent_or_ok(row["heating_at"], row["server_time"]),
+    )
+
+
+def _light(light: dict, now: datetime) -> Light:
+    # The database puts all lights of a room into one JSON value, which has no type for times.
+    measured_at = datetime.fromisoformat(light["measured_at"])
+    return Light.model_validate(
+        {**light, "measured_at": measured_at, "status": _silent_or_ok(measured_at, now)}
+    )
+
+
+def _silent_or_ok(measured_at: datetime, now: datetime) -> str:
+    return "silent" if now - measured_at >= SILENCE_LIMIT else "ok"
+
+
+def _climate(row: dict) -> Climate:
+    dew_point = absolute = known_hours = estimate = None
+    if row["measured_at"] is not None:
+        latest = row["temperature"], row["humidity"]
+        dew_point, absolute = climate.dew_point(*latest), climate.absolute_humidity(*latest)
+    # Without current and trustworthy readings, a risk would look as if it were from now. This can
+    # differ from the status of the room, because `latest` can be from the next minutes.
+    status = room_status(
+        latest_at=row["newest_of_day"],
+        last_rejected_at=row["last_rejected_at"],
+        now=row["server_time"],
+    )
+    if status == RoomStatus.OK:
+        hours = list(zip(row["hourly_temperature"], row["hourly_humidity"], strict=True))
+        known_hours, estimate = len(hours), climate.estimate(hours)
+    return Climate(
+        dew_point=None if dew_point is None else round(dew_point, 1),
+        absolute_humidity=None if absolute is None else round(absolute, 1),
+        known_hours=known_hours,
+        damp_hours=None if estimate is None else estimate.damp_hours,
+        surface_humidity=None if estimate is None else estimate.surface_humidity,
+        mould_risk=None if estimate is None else estimate.mould_risk,
     )
 
 

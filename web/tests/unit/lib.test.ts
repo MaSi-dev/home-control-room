@@ -8,7 +8,18 @@ import { createFormat } from "../../src/lib/format.ts";
 import { createNewest } from "../../src/lib/newest.ts";
 import { generatePassword } from "../../src/lib/password.ts";
 import { startPolling } from "../../src/lib/poll.ts";
-import { isFresh, issuesOf, isTooHumid, roomName, statusOf } from "../../src/lib/rooms.ts";
+import {
+  hasOnlyHeating,
+  heatingStatusOf,
+  isFresh,
+  issuesOf,
+  isTooHumid,
+  lightStatusOf,
+  mouldRiskOf,
+  onlyLightOf,
+  roomName,
+  statusOf,
+} from "../../src/lib/rooms.ts";
 import { href, parseRoute } from "../../src/lib/router.ts";
 import { chooseAppearance, chooseLanguage } from "../../src/lib/settings.ts";
 import { createStore } from "../../src/lib/store.ts";
@@ -96,6 +107,16 @@ describe("issues", () => {
     name: "bathroom",
     status: "ok",
     latest: { measured_at: "2030-01-01T12:00:00Z", temperature: 21, humidity, battery, rssi: -60 },
+    climate: {
+      dew_point: 10.2,
+      absolute_humidity: 9.1,
+      known_hours: 24,
+      damp_hours: 20,
+      surface_humidity: 85,
+      mould_risk: "high",
+    },
+    heating: null,
+    lights: [],
     limits: { open_above: 65, close_below: 60, minutes: 30 },
     open_ticket: null,
     ...change,
@@ -121,6 +142,65 @@ describe("issues", () => {
     expect(statusOf(room({}), OLD - 1)).toBe("ok");
     expect(statusOf(room({}), OLD)).toBe("silent");
     expect(statusOf(room({ status: "suspicious" }), OLD)).toBe("suspicious");
+  });
+
+  it("shows the risk of mould only with current and trustworthy readings", () => {
+    expect(mouldRiskOf(room({}), OLD - 1)).toBe("high");
+    expect(mouldRiskOf(room({}), OLD)).toBeNull(); // silent, also without a new answer
+    expect(mouldRiskOf(room({ status: "suspicious" }), NOW)).toBeNull();
+    // It is an estimate, and not a problem that someone must handle.
+    expect(issuesOf(room({}), NOW)).toEqual([]);
+  });
+
+  it("does not miss a sensor in a room that has only heating", () => {
+    const heating = {
+      measured_at: "2030-01-01T12:00:00Z",
+      temperature: 19.5,
+      target_temperature: 21,
+      valve_position: 35,
+      status: "ok",
+    } as const;
+    const only = room({ status: "no_data", latest: null, heating });
+    expect(hasOnlyHeating(only)).toBe(true);
+    expect(hasOnlyHeating(room({ heating }))).toBe(false);
+    expect(hasOnlyHeating(room({ status: "no_data", latest: null }))).toBe(false);
+    expect(issuesOf(only, NOW)).toEqual([]);
+    // But then nothing in the room says anything about now.
+    expect(issuesOf(only, OLD)).toEqual(["no_data"]);
+    // The heating can be old without a new answer of the server, and never hides the sensor.
+    expect(heatingStatusOf(only, OLD - 1)).toBe("ok");
+    expect(heatingStatusOf(only, OLD)).toBe("silent");
+    expect(heatingStatusOf(room({ heating: { ...heating, status: "silent" } }), NOW)).toBe(
+      "silent",
+    );
+    expect(heatingStatusOf(room({}), NOW)).toBeNull();
+    expect(issuesOf(room({ status: "silent", heating }), NOW)).toEqual(["silent"]);
+  });
+
+  it("does not miss a sensor in a room that has only lights", () => {
+    const light = {
+      name: "Ceiling",
+      measured_at: "2030-01-01T12:00:00Z",
+      reachable: true,
+      on: true,
+      brightness: 60,
+      status: "ok",
+    } as const;
+    const older = { ...light, measured_at: "2030-01-01T11:00:00Z", status: "silent" } as const;
+    const only = room({ status: "no_data", latest: null, lights: [older, light] });
+    expect(onlyLightOf(only)).toBe(light); // the newest one says how old the plate is
+    expect(issuesOf(only, NOW)).toEqual([]);
+    expect(issuesOf(only, OLD)).toEqual(["no_data"]);
+    // A light without power is normal.
+    const unreachable = { ...light, reachable: false, on: null, brightness: null };
+    expect(issuesOf({ ...only, lights: [unreachable] }, NOW)).toEqual([]);
+    expect(onlyLightOf(room({ lights: [light] }))).toBeNull();
+    expect(onlyLightOf(room({ status: "no_data", latest: null }))).toBeNull();
+    expect(issuesOf(room({ status: "silent", lights: [light] }), NOW)).toEqual(["silent"]);
+    // A state can become old without a new answer of the server.
+    expect(lightStatusOf(light, OLD - 1)).toBe("ok");
+    expect(lightStatusOf(light, OLD)).toBe("silent");
+    expect(lightStatusOf(older, Date.parse(older.measured_at))).toBe("silent");
   });
 
   it("puts the most important first", () => {

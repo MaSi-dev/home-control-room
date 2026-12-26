@@ -6,11 +6,16 @@ import pytest
 from home_control_room.server.readings import (
     END_OF_TIME,
     FIRST_TIME,
+    HeatingReading,
     InvalidMessage,
+    LightReading,
     Reading,
     Rejection,
     parse,
+    parse_heating,
+    parse_light,
     parse_rejection,
+    problem_with_time,
 )
 
 SECOND = timedelta(seconds=1)
@@ -185,3 +190,179 @@ def test_error_does_not_quote_the_message():
         parse_changed(time="private")
     assert "private" not in str(error.value)
     assert error.value.__suppress_context__
+
+
+HEATING = {
+    "time": "2030-01-01T11:59:58Z",
+    "room": "bedroom",
+    "temperature": 19.5,
+    "target_temperature": 21,
+    "valve_position": 35,
+}
+
+
+def parse_changed_heating(**changes):
+    return parse_heating(json.dumps(HEATING | changes).encode())
+
+
+def test_valid_message_about_heating():
+    time = datetime(2030, 1, 1, 11, 59, 58, tzinfo=UTC)
+    assert parse_changed_heating() == HeatingReading("bedroom", time, 19.5, 21, 35)
+    assert parse_changed_heating(valve_position=None).valve_position is None
+
+
+def test_output_of_the_bosch_collector_is_valid():
+    from home_control_room.collectors.bosch.collector import Reporter, RoomHeating, Snapshot
+
+    lines = []
+    time = datetime(2030, 1, 1, 12, 0, 0, 900_000, tzinfo=UTC)
+    rooms = {"küche": RoomHeating(19.4, 20.5, None), "bad": RoomHeating(-3, 5, 100)}
+    Reporter(lines.append).report(Snapshot(time, rooms), 0)
+    time = time.replace(microsecond=0)
+    assert [parse_heating(line.encode()) for line in lines] == [
+        HeatingReading("küche", time, 19.4, 20.5, None),
+        HeatingReading("bad", time, -3, 5, 100),
+    ]
+
+
+@pytest.mark.parametrize("name", HEATING)
+def test_each_part_of_a_message_about_heating_is_needed(name):
+    document = {key: value for key, value in HEATING.items() if key != name}
+    with pytest.raises(InvalidMessage):
+        parse_heating(json.dumps(document).encode())
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"temperature": None},
+        {"temperature": float("nan")},
+        {"temperature": 101},
+        {"target_temperature": "21"},
+        {"target_temperature": -101},
+        {"valve_position": 35.5},
+        {"valve_position": True},
+        {"valve_position": 101},
+        {"valve_position": -1},
+        {"room": "GVH5075_AB12"},
+        {"room": ""},
+        {"time": "2030-01-01T11:59:58"},
+    ],
+)
+def test_wrong_values_about_heating(changes):
+    with pytest.raises(InvalidMessage):
+        parse_changed_heating(**changes)
+
+
+def test_the_time_of_heating_follows_the_same_rules():
+    message = parse_changed_heating()
+    for offset, problem in (
+        (timedelta(0), None),
+        (timedelta(minutes=-6), "its time is in the future"),
+        (timedelta(days=40), "its time is too long ago"),
+    ):
+        now = message.measured_at + offset
+        assert problem_with_time(message, now=now, max_age=timedelta(days=31)) == problem
+
+
+# Lights
+
+LIGHT = {
+    "time": "2030-01-01T11:59:58Z",
+    "room": "bedroom",
+    "light": "Ceiling",
+    "on": True,
+    "brightness": 60,
+    "reachable": True,
+}
+
+
+def parse_changed_light(**changes):
+    return parse_light(json.dumps(LIGHT | changes).encode())
+
+
+@pytest.mark.parametrize(
+    ("changes", "state"),
+    [
+        ({}, (True, True, 60)),
+        ({"brightness": None}, (True, True, None)),
+        ({"on": False, "brightness": None}, (True, False, None)),
+        ({"reachable": False, "on": None, "brightness": None}, (False, None, None)),
+    ],
+)
+def test_valid_message_about_a_light(changes, state):
+    time = datetime(2030, 1, 1, 11, 59, 58, tzinfo=UTC)
+    assert parse_changed_light(**changes) == LightReading("bedroom", "Ceiling", time, *state)
+
+
+@pytest.mark.parametrize("name", LIGHT)
+def test_each_part_of_a_message_about_a_light_is_needed(name):
+    document = {key: value for key, value in LIGHT.items() if key != name}
+    with pytest.raises(InvalidMessage):
+        parse_light(json.dumps(document).encode())
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"on": 1},
+        {"on": None},
+        {"on": "true"},
+        {"reachable": None},
+        {"reachable": 1},
+        {"reachable": False},  # then it cannot be on
+        {"reachable": False, "on": None},  # nor have a brightness
+        {"reachable": False, "on": False, "brightness": None},
+        {"on": False},
+        {"brightness": 0},
+        {"brightness": 101},
+        {"brightness": 59.5},
+        {"brightness": True},
+        {"light": ""},
+        {"light": 65537},
+        {"light": "a\nb"},
+        {"light": "x" * 101},
+        {"light": "00:00:5E:00:53:10"},
+        {"room": "GVH5075_AB12"},
+        {"time": "2030-01-01T11:59:58"},
+    ],
+)
+def test_wrong_values_about_a_light(changes):
+    with pytest.raises(InvalidMessage) as error:
+        parse_changed_light(**changes)
+    assert "5E:00:53" not in str(error.value)
+
+
+def test_output_of_the_ikea_collector_is_valid():
+    """All states that the invented gateway has."""
+    from home_control_room.collectors.tradfri import simulator
+    from home_control_room.collectors.tradfri.collector import Collector
+    from home_control_room.collectors.tradfri.lights import LightState
+
+    lines = []
+    time = datetime(2030, 1, 1, 12, 0, 0, 900_700, tzinfo=UTC)
+    collector = Collector(None, simulator.CHOSEN_LIGHTS, lines.append, utc_now=lambda: time)
+    states = [
+        LightState(True, True, 1),
+        LightState(True, True, None),
+        LightState(True, False, None),
+        LightState(False, None, None),
+    ]
+    lights = list(simulator.CHOSEN_LIGHTS.values())
+    for light, state in zip(lights, states, strict=True):
+        assert parse_light(collector._message(light, state).encode()) == LightReading(
+            light.room,
+            light.name,
+            time.replace(microsecond=900_000),
+            state.is_reachable,
+            state.is_on,
+            state.brightness,
+        )
+
+
+def test_the_time_of_a_light_follows_the_same_rules():
+    message = parse_changed_light()
+    problem = problem_with_time(
+        message, now=message.measured_at - timedelta(minutes=6), max_age=timedelta(days=31)
+    )
+    assert problem == "its time is in the future"

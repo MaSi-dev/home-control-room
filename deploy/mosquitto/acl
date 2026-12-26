@@ -2,5 +2,13 @@
 user collector
 topic write hcr/readings/#
 
+user bosch
+topic write hcr/heating/bosch
+
+user ikea
+topic write hcr/lights/ikea
+
 user worker
 topic read hcr/readings/#
+topic read hcr/heating/#
+topic read hcr/lights/#

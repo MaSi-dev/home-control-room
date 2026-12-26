@@ -1,5 +1,6 @@
 import type { FailureCode } from "../api/client.ts";
 import type {
+  MouldRisk,
   Priority,
   Role,
   RoomStatus,
@@ -68,6 +69,7 @@ export const en = {
     attention: (count: number) =>
       count === 1 ? "1 room needs a look" : `${count} rooms need a look`,
     oneIssue: (room: string, issue: string) => `${room}: ${issue}`,
+    notUrgent: "Nothing urgent",
     notCurrent: "No current values",
     rooms: (count: number) => (count === 1 ? "1 room" : `${count} rooms`),
     asOf: (time: string) => `as of ${time}`,
@@ -87,9 +89,78 @@ export const en = {
     lastReading: "Last reading",
     justNow: "just now",
     tooHumid: "Too humid",
+    dewPoint: "Dew point",
+    dewPointNote: "Colder surfaces get wet",
+    absoluteHumidity: "Absolute humidity",
+    absoluteHumidityNote: "Water in the air",
     back: "All rooms",
     unknown: "This room does not exist",
     unknownText: "Maybe the link is old.",
+  },
+
+  mould: {
+    risk: (level: string) => `Mould risk: ${level}`,
+    levels: { low: "low", medium: "medium", high: "high" } satisfies Record<MouldRisk, string>,
+    unknown: "not known",
+    surface: (humidity: string) =>
+      `We estimate that the air at a cold spot of the wall had a humidity of about ${humidity} on average in the last 24 hours. Mould can grow there from about 80%, and more rarely from 70%.`,
+    damp: (hours: number, known: number) =>
+      `${
+        known === 24
+          ? `In ${hours} of the last 24 hours`
+          : `In ${hours} of the ${known} hours with readings`
+      }, it was 80% or more there. The longer it stays this damp, the higher the risk, even if the average is low.`,
+    missing: (known: number) =>
+      `We only have readings from ${known} of the last 24 hours. It may have been damper in the others, and then the risk can be higher.`,
+    notEnough: (known: number) =>
+      `There is not enough data yet. We need readings from at least 12 of the last 24 hours, and so far we have ${known}.`,
+    notCurrent: "Right now there are no current and reliable readings for an estimate.",
+    estimate:
+      "This is an estimate: we do not measure the temperature of the wall. We assume a cold corner as in a newer building when it is 5 °C outside. With old, cold walls the risk can be higher. In summer and in well insulated buildings it is usually lower.",
+    advice: {
+      title: "What you can do",
+      nothing: "You do not have to do anything special.",
+      humidNow:
+        "This risk is about the last 24 hours, while tickets for high humidity are about the last minutes.",
+      look: "Look at the corners of outside walls and behind furniture.",
+      expert:
+        "If you see mould, or if the risk stays high for days, ask an expert or your landlord for advice.",
+      laundry: "Do not dry laundry in this room.",
+      furniture: "Leave a gap of a few centimetres between furniture and outside walls.",
+      heating: "Heat evenly, also when you use the room only a little.",
+      shower:
+        "After a shower or after cooking, close the door and open the window, so that the humid air does not spread to other rooms.",
+      airingTitle: "Does airing help?",
+      airing:
+        "Only if the air outside contains less water than the air in the room. The app does not know whether this is so right now. Usually it is, when it is clearly colder outside than inside. Then open the windows wide for a short time, instead of tilting them for hours. On warm, humid summer days, airing can make it worse.",
+    },
+  },
+
+  heating: {
+    title: "Heating",
+    temperature: "Temperature at the thermostat",
+    target: "Target temperature",
+    valve: "Valve",
+    valveOpen: (position: string) => `${position} open`,
+    valveClosed: "closed",
+    valveUnknown: "not known",
+    lastMessage: "Last message",
+    silent: "The heating has reported nothing for 10 minutes or more. These values are old.",
+    note: "The app only shows these values and cannot change them. For this, use the thermostat or the app of its manufacturer. A thermostat is often close to the radiator, so it can show another temperature than the sensor.",
+    only: "This room has no humidity sensor. The values come from the heating.",
+  },
+
+  lights: {
+    title: "Lights",
+    on: "on",
+    onWith: (brightness: string) => `on, ${brightness}`,
+    off: "off",
+    notReachable: "not reachable",
+    last: (state: string) => `Last known: ${state}`,
+    silent:
+      "Some lights have reported nothing for 10 minutes or more. Their last known state is old and can be wrong now.",
+    note: "The app only shows the lights and cannot switch them. For this, use the light switch, the remote control or the app of the manufacturer. A light that is not reachable often has no power, for example because of a wall switch.",
+    only: "This room has no humidity sensor. The app only knows its lights.",
   },
 
   status: {
@@ -190,28 +261,42 @@ export const en = {
     nobody: "Nobody",
     you: (name: string) => `${name} (you)`,
     openedAt: (when: string) => `Opened ${when}`,
+    reopenedAt: (when: string) => `Reopened ${when}`,
     closedAt: (when: string) => `Closed ${when}`,
     dueAt: (when: string) => `Target time ${when}`,
     opened: "Opened",
+    reopened: "Reopened",
     closed: "Closed",
     due: "Target time",
+    dueNote: "counts from the reopening",
     overdue: "Overdue",
     highest: "Highest humidity",
     limits: "Limits at the opening",
     limitsText: (open: string, close: string, minutes: string) =>
-      `Open above ${open}, close below ${close}, each for ${minutes}`,
+      `Open if the average of ${minutes} is above ${open}, close after ${minutes} below ${close}`,
     back: "All tickets",
     toRoom: "Show the room",
     handle: "Handle the ticket",
     closeHint:
-      "A closed ticket can only get comments. If the room stays too humid, a new one opens.",
-    closedNote: "This ticket is closed. It can only get comments.",
+      "If the room is still too humid, a new ticket opens after 12 hours, or earlier if the room was dry in between.",
+    closedNote: "This ticket is closed. You can still add comments, or reopen it.",
+    reopen: "Reopen the ticket",
+    reopenTitle: (number: string) => `Reopen ${number}`,
+    reopenText:
+      "The ticket is then in progress again, and its target time counts from now. Everyone can read the reason in the history.",
+    reason: "Reason",
+    reopenSubmit: "Reopen",
+    reopenDone: "The ticket is open again.",
+    reopenConflict:
+      "This ticket was changed in the meantime, and it is closed now. Look at its history, and try again if your reason still fits.",
     saved: "The ticket is saved.",
     nothing: "You have not changed anything yet.",
     conflict:
-      "Someone else changed this ticket in the meantime. Nothing of yours is saved yet. Look at the new state, and save again if your change still fits.",
+      "This ticket was changed in the meantime. Look at its new state, and save again if something of yours is missing.",
     conflictClosed:
       "This ticket was closed in the meantime. Your change is not saved. You can still add a comment.",
+    conflictOpen:
+      "This ticket was already reopened in the meantime. Your reason is not saved. It is in the field for a new comment now, if you want to add it.",
     unavailableAssignee: "This person cannot be chosen any more.",
     history: "History",
     entries: {
@@ -219,6 +304,7 @@ export const en = {
       changed: "changed the ticket",
       comment: "wrote a comment",
       closed: "closed the ticket",
+      reopened: "reopened the ticket",
     } satisfies Record<TicketEntry["kind"], string>,
     commentLabel: "New comment",
     send: "Add comment",
@@ -229,18 +315,18 @@ export const en = {
   limits: {
     title: "Humidity limits",
     text: (open: string, close: string, minutes: string) =>
-      `A ticket opens when the humidity is above ${open} for ${minutes}. It closes when the humidity is below ${close} for the same time.`,
+      `A ticket opens when the average humidity of ${minutes} is above ${open}. It closes when all readings of the same time are below ${close}.`,
     minutes: (count: number) => (count === 1 ? "1 minute" : `${count} minutes`),
     change: "Change limits",
     changeTitle: (room: string) => `Humidity limits: ${room}`,
     openAbove: "Open a ticket above (%)",
     closeBelow: "Close it below (%)",
-    duration: "For this long (minutes)",
+    duration: "Time for both (minutes)",
     percentRule: (min: number, max: number) =>
       `Use a number from ${min} to ${max}, with one decimal place at most.`,
     minutesRule: (min: number, max: number) => `Use a whole number from ${min} to ${max}.`,
     orderRule: "This must be lower than the limit for opening.",
-    note: "The new limits also apply to a ticket that is already open.",
+    note: "To open a ticket, the average of this time counts. To close it, all readings count. The new limits also apply to a ticket that is already open.",
     saved: "The limits are saved.",
   },
 
@@ -324,6 +410,7 @@ export const en = {
       "ticket.changed": "changed a ticket",
       "ticket.commented": "commented on a ticket",
       "ticket.closed": "closed a ticket",
+      "ticket.reopened": "reopened a ticket",
       "demo.created": "created the data of this demo",
     },
     details: {
@@ -333,6 +420,7 @@ export const en = {
       active: "Can log in",
       open_above: "Too humid above",
       close_below: "Fine again below",
+      highest_humidity: "Highest humidity",
       minutes: "Minutes",
       room: "Room",
       status: "Status",
@@ -369,6 +457,8 @@ export const en = {
     last_admin:
       "This is the last active admin. Make someone else an admin first, or nobody can manage the users.",
     conflict: "Someone else changed this at the same time. Load the page again.",
+    room_has_open_ticket:
+      "This room already has another open ticket. Use that one, or close it first.",
     invalid: "Please check the marked fields.",
     too_many_attempts: "Too many attempts. Wait a little and try again.",
     unavailable: "The control room has a problem right now. Try again in a moment.",

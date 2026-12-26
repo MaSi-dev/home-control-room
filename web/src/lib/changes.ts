@@ -26,7 +26,7 @@ export function valueText(t: Dictionary, format: Format, key: string, value: unk
     return value.map((one) => valueText(t, format, key, one)).join(" → ");
   }
   if (typeof value === "boolean") return value ? t.audit.yes : t.audit.no;
-  if (typeof value === "number" && /^(open_above|close_below)$/.test(key)) {
+  if (typeof value === "number" && /^(open_above|close_below|highest_humidity)$/.test(key)) {
     return format.limit(value);
   }
   if (typeof value === "object" && value !== null) return JSON.stringify(value);

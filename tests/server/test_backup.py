@@ -14,7 +14,7 @@ import pytest
 from psycopg import sql
 from support.databases import PASSWORDS, connect, new_database
 
-from home_control_room.server import audit, backup, demo
+from home_control_room.server import audit, backup, demo, self_test
 from home_control_room.server.backup import BackupError
 from home_control_room.server.migrate import (
     Migration,
@@ -50,10 +50,24 @@ def filled(owner, add_user):
         "INSERT INTO readings SELECT 2, '2030-01-01'::timestamptz + n * interval '1 minute', "
         "-0.5 + n % 7, 50.5, 90, -60, n % 5 = 0 FROM generate_series(1, 20000) AS n"
     )
+    owner.execute(
+        "INSERT INTO heating_readings "
+        "SELECT 2, '2030-01-01'::timestamptz + n * interval '1 minute', "
+        "-0.5 + n % 7, 21, NULLIF(n % 101, 0), n % 5 = 0 FROM generate_series(1, 300) AS n"
+    )
+    owner.execute(
+        "INSERT INTO light_states "
+        "SELECT 2, %s, day, day + interval '1 hour', on_or_not IS NOT NULL, on_or_not, "
+        "CASE WHEN on_or_not THEN 60 END "
+        "FROM generate_series('2030-01-01'::timestamptz, '2030-02-01', '1 day') AS day, "
+        "LATERAL (SELECT (ARRAY[true, false, NULL])[1 + extract(day FROM day)::int %% 3]) "
+        "AS state (on_or_not)",
+        [DIFFICULT_TEXT],
+    )
     alex = add_user("alex", "admin")
     owner.execute(
-        "INSERT INTO tickets (room_id, assignee_id, opened_at, open_above, close_below, minutes, "
-        "highest_humidity) VALUES (2, %s, now(), 65, 60, 30, 70.5)",
+        "INSERT INTO tickets (room_id, assignee_id, opened_at, counts_from, open_above, "
+        "close_below, minutes, highest_humidity) VALUES (2, %s, now(), now(), 65, 60, 30, 70.5)",
         [alex.id],
     )
     owner.execute(
@@ -209,6 +223,32 @@ def test_a_backup_of_an_older_version_is_brought_up_to_date(database_url, empty,
     assert empty.execute("SELECT count(*) FROM readings JOIN rooms ON id = room_id").fetchone() == (
         1,
     )
+    # Before version 7 there was no table for the heating. It is empty then, and works.
+    names = [table.name for table in backup.check(opened(data)).tables]
+    assert ("heating_readings" in names) == (version >= 7)
+    assert empty.execute("SELECT count(*) FROM heating_readings").fetchone() == (0,)
+    # The same for the lights and version 8.
+    assert ("light_states" in names) == (version >= 8)
+    assert empty.execute("SELECT count(*) FROM light_states").fetchone() == (0,)
+    for program, statements in self_test.PROGRAMS.items():
+        empty.execute(f"SET ROLE hcr_{program}")
+        with empty.transaction(force_rollback=True):
+            for statement in statements:
+                empty.execute(statement)
+        empty.execute("RESET ROLE")
+
+
+@pytest.mark.parametrize("lost", ["heating_readings", "light_states"])
+def test_a_backup_that_lost_a_newer_table_is_refused(filled, empty, lost):
+    """Only an older version may have none."""
+    entries = [e for e in members(saved(filled)) if e[0].name != f"{lost}.copy"]
+
+    def without_it(manifest):
+        manifest["tables"] = [table for table in manifest["tables"] if table["name"] != lost]
+
+    data = with_manifest(packed(entries), without_it)
+    with pytest.raises(BackupError, match="does not have the tables of its version"):
+        backup.load(empty, opened(data), PASSWORDS)
 
 
 # --- What a developer can forget ---

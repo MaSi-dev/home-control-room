@@ -7,7 +7,6 @@ Each change is one transaction, together with its entry in the history and in th
 
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from decimal import Decimal
 
 import psycopg
 from psycopg import sql
@@ -16,10 +15,10 @@ from psycopg.types.json import Jsonb
 
 from home_control_room.server import audit, rooms, sessions
 from home_control_room.server.errors import Refused, invalid_fields
-from home_control_room.server.humidity import Limits
+from home_control_room.server.humidity import PAUSE, Limits, Opening
 from home_control_room.server.sessions import Login
 
-# From the opening until the target time.
+# From the opening, or the last reopening, until the target time.
 TARGETS = {
     "critical": timedelta(hours=4),
     "high": timedelta(hours=8),
@@ -30,28 +29,48 @@ MAX_COMMENT = 2000
 
 STATES = {"open": "status <> 'closed'", "closed": "status = 'closed'", "all": "true"}
 
-_TICKETS = """
-    SELECT tickets.id, number, room_id, rooms.name AS room, status, priority, assignee_id,
-        display_name AS assignee, opened_at, closed_at, version, open_above::float8,
-        close_below::float8, minutes, highest_humidity::float8, statement_timestamp() AS now
-    FROM tickets JOIN rooms ON rooms.id = room_id LEFT JOIN users ON users.id = assignee_id
+# The highest humidity since the readings that opened the ticket, also with those that arrived late.
+# While the ticket is open, it is calculated each time, so nothing changes without an entry in the
+# audit log. The readings are deleted some day, so the closing stores it. If some are already gone,
+# the stored value counts.
+_HIGHEST_UNTIL = """
+    greatest(highest_humidity, (
+        SELECT max(humidity) FROM readings
+        WHERE readings.room_id = tickets.room_id AND NOT clock_was_wrong
+            AND measured_at BETWEEN counts_from AND {}
+    ))
 """
+_HIGHEST = f"""
+    CASE WHEN status = 'closed' THEN highest_humidity
+        ELSE {_HIGHEST_UNTIL.format("statement_timestamp()")} END
+"""
+_TICKETS = f"""
+    SELECT tickets.id, number, room_id, rooms.name AS room, status, priority, assignee_id,
+        display_name AS assignee, opened_at, reopened_at, closed_at, version, open_above::float8,
+        close_below::float8, minutes, {_HIGHEST}::float8 AS highest_humidity,
+        statement_timestamp() AS now
+    FROM tickets JOIN rooms ON rooms.id = room_id LEFT JOIN users ON users.id = assignee_id
+"""  # noqa: S608
 _HISTORY = """
     SELECT ticket_history.id, time, actor_id, display_name AS actor, kind, changes, text
     FROM ticket_history LEFT JOIN users ON users.id = actor_id
     WHERE ticket_id = %s ORDER BY ticket_history.id
 """
 
-# What closing changes. `time` can be before the opening if the clock was wrong. From now on, the
-# highest humidity also includes readings that arrived late. Those of the last `minutes` before the
-# opening belong to the ticket too. If they are already deleted, the value from before stays.
-_CLOSING = """
+# What closing changes. `time` can be before the opening if the clock was wrong.
+_CLOSING = f"""
     status = 'closed',
-    closed_at = greatest(%(time)s, opened_at),
-    highest_humidity = greatest(highest_humidity, (
-        SELECT max(humidity) FROM readings
-        WHERE readings.room_id = tickets.room_id AND NOT clock_was_wrong AND measured_at
-            BETWEEN opened_at - minutes * interval '1 minute' AND %(time)s
+    closed_at = greatest(%(time)s, opened_at, reopened_at),
+    highest_humidity = {_HIGHEST_UNTIL.format("%(time)s")}
+"""
+
+# If the clock was set back, a room can have older readings with a later time than a closing. All
+# dry readings after the result are really newer.
+AFTER_OLD_ONES = """
+    greatest({0}, (
+        SELECT max(measured_at) FROM readings
+        WHERE room_id = rooms.id AND measured_at > {0} AND NOT clock_was_wrong
+            AND humidity < humidity_close_below
     ))
 """
 
@@ -61,6 +80,7 @@ _ACTIONS = {
     "changed": "changed",
     "comment": "commented",
     "closed": "closed",
+    "reopened": "reopened",
 }
 
 
@@ -105,7 +125,8 @@ def read(connection: psycopg.Connection, ticket_id: int) -> dict:
 
 
 def due_at(ticket: dict) -> datetime:
-    return ticket["opened_at"] + TARGETS[ticket["priority"]]
+    """After a reopening, the time counts again. Otherwise, the ticket would be overdue at once."""
+    return (ticket["reopened_at"] or ticket["opened_at"]) + TARGETS[ticket["priority"]]
 
 
 def is_overdue(ticket: dict) -> bool:
@@ -122,7 +143,8 @@ def change(
 
     Return the ticket with its history, exactly as this change leaves it.
     """
-    rows = [("tickets", ticket_id)]
+    closing = body.get("status") == "closed"
+    rows = _rows(connection, ticket_id, with_room=closing)
     with sessions.change_by(connection, by, "resident", "admin", rows=rows) as user:
         ticket = get(connection, ticket_id)
         if body["version"] != ticket["version"]:
@@ -140,16 +162,24 @@ def change(
         if not changes:
             return get_with_history(connection, ticket_id)
         if ticket["status"] == "closed":
-            raise Refused("conflict", "A closed ticket can only get comments.")
-        closing = new["status"] == "closed"
-        connection.execute(
+            raise Refused("conflict", "A closed ticket can only get comments or be reopened.")
+        (highest,) = connection.execute(
             f"UPDATE tickets SET {_CLOSING if closing else 'status = %(status)s'}, "  # noqa: S608
             "priority = %(priority)s, assignee_id = %(assignee_id)s, version = version + 1 "
-            "WHERE id = %(id)s",
+            "WHERE id = %(id)s RETURNING highest_humidity::float8",
             {**new, "id": ticket_id, "time": ticket["now"]},
+        ).fetchone()
+        if closing:
+            _reset_room(connection, ticket, ticket["now"], paused_until=ticket["now"] + PAUSE)
+        _add_entry(
+            connection,
+            ticket,
+            "closed" if closing else "changed",
+            actor=user.id,
+            changes=changes,
+            ids=ids,
+            highest=highest if closing else None,
         )
-        kind = "closed" if closing else "changed"
-        _add_entry(connection, ticket, kind, actor=user.id, changes=changes, ids=ids)
         return get_with_history(connection, ticket_id)
 
 
@@ -163,6 +193,37 @@ def comment(connection: psycopg.Connection, by: Login, ticket_id: int, text: str
         ticket = get(connection, ticket_id)
         connection.execute("UPDATE tickets SET version = version + 1 WHERE id = %s", [ticket_id])
         _add_entry(connection, ticket, "comment", actor=user.id, text=text)
+        return get_with_history(connection, ticket_id)
+
+
+def reopen(
+    connection: psycopg.Connection, by: Login, ticket_id: int, *, version: int, reason: str
+) -> dict:
+    """Open a closed ticket again, if `version` is the current one and the room has no other.
+
+    Return the ticket with its history.
+    """
+    rows = _rows(connection, ticket_id, with_room=True)
+    with sessions.change_by(connection, by, "resident", "admin", rows=rows) as user:
+        ticket = get(connection, ticket_id)
+        if version != ticket["version"]:
+            raise Refused("conflict", "The ticket was changed in the meantime.")
+        if ticket["status"] != "closed":
+            raise Refused("conflict", "The ticket is not closed.")
+        (has_open_ticket,) = connection.execute(
+            "SELECT EXISTS (SELECT FROM tickets WHERE room_id = %s AND status <> 'closed')",
+            [ticket["room_id"]],
+        ).fetchone()
+        if has_open_ticket:
+            raise Refused("room_has_open_ticket", "The room has another open ticket.")
+        connection.execute(
+            "UPDATE tickets SET status = 'in_progress', closed_at = NULL, reopened_at = %s, "
+            "version = version + 1 WHERE id = %s",
+            [ticket["now"], ticket_id],
+        )
+        _reset_room(connection, ticket, ticket["now"])
+        changes = {"status": ["closed", "in_progress"]}
+        _add_entry(connection, ticket, "reopened", actor=user.id, changes=changes, text=reason)
         return get_with_history(connection, ticket_id)
 
 
@@ -210,52 +271,86 @@ def set_limits(connection: psycopg.Connection, by: Login, room_id: int, limits: 
 
 def lock_open(connection: psycopg.Connection, room_id: int) -> dict | None:
     """Return the open ticket of a room. Nobody else can change it until the end."""
-    row = connection.execute(
-        "SELECT id FROM tickets WHERE room_id = %s AND status <> 'closed' FOR UPDATE", [room_id]
-    ).fetchone()
-    return None if row is None else get(connection, row[0])
-
-
-def last_closed_by_person(
-    connection: psycopg.Connection, room_id: int, *, after: datetime, until: datetime
-) -> datetime | None:
-    """Return when a person last closed a ticket of this room in this time."""
-    # `closed_at` finds the few newest tickets with an index. It is never earlier than the entry
-    # in the history, but can be later if the clock was wrong.
-    return connection.execute(
-        "SELECT max(time) FROM tickets JOIN ticket_history ON ticket_id = tickets.id "
-        "WHERE room_id = %(room)s AND status = 'closed' AND closed_at >= %(after)s "
-        "AND kind = 'closed' AND actor_id IS NOT NULL AND time BETWEEN %(after)s AND %(until)s",
-        {"room": room_id, "after": after, "until": until},
-    ).fetchone()[0]
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            "SELECT tickets.id, number, room_id, name AS room, status "
+            "FROM tickets JOIN rooms ON rooms.id = room_id "
+            "WHERE room_id = %s AND status <> 'closed' FOR UPDATE OF tickets",
+            [room_id],
+        ).fetchone()
 
 
 def open_for_room(
-    connection: psycopg.Connection, room_id: int, limits: Limits, time: datetime, highest: Decimal
+    connection: psycopg.Connection, room_id: int, limits: Limits, opening: Opening
 ) -> dict:
-    (ticket_id,) = connection.execute(
-        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
-        "highest_humidity) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-        [room_id, time, limits.open_above, limits.close_below, limits.minutes, highest],
-    ).fetchone()
-    ticket = get(connection, ticket_id)
-    _add_entry(connection, ticket, "opened", actor=None, time=time)
+    connection.execute(
+        "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes, "
+        "highest_humidity) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        [
+            room_id,
+            opening.time,
+            opening.counts_from,
+            limits.open_above,
+            limits.close_below,
+            limits.minutes,
+            opening.highest,
+        ],
+    )
+    ticket = lock_open(connection, room_id)
+    _add_entry(connection, ticket, "opened", actor=None, time=opening.time)
     return ticket
 
 
 def close(connection: psycopg.Connection, ticket: dict, time: datetime) -> None:
-    connection.execute(
-        f"UPDATE tickets SET {_CLOSING}, version = version + 1 WHERE id = %(id)s",  # noqa: S608
+    (highest,) = connection.execute(
+        f"UPDATE tickets SET {_CLOSING}, version = version + 1 WHERE id = %(id)s "  # noqa: S608
+        "RETURNING highest_humidity::float8",
         {"time": time, "id": ticket["id"]},
-    )
+    ).fetchone()
+    _reset_room(connection, ticket, None)
     changes = {"status": [ticket["status"], "closed"]}
-    _add_entry(connection, ticket, "closed", actor=None, time=time, changes=changes)
+    _add_entry(
+        connection, ticket, "closed", actor=None, time=time, changes=changes, highest=highest
+    )
 
 
-def set_highest(connection: psycopg.Connection, ticket_id: int, humidity: Decimal) -> None:
-    """This is no new version, or people could hardly ever save their own change."""
+def _rows(
+    connection: psycopg.Connection, ticket_id: int, *, with_room: bool
+) -> list[tuple[str, int]]:
+    """Return the rows to lock for a change.
+
+    Closing and reopening also need the room. It comes first, as in the worker. So the worker cannot
+    open another ticket in the meantime, and the two never wait for each other.
+    """
+    rows = [("tickets", ticket_id)]
+    if with_room:
+        # A ticket always stays in its room, so this needs no lock.
+        room = connection.execute(
+            "SELECT room_id FROM tickets WHERE id = %s", [ticket_id]
+        ).fetchone()
+        if room is not None:
+            rows.insert(0, ("rooms", room[0]))
+    return rows
+
+
+def _reset_room(
+    connection: psycopg.Connection,
+    ticket: dict,
+    time: datetime | None,
+    *,
+    paused_until: datetime | None = None,
+) -> None:
+    """Note when a person closed or reopened the ticket, or None if the system closed it.
+
+    The room is locked. So the last one who did something counts, also if the clock was wrong.
+    """
+    reset_at = "%(time)s::timestamptz"
+    if paused_until is not None:  # only then, a dry reading changes something
+        reset_at = AFTER_OLD_ONES.format(reset_at)
     connection.execute(
-        "UPDATE tickets SET highest_humidity = %s WHERE id = %s", [humidity, ticket_id]
+        f"UPDATE rooms SET humidity_reset_at = {reset_at}, "  # noqa: S608
+        "humidity_paused_until = %(paused_until)s WHERE id = %(room)s",
+        {"time": time, "paused_until": paused_until, "room": ticket["room_id"]},
     )
 
 
@@ -281,11 +376,13 @@ def _add_entry(
     changes: Mapping[str, object] | None = None,
     ids: Mapping[str, object] | None = None,
     text: str | None = None,
+    highest: float | None = None,
 ) -> None:
     """Add an entry to the history and to the audit log. Without `time`, it is from now.
 
-    Only the history gets the text. Only the audit log gets the `ids` of people, because two of
-    them can have the same name.
+    Only the history gets the text, which can be private. Only the audit log gets the `ids` of
+    people, because two of them can have the same name, and the `highest` humidity, which the
+    closing stores.
     """
     changes = dict(changes or {})
     columns = {"ticket_id": ticket["id"], "time": time or ticket["now"], "kind": kind}
@@ -302,6 +399,8 @@ def _add_entry(
     details = {"number": ticket["number"], "room": ticket["room"]}
     if changes:
         details["changes"] = changes | dict(ids or {})
+    if highest is not None:
+        details["highest_humidity"] = highest
     audit.record(
         connection,
         f"ticket.{_ACTIONS[kind]}",
