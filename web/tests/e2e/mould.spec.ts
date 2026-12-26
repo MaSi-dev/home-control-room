@@ -75,7 +75,7 @@ test("the room explains the estimate and gives honest advice", async ({ page, op
   );
   await expect(panel(page)).toContainText("ask an expert or your landlord");
   await expect(panel(page)).toContainText(
-    /Does airing help\?Only if the air outside contains less water.*We do not know that/,
+    /Does airing help\?Only if the air outside contains less water.*The app does not know/,
   );
   const facts = page.locator(".facts");
   await expect(facts).toContainText(/Dew point\d\d\.\d°C/);

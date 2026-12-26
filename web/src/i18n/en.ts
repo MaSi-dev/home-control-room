@@ -122,7 +122,7 @@ export const en = {
         "After a shower or after cooking, close the door and open the window, so that the humid air does not spread to other rooms.",
       airingTitle: "Does airing help?",
       airing:
-        "Only if the air outside contains less water than the air in the room. We do not know that, because there is no sensor outside. Usually it is true when it is clearly colder outside than inside. Then open the windows wide for a short time, instead of tilting them for hours. On warm, humid summer days, airing can make it worse.",
+        "Only if the air outside contains less water than the air in the room. The app does not know whether this is so right now. Usually it is, when it is clearly colder outside than inside. Then open the windows wide for a short time, instead of tilting them for hours. On warm, humid summer days, airing can make it worse.",
     },
   },
 

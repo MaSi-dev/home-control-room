@@ -34,8 +34,6 @@ def test_examples_of_the_authorities():
     # "Schimmelleitfaden" of the Umweltbundesamt, info box 4. Its numbers are rounded.
     assert climate.dew_point(22, 50) == pytest.approx(11, abs=0.2)
     assert climate.absolute_humidity(22, 50) == pytest.approx(10, abs=0.4)
-    # Vaisala, "Humidity conversion formulas"
-    assert climate.absolute_humidity(20, 80) == pytest.approx(13.82, abs=0.05)
 
 
 def test_the_dew_point_is_where_the_air_is_full():

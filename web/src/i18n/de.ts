@@ -109,7 +109,7 @@ export const de: Dictionary = {
         "Mach nach dem Duschen oder Kochen die Tür zu und das Fenster auf, damit die feuchte Luft nicht in andere Räume zieht.",
       airingTitle: "Hilft Lüften?",
       airing:
-        "Nur, wenn die Luft draußen weniger Wasser enthält als die Luft im Raum. Das wissen wir nicht, weil es draußen keinen Sensor gibt. Meist stimmt es, wenn es draußen deutlich kälter ist als drinnen. Öffne die Fenster dann kurz und ganz, statt sie stundenlang zu kippen. An warmen, schwülen Sommertagen kann Lüften es schlimmer machen.",
+        "Nur, wenn die Luft draußen weniger Wasser enthält als die Luft im Raum. Ob das gerade so ist, weiß die App nicht. Meist stimmt es, wenn es draußen deutlich kälter ist als drinnen. Öffne die Fenster dann kurz und ganz, statt sie stundenlang zu kippen. An warmen, schwülen Sommertagen kann Lüften es schlimmer machen.",
     },
   },
 
