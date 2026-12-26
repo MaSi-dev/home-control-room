@@ -121,8 +121,9 @@ def change(
 
     Return the ticket with its history, exactly as this change leaves it.
     """
-    with sessions.change_by(connection, by, "resident", "admin") as user:
-        ticket = _lock(connection, ticket_id)
+    rows = [("tickets", ticket_id)]
+    with sessions.change_by(connection, by, "resident", "admin", rows=rows) as user:
+        ticket = get(connection, ticket_id)
         if body["version"] != ticket["version"]:
             raise Refused("conflict", "The ticket was changed in the meantime.")
         new = {name: body.get(name, ticket[name]) for name in ("status", "priority", "assignee_id")}
@@ -156,8 +157,9 @@ def comment(connection: psycopg.Connection, by: Login, ticket_id: int, text: str
 
     Return the ticket with its history.
     """
-    with sessions.change_by(connection, by, "resident", "admin") as user:
-        ticket = _lock(connection, ticket_id)
+    rows = [("tickets", ticket_id)]
+    with sessions.change_by(connection, by, "resident", "admin", rows=rows) as user:
+        ticket = get(connection, ticket_id)
         connection.execute("UPDATE tickets SET version = version + 1 WHERE id = %s", [ticket_id])
         _add_entry(connection, ticket, "comment", actor=user.id, text=text)
         return get_with_history(connection, ticket_id)
@@ -169,10 +171,10 @@ def set_limits(connection: psycopg.Connection, by: Login, room_id: int, limits: 
         raise invalid_fields(
             "close_below must be lower than open_above.", ["close_below", "open_above"]
         )
-    with sessions.change_by(connection, by, "admin") as admin:
+    with sessions.change_by(connection, by, "admin", rows=[("rooms", room_id)]) as admin:
         old = connection.execute(
             "SELECT humidity_open_above, humidity_close_below, humidity_minutes FROM rooms "
-            "WHERE id = %s FOR NO KEY UPDATE",
+            "WHERE id = %s",
             [room_id],
         ).fetchone()
         if old is None:
@@ -254,12 +256,6 @@ def set_highest(connection: psycopg.Connection, ticket_id: int, humidity: Decima
     connection.execute(
         "UPDATE tickets SET highest_humidity = %s WHERE id = %s", [humidity, ticket_id]
     )
-
-
-def _lock(connection: psycopg.Connection, ticket_id: int) -> dict:
-    """Wait until the worker is done with this ticket, then return it as it is now."""
-    connection.execute("SELECT FROM tickets WHERE id = %s FOR UPDATE", [ticket_id])
-    return get(connection, ticket_id)
 
 
 def _name(connection: psycopg.Connection, user_id: int | None) -> str | None:

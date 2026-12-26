@@ -123,7 +123,7 @@ def change(
     connection: psycopg.Connection, by: Login, user_id: int, changes: Mapping[str, object]
 ) -> User:
     """Change `display_name`, `role` or `active`."""
-    with sessions.change_by(connection, by, "admin") as admin:
+    with sessions.change_by(connection, by, "admin", rows=[("users", user_id)]) as admin:
         user = get(connection, user_id)
         new = {
             name: changes.get(name, getattr(user, name))
@@ -160,7 +160,7 @@ def reset_password(
     connection: psycopg.Connection, by: Login, user_id: int, password_hash: str
 ) -> None:
     """Give a user a temporary password."""
-    with sessions.change_by(connection, by, "admin") as admin:
+    with sessions.change_by(connection, by, "admin", rows=[("users", user_id)]) as admin:
         _reset_password(connection, admin.id, user_id, password_hash)
 
 

@@ -6,12 +6,13 @@ Every change by a user goes through `change_by`.
 import hashlib
 import hmac
 import secrets
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 
 import psycopg
+from psycopg import sql
 from psycopg.rows import class_row
 
 from home_control_room.server.errors import Refused
@@ -98,15 +99,25 @@ def require_role(user: User, *roles: str) -> None:
 
 
 @contextmanager
-def change_by(connection: psycopg.Connection, login: Login, *roles: str) -> Iterator[User]:
+def change_by(
+    connection: psycopg.Connection,
+    login: Login,
+    *roles: str,
+    rows: Sequence[tuple[str, int]] = (),
+) -> Iterator[User]:
     """Open the transaction for a change by a user. Every such change must use this.
 
-    A request can take a while, for example for a password. So this checks again that the session
-    still exists and that the user still has one of the roles. Without roles, everyone may do it,
-    also with a temporary password.
+    `rows` are the rows that it is going to change, each with its table and ID. Waiting for them
+    can take a while, and so can the work before, for example for a password. So this first takes
+    all locks. Only then it checks again that the session still exists and that the user still has
+    one of the roles. Without roles, everyone may do it, also with a temporary password.
     """
     with connection.transaction():
         lock(connection)
+        for table, row_id in rows:
+            # The worker can still add readings to a room in the meantime.
+            query = sql.SQL("SELECT FROM {} WHERE id = %s FOR NO KEY UPDATE")
+            connection.execute(query.format(sql.Identifier(table)), [row_id])
         user = find(connection, login.token)
         if user is None:
             raise not_logged_in()
