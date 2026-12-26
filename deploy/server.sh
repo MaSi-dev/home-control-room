@@ -335,7 +335,7 @@ start_version() {
 
 # Each program was healthy after its start, but maybe not for long. This only looks: a command like
 # `compose up` would start a dead container again and hide the problem.
-check_version() {
+check_programs() {
     local service now
     for service in db mqtt "${PROGRAMS[@]}"; do
         now=$(state "$service")
@@ -346,7 +346,6 @@ check_version() {
     # Docker looks only every 30 seconds.
     compose exec -T api python -m home_control_room.server.api.healthcheck ||
         fail "the API does not answer any more."
-    try_proxy || fail "the proxy does not start, or cannot open the web app."
 }
 
 # An error of the proxy would otherwise only appear when nothing can be undone any more. So this starts
@@ -388,7 +387,9 @@ install_version() {
     local name
     start_version
     tables_version >"$VERSIONS/$NEW/tables"
-    check_version
+    check_programs
+    try_proxy || fail "the proxy does not start, or cannot open the web app."
+    check_programs # again, because the trial takes some seconds
     point "$INSTALLED" "$NEW"
     # From here on, nothing is undone.
     open_version || fail "the server could not be opened."
@@ -503,7 +504,7 @@ PRIVATE_COPY= # of the backup that is restored
 NEW=          # the version that is being installed
 CHANGING=     # the containers are not those of the installed version
 RESTORING=    # hcr_restore may exist
-STARTED=      # see check_version
+STARTED=      # see check_programs
 NOTHING_CHANGED="Nothing was changed."
 
 # In a trap, a `return` without a number returns the error from before the trap.

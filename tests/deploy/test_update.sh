@@ -243,6 +243,12 @@ test_failed_restores() {
         expect "it noticed it" says "api stopped, was started again"
         old_data_is_back
     done
+    for action in stop restart; do
+        refuse "a restore during whose last check the worker does a $action fails" before "caddy run" \
+            "sudo /usr/bin/docker $action $(container worker)" restore "$BACKUPS/first.tar.gz" --yes
+        expect "it noticed it" says "worker stopped, was started again"
+        old_data_is_back
+    done
     in_docker stop "$(container worker)" >/dev/null
     reading test_waiting 1 | publish
     refuse "a restore whose API stops after the start of the worker fails" before "exec -T api" \
