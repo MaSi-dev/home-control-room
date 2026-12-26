@@ -20,7 +20,8 @@ x-service: &service
 # Our own programs. The user is in the Dockerfile.
 x-program: &program
   <<: *service
-  image: ${COMPOSE_PROJECT_NAME}-server
+  # "latest" is what was built last, "installed" the last version that ran without problems.
+  image: ${COMPOSE_PROJECT_NAME}-server:${HCR_IMAGE_TAG:-latest}
   pull_policy: never # it exists only here
   tmpfs: ["/tmp:mode=1777,size=16m"]
 

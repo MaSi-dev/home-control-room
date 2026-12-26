@@ -10,99 +10,10 @@
 
 set -euo pipefail
 
-[[ ${THROWAWAY_SYSTEM:-} == yes ]] || {
-    echo "This test changes the system. Set THROWAWAY_SYSTEM=yes only on a test machine." >&2
-    exit 1
-}
-if [[ -e /opt/home-control-room || -e /etc/home-control-room || -d /sys/class/bluetooth ]]; then
-    echo "This is not a clean test machine." >&2
-    exit 1
-fi
-
-COLLECTOR=govee-collector
+# shellcheck source=tests/deploy/helpers.sh
+source "$(dirname "${BASH_SOURCE[0]}")/helpers.sh"
 SOCKET=/var/lib/home-control-room/mqtt/mqtt.sock
-REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-WORK=$(mktemp -d)
-CHECKOUT=$WORK/checkout
-DOCKER=(docker)
-docker version >/dev/null 2>&1 || DOCKER=(sudo docker)
 
-passed() { echo "ok: $*"; }
-failed() {
-    echo "FAILED: $*" >&2
-    in_docker logs --tail 15 "$(container worker)" >&2 || true
-    exit 1
-}
-expect() { # expect DESCRIPTION COMMAND...
-    local description=$1
-    shift
-    if "$@"; then passed "$description"; else failed "$description"; fi
-}
-refuse() { # the command must fail
-    local description=$1
-    shift
-    if "$@"; then failed "$description"; else passed "$description"; fi
-}
-wait_for() { # wait_for SECONDS COMMAND...
-    local end=$((SECONDS + $1))
-    shift
-    until "$@"; do
-        ((SECONDS < end)) || return 1
-        sleep 0.5
-    done
-}
-
-PROJECT=home-control-room # the other one is hcr-demo
-script() { "$CHECKOUT/deploy/server.sh" "$@"; }
-# The demo runs at the same time, so each project has its own file.
-output() { echo "$WORK/output-$PROJECT"; }
-quietly() {
-    local result=0
-    "$@" >"$(output)" 2>&1 || result=$?
-    ((result == 0)) || cat "$(output)" >&2
-    return "$result"
-}
-in_docker() { "${DOCKER[@]}" "$@"; }
-container() { echo "$PROJECT-$1-1"; }
-query() {
-    in_docker exec -i "$(container db)" psql --username=hcr_owner --dbname=hcr --no-psqlrc \
-        --quiet --tuples-only --no-align --command="SET search_path = hcr" --command="$1"
-}
-# as_user USER PASSWORD TOOL ARGUMENT...   an MQTT client in the container of the broker
-as_user() {
-    local user=$1 password=$2 tool=$3
-    shift 3
-    in_docker exec -i "$(container mqtt)" "$tool" -V 5 -u "$user" -P "$password" "$@"
-}
-# as_role ROLE PASSWORD STATEMENT   in the database, like the program with this role
-as_role() {
-    in_docker exec -e PGPASSWORD="$2" "$(container db)" \
-        psql --host=db --username="hcr_$1" --dbname=hcr --command="$3"
-}
-secret() { cat "$CHECKOUT/secrets/$1"; }
-# Sends each line of its input as a message. The real collector uses the same login, so it can
-# throw this client out. mosquitto_pub then loses messages and still reports success. So this
-# counts what the broker has confirmed and, as the real collector does, sends the rest again.
-publish() {
-    local messages
-    messages=$(cat)
-    all_confirmed() {
-        [[ $(as_user collector "$(secret mqtt_collector_password)" mosquitto_pub -d \
-            -t hcr/readings/test -q 1 -l <<<"$messages" | grep -c "received PUBACK") == \
-            $(wc -l <<<"$messages") ]]
-    }
-    wait_for 20 all_confirmed || failed "the broker did not confirm the messages of this test"
-}
-# reading ROOM MINUTES_AGO [TEMPERATURE [HUMIDITY]]
-# "Ago" counts from the start of the test. So the same number always means the same reading.
-START=$(date +%s)
-reading() {
-    printf '{"time": "%s", "room": "%s", "temperature": %s, "humidity": %s, "battery": 90, "rssi": -60}\n' \
-        "$(date -u -d "@$((START - 60 * $2))" +%Y-%m-%dT%H:%M:00Z)" "$1" "${3:-20.5}" "${4:-50.0}"
-}
-stored() { # stored ROOM COUNT
-    [[ $(query "SELECT count(*) FROM readings JOIN rooms ON rooms.id = room_id WHERE name = '$1'") == "$2" ]]
-}
 # The tests use rooms whose names start with test. The collector may add others at any time.
 test_data() {
     # The worker goes on checking, so this time changes.
@@ -115,31 +26,6 @@ test_data() {
     query "SELECT 'checked since ' || column_default FROM information_schema.columns
         WHERE table_name = 'rooms' AND column_name = 'humidity_checked_until'"
 }
-# api ADDRESS METHOD PATH [COOKIE [BODY]]   prints the status, and the cookie of a login
-# HOST_NAME can be another name than the one of the address.
-api() {
-    python3 - "$@" <<'PYTHON'
-import http.client, os, sys
-
-address, method, path, cookie, body = [*sys.argv[1:], "", ""][:5]
-connection = http.client.HTTPConnection(address.replace("localhost", "127.0.0.1"), timeout=20)
-headers = {"Host": os.environ.get("HOST_NAME", address), "Origin": f"http://{address}", "Content-Type": "application/json"}
-if cookie:
-    headers["Cookie"] = cookie
-connection.request(method, path, body or None, headers)
-answer = connection.getresponse()
-print(answer.status, (answer.getheader("Set-Cookie") or "").split(";")[0])
-PYTHON
-}
-# log_in ADDRESS USERNAME PASSWORD   prints the cookie
-log_in() {
-    local answer
-    answer=$(api "$1" POST /api/session "" "{\"username\": \"$2\", \"password\": \"$3\"}")
-    [[ $answer == "200 __Host-hcr_session="* ]] && echo "${answer#* }"
-}
-# answers STATUS ADDRESS METHOD PATH [COOKIE]
-answers() { [[ $(api "${@:2}") == "$1 "* ]]; }
-healthy() { [[ $(in_docker inspect -f '{{.State.Health.Status}}' "$(container "$1")") == healthy ]]; }
 
 # --- 1. The demo while parts of it fail ---
 
@@ -173,9 +59,6 @@ test_demo() {
     expect "the demo starts next to a real installation" quietly script demo --quiet-logins
     refuse "it can hide the passwords, for a public log" grep -qF \
         -e "$(secret demo/demo_admin_password)" -e "$(secret demo/demo_resident_password)" "$(output)"
-    in_docker exec "$(container db)" pg_dump --username=hcr_owner --dbname=hcr --schema=hcr \
-        --format=custom >"$WORK/demo.unfinished"
-    mv "$WORK/demo.unfinished" "$WORK/demo.dump" # test_bad_backups waits for it
     test_demo_logins
     expect "one room of the demo has a ticket" has_open_ticket bathroom
     expect "one room of the demo is suspicious" wait_for 10 demo_attack_noticed
@@ -281,21 +164,6 @@ PYTHON
 
 # 135 is the answer "not authorized" of MQTT 5.
 refused_by_broker() { grep -q "RC:135" <(as_user "$@" -d 2>&1); }
-
-# Whether a restore left one of its databases behind.
-leftovers() { [[ $(query "SELECT count(*) FROM pg_database WHERE datname LIKE 'hcr\_%'") != 0 ]]; }
-
-# keep_busy STATEMENTS   an open connection to the database that holds back other commands
-keep_busy() {
-    in_docker exec --detach "$(container db)" \
-        psql --username=hcr_owner --dbname=hcr --command="$1 SELECT pg_sleep(60)"
-    wait_for 10 busy
-}
-busy() { [[ $(query "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'") == 1 ]]; }
-stop_busy() {
-    query "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE wait_event = 'PgSleep'" \
-        >/dev/null
-}
 
 healthy_file() { in_docker exec "$(container worker)" test -e /tmp/healthy; }
 
@@ -486,47 +354,46 @@ with psycopg.connect(**connection_options(os.environ)) as connection:
 
 test_backup() {
     echo "== Backup and restore"
-    local file=$CHECKOUT/data/backups/test.dump before
+    local file=$CHECKOUT/data/backups/test.tar.gz before
     expect "the worker has opened a ticket" wait_for 75 has_open_ticket test_humid
     query "INSERT INTO ticket_history (ticket_id, kind, text) VALUES (1, 'comment', 'invented comment');
         UPDATE rooms SET humidity_open_above = 66.5 WHERE name = 'test_humid'"
     before=$(test_data)
     quietly script backup
     quietly script backup "$file"
-    refuse "it contains no sessions and network addresses" grep -qE \
-        "TABLE DATA hcr (sessions|login_attempts) " <(
-        in_docker exec -i "$(container db)" pg_restore --list <"$file"
+    refuse "it contains no sessions and network addresses" grep -qE "sessions|login_attempts" <(
+        tar --list --file "$file"
     )
-    # Like a file from another program, which contains them.
-    in_docker exec "$(container db)" pg_dump --username=hcr_owner --dbname=hcr --schema=hcr \
-        --format=custom >"$WORK/complete.dump"
     expect "only the user can read a backup" test "$(stat -c %a "$file")" = 600
     refuse "a backup is never replaced" quietly script backup "$file"
 
     reading test_later 1 | publish
     expect "a reading after the backup arrives" wait_for 10 stored test_later 1
-    head -c "$(($(stat -c %s "$file") * 3 / 4))" "$file" >"$WORK/incomplete.dump"
-    refuse "an incomplete backup is refused" quietly script restore "$WORK/incomplete.dump" --yes
+    head -c "$(($(stat -c %s "$file") * 3 / 4))" "$file" >"$WORK/incomplete.tar.gz"
+    refuse "an incomplete backup is refused" quietly script restore "$WORK/incomplete.tar.gz" --yes
     refuse "another file is refused" quietly script restore "$CHECKOUT/README.md" --yes
+    in_docker exec "$(container db)" pg_dump --username=hcr_owner --dbname=hcr --schema=hcr \
+        --format=custom >"$WORK/old.dump"
+    refuse "a backup in the old format is refused" quietly script restore "$WORK/old.dump" --yes
+    expect "it says what to do" grep -q "Restore it with that version" "$(output)"
     refuse "a restore needs a confirmation" quietly script restore "$file" </dev/null
+    expect "the data is still there" stored test_later 1
+    expect "the worker still runs" healthy worker
 
     test_backup_files
-    test_bad_backups "$file"
 
-    in_docker rm --force "$(container worker)" "$(container db)" >/dev/null
+    in_docker rm --force "$(container worker)" "$(container api)" "$(container db)" >/dev/null
     in_docker volume rm "${PROJECT}_db-data" >/dev/null
     quietly script install
     expect "a new database is empty" test "$(query "SELECT count(*) FROM readings")" = 0
     in_docker stop "$(container worker)" >/dev/null
     reading test_meanwhile 1 | publish
     refuse "without the backup, nobody can log in" log_in "$ADDRESS" alex "$TEMPORARY_PASSWORD"
-    quietly script restore "$WORK/complete.dump" --yes
-    refuse "only one database is left" leftovers
+    quietly script restore "$file" --yes
+    expect "only one database is left" test "$(databases)" = hcr
     expect "the API runs again" healthy api
-    expect "a session from the backup does not work" answers 401 "$ADDRESS" GET /api/session \
-        "$SESSION"
-    expect "sessions and failed logins are deleted" test \
-        "$(query "SELECT (SELECT count(*) FROM sessions) + (SELECT count(*) FROM login_attempts)")" = 0
+    expect "a session from before the backup does not work" answers 401 "$ADDRESS" GET \
+        /api/session "$SESSION"
     expect "the user from the backup can log in" quietly log_in "$ADDRESS" alex "$TEMPORARY_PASSWORD"
     expect "a reading that arrived meanwhile is stored" wait_for 20 stored test_meanwhile 1
     query "DELETE FROM readings USING rooms WHERE rooms.id = room_id AND name = 'test_meanwhile'"
@@ -542,7 +409,7 @@ test_backup() {
 }
 
 test_backup_files() {
-    local file=$CHECKOUT/data/backups/other.dump job
+    local file=$CHECKOUT/data/backups/other.tar.gz job
     echo "do not touch" >"$WORK/victim"
     # Names that an older version of the script used, and that others could prepare.
     ln -s "$WORK/victim" "$file.unfinished"
@@ -570,50 +437,6 @@ test_backup_files() {
     rm "$file"
 }
 
-# Backups that are complete, but do not fit this version. The old data must survive each of them.
-test_bad_backups() {
-    local good=$1 undo
-    undo=$(query "SELECT 'DELETE FROM schema_migrations; ' || string_agg(format(
-        'INSERT INTO schema_migrations VALUES (%L, %L, %L, %L)', version, name, checksum, applied_at),
-        '; ') FROM schema_migrations")
-    query "INSERT INTO schema_migrations SELECT max(version) + 1, 'newer', '' FROM schema_migrations"
-    quietly script backup "$WORK/newer.dump"
-    query "$undo; UPDATE schema_migrations SET checksum = 'other'"
-    quietly script backup "$WORK/changed.dump"
-    query "DELETE FROM schema_migrations"
-    quietly script backup "$WORK/failing.dump"
-    query "$undo"
-    reading test_later 2 | publish
-    expect "another reading arrives" wait_for 10 stored test_later 2
-
-    expect "there is a backup of the demo" wait_for 60 test -e "$WORK/demo.dump"
-    local problem name text
-    for problem in "demo:this is a backup of the demo" "newer:Install a newer version of the program" \
-        "changed:0001_readings.sql was changed" 'failing:relation "rooms" already exists'; do
-        name=${problem%%:*} text=${problem#*:}
-        refuse "a $name backup is refused" quietly script restore "$WORK/$name.dump" --yes
-        expect "it says why" grep -q "$text" "$(output)"
-        expect "the old data is still there" stored test_later 2
-        expect "with its users" test "$(query "SELECT string_agg(username, ' ') FROM users")" = alex
-        refuse "nothing is left behind" leftovers
-    done
-    expect "the worker runs again" wait_for 20 healthy worker
-
-    # Killed in the middle. The open connection makes sure that it cannot finish before.
-    keep_busy ""
-    script restore "$good" --yes >"$(output)" 2>&1 &
-    expect "the restore has begun" wait_for 20 leftovers
-    pkill -KILL -f "$CHECKOUT/deploy/server.sh restore"
-    wait "$!" 2>/dev/null || true
-    expect "the old data survives an interruption" stored test_later 2
-    stop_busy
-    wait_for 20 flock --nonblock /etc true
-    quietly script install
-    refuse "install cleans up" leftovers
-    expect "the data is still there" stored test_later 2
-    expect "the worker runs again after it" wait_for 20 healthy worker
-}
-
 test_uninstall() {
     echo "== Uninstall"
     quietly script uninstall
@@ -629,14 +452,14 @@ test_uninstall() {
     )
     expect "the folder of the socket is gone" sudo test ! -e /var/lib/home-control-room
     expect "the passwords are gone" test -z "$(ls "$CHECKOUT/secrets")"
-    expect "backups are still there" test -e "$CHECKOUT/data/backups/test.dump"
+    expect "backups are still there" test -e "$CHECKOUT/data/backups/test.tar.gz"
 }
 
 # Until version 4, all programs used the role hcr_app. The tables come from the migrations of that
 # version, which never change.
 test_old_version() {
-    echo "== Update and restore from a version with one role"
-    local old=$WORK/old.dump hash cookie
+    echo "== Update from a version with one role"
+    local hash cookie
     hash=$(query "SELECT password_hash FROM users WHERE username = 'alex'")
     query "CREATE DATABASE hcr_old"
     quietly in_docker exec -i -e PGUSER=hcr_owner -e PGDATABASE=hcr_old \
@@ -651,8 +474,6 @@ with psycopg.connect(autocommit=True) as connection:
     connection.execute("INSERT INTO hcr.rooms (name) VALUES ('test_old_version')")
     connection.execute("INSERT INTO hcr.readings VALUES (1, now() - interval '1 day', 20, 50, 90, -60)")
 PYTHON
-    in_docker exec "$(container db)" pg_dump --username=hcr_owner --dbname=hcr_old --schema=hcr \
-        --format=custom >"$old"
 
     works() { # works NAME
         expect "$1: the data is there" stored test_old_version 1
@@ -665,14 +486,7 @@ PYTHON
             /api/rooms "$cookie"
         reading test_new_version 1 | publish
         expect "$1: new readings arrive" wait_for 20 stored test_new_version 1
-        quietly script backup "$WORK/$1.dump"
-        expect "$1: its own backup can be restored" quietly script restore "$WORK/$1.dump" --yes
-        expect "$1: with all data" stored test_old_version 1
     }
-    grep -q hcr_app <(in_docker exec -i "$(container db)" pg_restore --file=- <"$old") ||
-        failed "the old backup contains no rights for hcr_app"
-    expect "a backup of the old version can be restored" quietly script restore "$old" --yes
-    works restored
 
     # The same state as after an installation of the old version.
     in_docker stop "$(container worker)" "$(container api)" >/dev/null
@@ -690,6 +504,9 @@ PYTHON
     refuse "the old password does not work any more" \
         quietly as_role app "invented old password" "SELECT 1"
     expect "its file is gone" test ! -e "$CHECKOUT/secrets/db_app_password"
+    expect "the backup from before the update can be restored" quietly script restore \
+        "$(compgen -G "$CHECKOUT/data/backups/before-update-*")" --yes
+    works restored
 }
 
 # A new broker keeps messages only after the worker has subscribed.
@@ -723,7 +540,9 @@ echo "== Install"
 git clone --quiet "$REPO" "$CHECKOUT"
 install_collector >"$WORK/collector" 2>&1 &
 collector_job=$!
-wait_for 20 getent passwd "$COLLECTOR" >/dev/null # both scripts create it if it is missing
+# Both scripts create the account if it is missing. The account comes first, then its group.
+account_is_complete() { [[ $(id -Gn "$COLLECTOR" 2>/dev/null) == "$COLLECTOR" ]]; }
+wait_for 20 account_is_complete
 expect "install the server" quietly script install
 expect "it says how to create the first user" grep -q "server.sh create-admin" "$(output)"
 wait "$collector_job" || { cat "$WORK/collector" >&2 && failed "install the collector"; }

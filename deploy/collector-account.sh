@@ -41,7 +41,8 @@ give_server_connection_to() {
         sudo chmod 0640 "$path"
     done
     socket=$(sudo sed -n 's/^HCR_MQTT_SOCKET=//p' "$SERVER_SETTINGS")
+    # The broker may write in this folder, so it could replace the socket by a link.
     for path in "$(dirname "$socket")" "$socket"; do
-        if sudo test -e "$path"; then sudo chgrp "$group" "$path"; fi
+        if sudo test -e "$path"; then sudo chgrp --no-dereference "$group" "$path"; fi
     done
 }

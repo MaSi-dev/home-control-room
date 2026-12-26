@@ -5,6 +5,7 @@
 #   secrets/        random passwords, created once
 #   .env            settings, created once from .env.example
 #   data/backups/   backups
+#   data/installed/ the last version that ran, to return to it after a failed update
 #
 # This must also work with the old bash 3.2 of a Mac, for the demo.
 
@@ -20,15 +21,18 @@ SECRETS_DIR=$ROOT/secrets
 SECRETS=(db_owner_password db_api_password db_worker_password
     mqtt_collector_password mqtt_worker_password)
 OLD_SECRETS=(db_app_password) # of older versions
-# All services that use the database. They stop during a restore.
-PROGRAMS=(worker api)
+# All services that use the database, in the order of their start. The worker is the last one,
+# because the broker forgets each reading that it has stored. Until then, everything can be undone.
+PROGRAMS=(api worker)
+BACKUPS=$ROOT/data/backups
+INSTALLED=$ROOT/data/installed
 
 # shellcheck source=deploy/collector-account.sh
 source "$ROOT/deploy/collector-account.sh"
 BROKER_UID=1883 # the user mosquitto in the container
 
 DOCKER=(docker)
-COMPOSE_OPTIONS=(--project-directory "$ROOT" --file "$ROOT/compose.yaml")
+COMPOSE_OPTIONS=() # see use_checkout and use_installed
 
 usage() {
     cat <<TEXT
@@ -37,7 +41,7 @@ Usage: deploy/server.sh COMMAND
   install                    install this version and start it, also to update
   status                     show whether everything runs
   backup [FILE]              save the database, by default in data/backups/
-  restore FILE [--yes]       replace the database by a backup
+  restore FILE [--yes]       replace the database by a backup, also to go back to an older version
   uninstall [--delete-data]  remove the server; keeps the data by default
 
   create-admin               create the first user of the web app
@@ -87,8 +91,23 @@ start_services() {
     fi
 }
 
-migrate() {
-    compose run --rm -T migrate || fail "the tables could not be updated. The data is unchanged."
+# Use the version in this folder, or the one that was installed last. They differ after a `git pull`.
+use_checkout() { COMPOSE_OPTIONS=(--project-directory "$ROOT" --file "$ROOT/compose.yaml"); }
+use_installed() {
+    if [[ -d $INSTALLED ]]; then
+        COMPOSE_OPTIONS=(--project-directory "$INSTALLED" --file "$INSTALLED/compose.yaml")
+    fi
+}
+use_checkout
+
+# tables [status]   bring the tables up to date, or only print their version and what is missing
+tables() {
+    compose run --rm -T --no-deps migrate python -m home_control_room.server.migrate "$@"
+}
+
+# backup_tool save|check|load   the file is the input or output
+backup_tool() {
+    compose run --rm -T --no-deps migrate python -m home_control_room.server.backup "$1"
 }
 
 # Print the answer of the database to one query.
@@ -99,30 +118,198 @@ query() {
 # For the databases themselves, so it must not be connected to ours.
 admin_query() {
     compose exec -T db psql --username=hcr_owner --dbname=postgres --no-psqlrc --quiet \
-        --set=ON_ERROR_STOP=1 "$@"
+        --tuples-only --no-align --set=ON_ERROR_STOP=1 "$@"
 }
 
-# What a restore leaves behind if it is interrupted. Neither of them is ever the real one.
-remove_leftovers() {
+# --- The databases of a restore ---
+#
+# hcr is always the real one. A restore fills hcr_restore, which is never the only copy of anything.
+# Then hcr gets a name like hcr_replaced_20300101_120000 and hcr_restore becomes hcr, in one step.
+# The replaced one is deleted only after all programs run with the new one. If a restore is killed
+# in between, both stay until an install or restore has succeeded.
+
+remove_unfinished_restore() {
     admin_query --command="SET client_min_messages = warning" \
-        --command="DROP DATABASE IF EXISTS hcr_restore WITH (FORCE)" \
-        --command="DROP DATABASE IF EXISTS hcr_replaced WITH (FORCE)"
+        --command="DROP DATABASE IF EXISTS hcr_restore WITH (FORCE)"
 }
 
-start_everything() {
+replaced_databases() {
+    admin_query --command="SELECT datname FROM pg_database WHERE datname LIKE 'hcr\_replaced\_%'"
+}
+
+remove_replaced() {
     local name
+    for name in $(replaced_databases); do
+        admin_query --command="DROP DATABASE $name WITH (FORCE)"
+    done
+}
+
+# rename_databases OLD NEW OLD NEW   both or none
+rename_databases() {
+    admin_query --single-transaction --command="ALTER DATABASE $1 RENAME TO $2" \
+        --command="ALTER DATABASE $3 RENAME TO $4"
+}
+
+# Nobody knows how far a restore came that failed or was interrupted. So this looks.
+undo_replacement() {
+    local replaced
+    compose up --detach --wait --no-deps db && replaced=$(replaced_databases) || return 1
+    if [[ $replaced != *"$REPLACED"* ]]; then return; fi
+    echo "Going back to the data from before"
+    compose stop "${PROGRAMS[@]}" || return 1
+    admin_query --command="SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+        WHERE datname = 'hcr'" >/dev/null && rename_databases hcr hcr_restore "$REPLACED" hcr
+}
+
+clean_databases() {
+    remove_unfinished_restore
+    if [[ -n $(replaced_databases) ]]; then
+        echo "An earlier restore was interrupted after it had replaced the data. The data from before"
+        echo "is deleted as soon as the server runs."
+    fi
+}
+
+# --- Start a version, or return to the one before ---
+
+# check_space FOLDER BYTES
+check_space() {
+    local free
+    free=$(df --output=avail --block-size=1 "$1" | tail -n 1)
+    ((free >= $2)) || fail "$1 has only $((free / 1000000)) MB of free space, but this needs" \
+        "$(($2 / 1000000)) MB. Nothing was changed."
+}
+
+docker_folder() { "${DOCKER[@]}" info --format '{{.DockerRootDir}}'; }
+
+check_port() {
+    local address port
+    address=$(setting HCR_HTTP_ADDRESS)
+    port=$(setting HCR_HTTP_PORT)
+    port=${port:-8080}
+    if [[ $(compose port api 8080 2>/dev/null) == *:"$port" ]]; then return; fi # it is ours
+    if (exec 4<>"/dev/tcp/${address:-127.0.0.1}/$port") 2>/dev/null; then
+        fail "another program uses the port $port. Stop it, or change HCR_HTTP_PORT in .env." \
+            "Nothing was changed."
+    fi
+}
+
+# The running containers keep their image, and data/installed/ has a tag of its own.
+build() {
     echo "Building"
-    compose build --quiet
+    compose build --quiet || fail "the build failed. Nothing was changed."
+}
+
+# Everything that can be found out before something changes.
+prepare_version() {
+    check_space "$(docker_folder)" 1000000000
+    build
+    check_port
+    use_installed
     start_services db
-    remove_leftovers
+    use_checkout
+    clean_databases
+}
+
+start_version() {
+    local program
     # Always new, because Docker does not notice changes in deploy/mosquitto.
     start_services --force-recreate mqtt
-    migrate
-    start_services "${PROGRAMS[@]}"
-    for name in "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
-    # The images that were just replaced.
+    for program in "${PROGRAMS[@]}"; do
+        compose run --rm -T --no-deps "$program" \
+            python -m home_control_room.server.self_test "$program" ||
+            fail "the program $program cannot work with the database."
+    done
+    for program in "${PROGRAMS[@]}"; do start_services --remove-orphans "$program"; done
+}
+
+# Images that were replaced, and containers of commands that were killed.
+remove_remains() {
+    "${DOCKER[@]}" container prune --force --filter label=com.docker.compose.oneoff=True \
+        --filter "label=com.docker.compose.project=$PROJECT" >/dev/null
     "${DOCKER[@]}" image prune --force --filter label=home-control-room=server >/dev/null
 }
+
+tables_version() {
+    query --tuples-only --no-align --command="SELECT max(version) FROM hcr.schema_migrations"
+}
+
+# Everything runs. From now on, this is the version to which a failed update returns.
+finish_version() {
+    local new=$INSTALLED.new name
+    CHANGING=
+    REPLACED=
+    rm -rf "${new:?}"
+    install -d -m 0700 "$ROOT/data" "$new" "$new/deploy"
+    cp "$ROOT/compose.yaml" "$new/"
+    cp -R "$ROOT/deploy/mosquitto" "$new/deploy/"
+    {
+        cat "$ROOT/.env"
+        echo
+        echo "SECRETS_DIR='$SECRETS_DIR'"
+        echo "HCR_IMAGE_TAG=installed"
+    } >"$new/.env"
+    tables_version >"$new/tables"
+    git -C "$ROOT" rev-parse --short HEAD >"$new/commit" 2>/dev/null || echo "?" >"$new/commit"
+    "${DOCKER[@]}" tag "$PROJECT-server:latest" "$PROJECT-server:installed"
+    rm -rf "${INSTALLED:?}"
+    mv "$new" "$INSTALLED"
+    for name in "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
+    remove_replaced
+    remove_remains
+}
+
+# After a failed or interrupted update or restore. It must also work if the new version is broken.
+return_to_installed() {
+    local services backup
+    if [[ ! -d $INSTALLED ]]; then
+        echo "The server is not running. Solve the problem and run: deploy/server.sh install"
+        return
+    fi
+    use_installed
+    if ! compose up --detach --wait --no-deps db; then
+        echo "The database does not start. Its data is still there."
+        return
+    fi
+    if [[ $(tables_version) == $(<"$INSTALLED/tables") ]]; then
+        # Without `migrate`, which only runs once.
+        services=$(compose config --services | grep -vx migrate)
+        # shellcheck disable=SC2086 # one word for each service
+        if compose up --detach --wait --no-deps --remove-orphans $services; then
+            echo "The version from before runs again, with the data from before."
+        else
+            echo "The data is unchanged, but the version from before does not start either."
+        fi
+        return
+    fi
+    backup=$(find "$BACKUPS" -name 'before-update-*.tar.gz' 2>/dev/null | sort | tail -n 1)
+    cat <<TEXT
+The tables were already changed for the new version, so the version from before cannot use them.
+Nothing is lost: new readings wait. Solve the problem and run "deploy/server.sh install" again.
+Or go back to the version and the data from before the update. This loses everything after it:
+
+  git switch --detach $(<"$INSTALLED/commit")
+  deploy/server.sh restore ${backup:-data/backups/FILE}
+TEXT
+}
+
+# What clean_up still has to undo or remove.
+UNFINISHED_BACKUP=
+CHANGING=  # the containers are not those of data/installed/
+RESTORING= # hcr_restore may exist
+REPLACED=  # the name that the real database gets during a restore
+
+clean_up() {
+    trap '' INT TERM HUP
+    if [[ -n $UNFINISHED_BACKUP ]]; then rm -f "${UNFINISHED_BACKUP:?}"; fi
+    if [[ -n $REPLACED ]] && ! undo_replacement; then
+        echo "This failed. The data from before is still there, in the database $REPLACED or hcr."
+        echo "Solve the problem and run: deploy/server.sh install"
+        return
+    fi
+    if [[ -n $RESTORING ]]; then remove_unfinished_restore || true; fi
+    if [[ -n $CHANGING ]]; then return_to_installed || true; fi
+} >&2
+trap clean_up EXIT
 
 # --- Files ---
 
@@ -174,12 +361,31 @@ restart_collector() {
     fi
 }
 
+# This runs as root in a folder that somebody chose in .env. So it never changes the rights of a
+# folder that is not ours, and never follows a link.
 create_socket_folder() {
-    local folder=$1
+    local folder=$1 parent path
+    parent=$(dirname "$folder")
+    for path in "$parent" "$folder"; do
+        if sudo test -L "$path" || { sudo test -e "$path" && ! sudo test -d "$path"; }; then
+            fail "$path is not a normal folder. Choose another MQTT_SOCKET_DIR in .env."
+        fi
+    done
+    if sudo test -e "$folder" && ! { [[ $(sudo stat -c '%u %a' "$folder") == "$BROKER_UID 2750" ]] &&
+        [[ -z $(sudo find "$folder" -mindepth 1 ! \( -name mqtt.sock -type s \) -print -quit) ]]; }; then
+        fail "$folder already exists and is not from this script." \
+            "Choose another MQTT_SOCKET_DIR in .env."
+    fi
     create_account # the collector itself can also be installed later
-    # Files in this folder get its group (2...), so that only the collector can use the socket.
-    sudo install -d -m 0755 "$(dirname "$folder")"
-    sudo install -d -m 2750 -o "$BROKER_UID" -g "$COLLECTOR" "$folder"
+    if ! sudo test -e "$parent"; then sudo install -d -m 0755 "$parent"; fi
+    if sudo test -e "$folder"; then
+        sudo chgrp --no-dereference "$COLLECTOR" "$folder" # the account can be new
+    else
+        # Files in this folder get its group (2...), so that only the collector can use the socket.
+        sudo install -d -m 2750 -o "$BROKER_UID" -g "$COLLECTOR" "$folder"
+    fi
+    sudo -u "$COLLECTOR" test -x "$folder" ||
+        fail "the collector cannot reach $folder, because $parent or a folder above it is closed."
 }
 
 connect_collector() {
@@ -199,7 +405,7 @@ TEXT
 # --- Commands ---
 
 install_server() {
-    local folder
+    local folder status version missing
     [[ $(uname) == Linux ]] || fail "this works only on Linux. Try: deploy/server.sh demo"
     only_one_at_a_time
     check_account
@@ -213,7 +419,20 @@ install_server() {
     [[ $folder == /?*/?* ]] || fail "MQTT_SOCKET_DIR is missing in .env. See .env.example."
     create_secrets
     create_socket_folder "$folder"
-    start_everything
+    prepare_version
+    status=$(tables status) || fail "this version of the server does not fit to the data. Nothing" \
+        "was changed. To go back to an older version, restore a backup from that time."
+    read -r version missing <<<"$status"
+    CHANGING=yes
+    if ((version > 0 && missing > 0)); then
+        echo "The tables will change, so this saves them first"
+        compose stop "${PROGRAMS[@]}" # new readings wait in the MQTT broker
+        write_backup "$BACKUPS/before-update-$(date +%Y%m%d-%H%M%S).tar.gz"
+    fi
+    start_services db
+    tables || fail "the tables could not be updated."
+    start_version
+    finish_version
     connect_collector "$folder"
     echo "The server is running."
     if [[ $(query --tuples-only --no-align --command="
@@ -227,6 +446,7 @@ manage_users() {
     require_installation
     find_docker
     [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
+    use_installed
     start_services db
     compose run --rm --no-deps api python -m home_control_room.server.admin "$@" <&3
 }
@@ -234,6 +454,7 @@ manage_users() {
 status() {
     require_installation
     find_docker
+    use_installed
     compose ps --all
     echo
     query --tuples-only --no-align --command="
@@ -241,45 +462,15 @@ status() {
         FROM hcr.readings" || fail "the database does not answer."
 }
 
-# Whatever happens during a backup or restore, clean up and start the programs again.
-UNFINISHED_BACKUP=
-UNFINISHED_RESTORE=
-PROGRAMS_STOPPED=
-clean_up() {
-    if [[ -n $UNFINISHED_BACKUP ]]; then rm -f "${UNFINISHED_BACKUP:?}"; fi
-    if [[ -n $UNFINISHED_RESTORE ]]; then remove_leftovers || true; fi
-    if [[ -n $PROGRAMS_STOPPED ]]; then
-        compose up --detach --no-deps "${PROGRAMS[@]}" || true
-    fi
-}
-trap clean_up EXIT
-
-# Return whether the file is a complete backup of our tables. This reads all of it.
-is_backup() {
-    local list
-    compose exec -T db pg_restore --file=/dev/null <"$1" || return 1
-    list=$(compose exec -T db pg_restore --list <"$1") || return 1
-    [[ $list == *"TABLE DATA hcr schema_migrations "* && $list == *"TABLE DATA hcr readings "* ]]
-}
-
-backup() {
-    local file=${1:-}
-    require_installation
-    only_one_at_a_time
-    find_docker
-    if [[ -z $file ]]; then
-        install -d -m 0700 "$ROOT/data" "$ROOT/data/backups"
-        file=$ROOT/data/backups/$(date +%Y%m%d-%H%M%S).dump
-    fi
+# write_backup FILE   save the database and read the file again
+write_backup() {
+    local file=$1
+    install -d -m 0700 "$ROOT/data" "$BACKUPS"
     [[ ! -e $file && ! -L $file ]] || fail "$file already exists."
-    start_services db
     # A new file that only the user may read. Nobody can prepare its random name.
     UNFINISHED_BACKUP=$(mktemp "$file.unfinished.XXXXXX") || fail "cannot create $file."
-    compose exec -T db \
-        pg_dump --username=hcr_owner --dbname=hcr --schema=hcr --format=custom \
-        --exclude-table-data=hcr.sessions --exclude-table-data=hcr.login_attempts \
-        >"$UNFINISHED_BACKUP" || fail "the backup failed."
-    is_backup "$UNFINISHED_BACKUP" || fail "the new backup cannot be read."
+    backup_tool save >"$UNFINISHED_BACKUP" || fail "the backup failed."
+    backup_tool check <"$UNFINISHED_BACKUP" >/dev/null || fail "the new backup cannot be read."
     sync # before the rename, so that a power failure leaves no incomplete backup
     mv --no-target-directory --update=none-fail "$UNFINISHED_BACKUP" "$file" ||
         fail "$file already exists."
@@ -287,10 +478,19 @@ backup() {
     echo "Saved $file"
 }
 
-# The backup goes into a second database, which is checked and brought up to date there. The real
-# one is replaced only at the end, in one step. So the old data survives every error before.
+backup() {
+    require_installation
+    only_one_at_a_time
+    find_docker
+    use_installed
+    start_services db
+    write_backup "${1:-$BACKUPS/$(date +%Y%m%d-%H%M%S).tar.gz}"
+}
+
+# This also installs the version in this folder. So it is the way back to an older version, and does
+# not care which tables the real database has.
 restore() {
-    local file='' confirmed='' argument answer is_demo
+    local file='' confirmed='' argument answer size summary
     for argument in "$@"; do
         case $argument in
         --yes) confirmed=yes ;;
@@ -302,45 +502,28 @@ restore() {
     require_installation
     only_one_at_a_time
     find_docker
-    start_services db
-    is_backup "$file" || fail "$file is not a complete backup. Nothing was changed."
+    create_secrets # an older version can need others
+    prepare_version
+    summary=$(backup_tool check <"$file") || fail "$file cannot be restored. Nothing was changed."
+    read -r size summary <<<"$summary"
+    # The database needs more space than the text in the backup, also for its own log.
+    check_space "$(docker_folder)" $((3 * size + 500000000))
     if [[ -z $confirmed ]]; then
-        echo "This replaces ALL data by the backup: readings, limits, tickets, users with their"
-        echo "passwords, and the log."
+        echo "This replaces ALL data by the backup $summary:"
+        echo "readings, limits, tickets, users with their passwords, and the log."
         read -r -p "Type yes to continue: " answer <&3 || true
         [[ ${answer:-} == yes ]] || fail "stopped. Nothing was changed."
     fi
-    # New readings wait in the MQTT broker.
-    PROGRAMS_STOPPED=yes
-    compose stop "${PROGRAMS[@]}"
-    UNFINISHED_RESTORE=yes
-    remove_leftovers
-    admin_query --command="CREATE DATABASE hcr_restore"
-    compose exec -T db pg_restore --username=hcr_owner --dbname=hcr_restore \
-        --exit-on-error --single-transaction <"$file" ||
-        fail "the restore failed. The old data is unchanged."
-    compose run --rm -T --no-deps --env PGDATABASE=hcr_restore migrate ||
-        fail "the backup does not fit this version of the server. The old data is unchanged."
-    # Nobody should log in here with a password that was shown on a screen.
-    is_demo=$(compose exec -T db psql --username=hcr_owner --dbname=hcr_restore --no-psqlrc \
-        --tuples-only --no-align --command="
-        SELECT EXISTS (SELECT FROM hcr.audit_log WHERE action = 'demo.created')") ||
-        fail "the restore failed. The old data is unchanged."
-    [[ $is_demo == f ]] || fail "this is a backup of the demo. The old data is unchanged."
-    # Our backups do not contain them. But no old session may ever work again, whatever is in
-    # the file.
-    compose exec -T db psql --username=hcr_owner --dbname=hcr_restore --no-psqlrc --quiet \
-        --set=ON_ERROR_STOP=1 --command="DELETE FROM hcr.sessions" \
-        --command="DELETE FROM hcr.login_attempts" ||
-        fail "the restore failed. The old data is unchanged."
-    admin_query --single-transaction \
-        --command="ALTER DATABASE hcr RENAME TO hcr_replaced" \
-        --command="ALTER DATABASE hcr_restore RENAME TO hcr" ||
-        fail "the restore failed, because the database is in use. The old data is unchanged."
-    remove_leftovers
-    UNFINISHED_RESTORE=
-    start_services "${PROGRAMS[@]}"
-    PROGRAMS_STOPPED=
+    CHANGING=yes
+    compose stop "${PROGRAMS[@]}" # new readings wait in the MQTT broker
+    start_services db
+    RESTORING=yes
+    backup_tool load <"$file" || fail "the restore failed."
+    REPLACED=hcr_replaced_$(date +%Y%m%d_%H%M%S)
+    rename_databases hcr "$REPLACED" hcr_restore hcr ||
+        fail "the restore failed, because the database is in use."
+    start_version
+    finish_version
     echo "Restored $file"
 }
 
@@ -353,6 +536,7 @@ uninstall() {
     esac
     only_one_at_a_time
     find_docker
+    use_installed
 
     if sudo test -e "$SERVER_SETTINGS"; then
         sudo rm -f "${SERVER_SETTINGS:?}" "${SERVER_PASSWORD:?}"
@@ -364,7 +548,9 @@ uninstall() {
     else
         compose down --remove-orphans
     fi
-    "${DOCKER[@]}" image rm "$PROJECT-server" >/dev/null 2>&1 || true
+    "${DOCKER[@]}" image rm "$PROJECT-server:latest" "$PROJECT-server:installed" >/dev/null 2>&1 ||
+        true
+    rm -rf "${INSTALLED:?}"
 
     if [[ -e $ROOT/.env ]]; then
         folder=$(setting MQTT_SOCKET_DIR)
@@ -417,7 +603,11 @@ demo() {
     use_demo
     find_docker
     create_secrets
-    start_everything
+    build
+    start_services db
+    tables || fail "the tables could not be updated."
+    start_version
+    remove_remains
     compose run --rm -T --no-deps demo-data ||
         fail "no invented data. If this demo is from an older version, run demo-stop first."
     compose up --detach --no-deps simulator
