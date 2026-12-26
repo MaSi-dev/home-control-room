@@ -10,7 +10,7 @@ import pytest
 from support.fake_broker import wait_until
 
 from home_control_room.mqtt import SettingsError
-from home_control_room.server import humidity_check
+from home_control_room.server import humidity_check, rooms
 from home_control_room.server import worker as worker_module
 from home_control_room.server.readings import Reading, Rejection
 from home_control_room.server.store import ReadingStore
@@ -300,12 +300,10 @@ def test_the_store_hears_about_wrong_times_until_they_are_marked(start, broker, 
 
     assert saved_with() is None
     clocks.pass_time(3700)
-    wrong_times = saved_with()
-    assert wrong_times.now == NOW + timedelta(seconds=3600)
+    assert saved_with().now == NOW + timedelta(seconds=3600)
     store.forget_error = None
-    clocks.pass_time(60)
-    assert saved_with() in (wrong_times, None)  # it is marked after the messages of this round
-    assert saved_with() is None
+    clocks.pass_time(1)
+    assert saved_with() is None  # it is marked before the messages of the same round
 
 
 def test_other_database_errors_end_the_worker_without_losing_messages(start, broker, store):
@@ -587,20 +585,45 @@ def test_no_room_is_checked_before_the_wrong_times_are_forgotten(start, broker, 
     clocks.pass_time(3700)
     wait_until(lambda: "forget" in store.steps)
     after_some_messages(broker)
-    assert [step for step in store.steps if step != "save"] == ["forget"]  # and not each second
-    assert "cannot check the humidity of the rooms: LockNotAvailable" in caplog.messages
+    assert [step for step in store.steps if step != "save"] == ["forget"]  # and not each round
+    for count in (2, 3):
+        clocks.pass_time(1)
+        wait_until(lambda count=count: store.steps.count("forget") == count)
+        after_some_messages(broker)
+    problem = "cannot mark the wrong times, trying again: LockNotAvailable"
+    assert caplog.messages.count(problem) == 1  # and not each second
     store.forget_error = None
-    clocks.pass_time(60)
+    clocks.pass_time(1)
     wait_until(lambda: len(store.checks) == 4)
     clocks.pass_time(60)
     wait_until(lambda: len(store.checks) == 6)
-    once = ["forget", "forget", "rooms", 1, 2, "rooms", 1, 2]
+    once = ["forget"] * 4 + ["rooms", 1, 2, "rooms", 1, 2]
     assert [step for step in store.steps if step != "save"] == once
     assert caplog.messages.count("ignoring 7 readings, their time was wrong") == 1
     clocks.utc += timedelta(days=1)  # and once more after each change of the clock
     after_some_messages(broker)
+    store.forget_error = psycopg.errors.LockNotAvailable("private")
     clocks.pass_time(3700)
+    wait_until(lambda: caplog.messages.count(problem) == 2)
+    store.forget_error = None
+    clocks.pass_time(1)
     wait_until(lambda: len(store.forgotten) == 2)
+    assert "private" not in caplog.text
+
+
+def test_wrong_times_are_forgotten_before_anything_is_stored(start, broker, store):
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: broker.subscribed)
+    after_some_messages(broker)
+    clocks.pass_time(3599)  # the last check of the rooms, so the next one is due a minute later
+    after_some_messages(broker)
+    store.steps.clear()
+    clocks.pass_time(1)
+    wait_until(lambda: "forget" in store.steps)
+    after_some_messages(broker)
+    assert store.steps[0] == "forget"
+    assert store.forgotten == [NOW + timedelta(seconds=3600)]
 
 
 def test_each_room_is_checked_once_a_minute(start, broker, store):
@@ -827,6 +850,13 @@ def home(worker_db, owner, start, store, broker, monkeypatch):
             values = {"temperature": 20.5, "humidity": humidity, "battery": 100, "rssi": -60}
             return json.dumps({"time": time_, "room": "bedroom"} | values).encode()
 
+        def shown(self):
+            """The humidity that the app shows now."""
+            query = rooms._ROOMS.replace("statement_timestamp()", "%(now)s::timestamptz")
+            assert query != rooms._ROOMS
+            query = f"SELECT humidity FROM ({query}) AS rooms"  # noqa: S608
+            return owner.execute(query, {"now": self.clocks.utc}).fetchone()[0]
+
         def send(self, *messages):
             count = len(broker.confirmed) + len(messages)
             broker.deliver(*messages)
@@ -892,6 +922,7 @@ def test_wrong_times_are_the_same_if_they_are_marked_later(
 
     def failed(text):
         wait_until(lambda: any(text in line for line in caplog.messages))
+        assert problem == "lock" or "cannot mark" not in caplog.text  # it is only an outage
         caplog.clear()
 
     if problem == "lock":
@@ -900,9 +931,8 @@ def test_wrong_times_are_the_same_if_they_are_marked_later(
             home.pass_time(3600)
             failed("LockNotAvailable")
             home.pass_time(410)
-            failed("LockNotAvailable")
-            home.send(*real)
-        home.pass_time(60)
+            home.send(*real)  # after one more try
+        home.pass_time(1)
     else:
         if problem == "outage before":
             home.database.down = True
@@ -920,6 +950,30 @@ def test_wrong_times_are_the_same_if_they_are_marked_later(
         home.send(*real)
     wait_until(lambda: home.seconds(marked=True) == [first + 1, 20_000])
     assert home.seconds(marked=False)[-2:] == [first + 2, first + 100]
+
+
+@pytest.mark.parametrize("locked_for", [0, 4])
+def test_a_wrong_reading_is_never_shown_as_the_current_one(home, owner, broker, caplog, locked_for):
+    """The app shows readings up to 5 minutes from the future. So this one would be shown from
+    second 3610 on, and the rooms are only checked again at second 3659."""
+    home.start()
+    home.send(home.message(3595, 42), home.message(3910, 90))
+    checked = "SELECT humidity_checked_until FROM rooms"
+    home.pass_time(3599)
+    wait_until(lambda: owner.execute(checked).fetchone() == (NOW + timedelta(seconds=3595),))
+    assert home.shown() == 42
+    if locked_for:
+        with owner.transaction():
+            owner.execute("SELECT FROM rooms FOR NO KEY UPDATE")
+            for second in range(locked_for):
+                home.pass_time(1)
+                home.send(home.message(3600 + second, 43))  # does not wait for the lock
+            assert home.seconds(marked=True) == []
+        assert sum("LockNotAvailable" in line for line in caplog.messages) == 1
+    home.pass_time(1)
+    wait_until(lambda: home.seconds(marked=True) == [3910])
+    home.pass_time(30 - locked_for)  # to 3630
+    assert home.shown() == (43 if locked_for else 42)
 
 
 def test_a_new_change_of_the_clock_begins_again(home, owner, caplog):
