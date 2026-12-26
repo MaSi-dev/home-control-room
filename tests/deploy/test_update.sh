@@ -22,7 +22,6 @@ PART=${1:-}
 BACKUPS=$CHECKOUT/data/backups
 SOURCE=$CHECKOUT/src/home_control_room/server
 
-says() { grep -qF -- "$1" "$(output)"; }
 port_is_open() { (exec 4<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 running() { healthy api && healthy worker && healthy mqtt && healthy caddy; }
 version() { query "SELECT max(version) FROM schema_migrations"; }
@@ -68,57 +67,7 @@ create_versions() {
     checkout "$OLD"
 }
 
-# --- Interruptions ---
-
-# Commands that write down each call, and do something right before one of them: end server.sh, or run
-# a command of the test. TERM is like Ctrl+C or a lost connection: the script can still clean up. KILL
-# is like a power failure for the script, but the containers go on.
-install_interrupter() {
-    mkdir "$WORK/bin"
-    local tool
-    for tool in docker mv; do
-        cat >"$WORK/bin/$tool" <<TEXT
-#!/bin/bash
-call="$tool \$*"
-if (exec 4<>/dev/tcp/127.0.0.1/443) 2>/dev/null; then web=open; else web=closed; fi
-echo "\$web \$call" >>$WORK/calls
-if [[ -n \${BEFORE:-} && \$call == *\$BEFORE* && ! -e $WORK/stopped ]]; then
-    touch $WORK/stopped
-    if [[ \$ACTION == KILL || \$ACTION == TERM ]]; then
-        pkill -"\$ACTION" -f "$CHECKOUT/deploy/server.sh"
-        exit 1
-    fi
-    bash -c "\$ACTION" >/dev/null 2>&1
-fi
-exec $([[ $tool == docker ]] && echo "${DOCKER[*]/#docker//usr/bin/docker}" || echo "/usr/bin/$tool") "\$@"
-TEXT
-        chmod +x "$WORK/bin/$tool"
-    done
-}
-# before STEP ACTION COMMAND...   run a command of server.sh, and ACTION right before this step
-before() {
-    rm -f "$WORK/stopped" "$WORK/calls"
-    quietly env PATH="$WORK/bin:$PATH" BEFORE="$1" ACTION="$2" "$CHECKOUT/deploy/server.sh" "${@:3}"
-}
-# interrupted SIGNAL STEP COMMAND...   run a command of server.sh until this step
-interrupted() {
-    refuse "$1 before '$2' ends the command" before "$2" "$1" "${@:3}"
-    expect "SIG$1 before: $2" test -e "$WORK/stopped"
-    wait_for 60 flock --nonblock /etc true || failed "something of the command is still running"
-}
-# Whether the port was open at a call from the first one with BEGIN until the next one with END.
-was_open_between() { # was_open_between BEGIN END
-    awk -v begin="$1" -v end="$2" '
-        inside && index($0, end) { found = 1; exit }
-        index($0, begin) { inside = 1 }
-        inside && /^open/ { open = 1 }
-        END { if (!found) print "no such calls"; else if (open) print "open" }' "$WORK/calls" | grep .
-}
 web_app_answers() { answers 200 "$ADDRESS" GET /api/health 2>/dev/null; }
-
-# The last steps of server.sh. The version is final with COMMIT.
-COMMIT="mv -T $CHECKOUT/data/installed.new"
-OPEN="--no-deps api worker caddy"
 
 # --- Tests ---
 
@@ -153,6 +102,10 @@ test_failed_update_with_the_same_tables() {
         expect "it says so" says "The version from before runs again, with the data from before."
         expect "it is really the old one" web_app_answers
     done
+    expect "an update that works" before "nothing" "" install
+    refuse "the web app was closed from the first change until the new version was final" \
+        was_open_between "--force-recreate mqtt" "$COMMIT"
+    expect "it is open again" web_app_answers
     refuse "no backup was needed" compgen -G "$BACKUPS/before-update-*"
 }
 
@@ -473,7 +426,7 @@ last_version_without_https() {
 in_commit() { git -C "$CHECKOUT" cat-file -e "$commit:$1" 2>/dev/null; }
 
 test_old_port() {
-    local new old number
+    local new old number folder
     new=$(git -C "$CHECKOUT" rev-parse HEAD)
     old=$(last_version_without_https) || failed "this test needs the full history of Git"
     checkout "$old"
@@ -503,7 +456,8 @@ test_old_port() {
     expect "it asks no questions" quietly script install </dev/null
     expect "everything runs" running
     expect "it says the new address" says "https://$ADDRESS"
-    expect "the web app has HTTPS" answers 200 "$ADDRESS" GET /api/health
+    expect "the web app has HTTPS" web_app_answers
+    folder=$(authority)
     refuse "the port is closed" port_is_open 8080
     refuse "its network is gone" grep -q "${PROJECT}_web" <(in_docker network ls)
     expect "the data is there" test "$(rooms)" = first
@@ -521,6 +475,7 @@ test_old_port() {
     checkout "$new"
     expect "update again" quietly script install
     expect "everything runs" running
+    expect "the devices do not need a new certificate" test "$(authority)" = "$folder"
 }
 
 finish() {

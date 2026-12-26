@@ -13,6 +13,7 @@
 # An update or restore first prepares everything, starts it closed, and checks it. Then it changes the
 # link data/installed, which is one step that happens or does not. Before it, each error and each
 # interruption leads back. After it, nothing is undone: the server opens, and what is old is removed.
+# The certificate authority belongs to the version, see authority.sh, so this is also true for it.
 #
 # This must also work with the old bash 3.2 of a Mac, for the demo.
 
@@ -288,6 +289,7 @@ new_version() {
         echo "SECRETS_DIR='$SECRETS_DIR'"
         echo "HCR_IMAGE_TAG=$NEW"
         echo "HCR_SOURCE='$ROOT'"
+        echo "HCR_AUTHORITY=$AUTHORITY"
     } >"$folder/.env"
     git -C "$ROOT" rev-parse --short HEAD >"$folder/commit" 2>/dev/null || rm "$folder/commit"
 }
@@ -295,7 +297,7 @@ new_version() {
 # Everything that can be found out before something changes.
 prepare_version() {
     set_hostname
-    if [[ -z $NEW_AUTHORITY ]]; then have_authority_for "$(setting HCR_HOSTNAME)"; fi
+    if [[ -z $AUTHORITY ]]; then choose_authority "$(setting HCR_HOSTNAME)"; fi
     new_version
     settle
     use_version "$NEW" closed
@@ -387,13 +389,13 @@ install_version() {
     point "$INSTALLED" "$NEW"
     # From here on, nothing is undone.
     open_version || fail "the server could not be opened."
-    NEW_AUTHORITY=
-    remove_unused_authority
     for name in "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
     # Older versions had a port for the web app, in this network.
     "${DOCKER[@]}" network rm "${PROJECT}_web" >/dev/null 2>&1 || true
     rm -f "${JOURNAL:?}" "${TRIED:?}"
     remove_replaced
+    remove_other_authorities
+    AUTHORITY=
     remove_remains
     remove_other_versions
 }
@@ -497,7 +499,6 @@ NEW=          # the version that is being installed
 CHANGING=     # the containers are not those of the installed version
 RESTORING=    # hcr_restore may exist
 STARTED=      # see check_version
-NEW_AUTHORITY= # "prepared" or "used", while the certificate authority is replaced
 NOTHING_CHANGED="Nothing was changed."
 
 # In a trap, a `return` without a number returns the error from before the trap.
@@ -506,7 +507,7 @@ clean_up() {
     if [[ -n $UNFINISHED_BACKUP ]]; then rm -f "${UNFINISHED_BACKUP:?}"; fi
     if [[ -n $PRIVATE_COPY ]]; then rm -f "${PRIVATE_COPY:?}"; fi
     if [[ -z $NEW ]]; then
-        if [[ -n $NEW_AUTHORITY ]]; then remove_unused_authority || true; fi
+        if [[ -n $AUTHORITY ]]; then remove_other_authorities || true; fi
         return 0
     fi
     if [[ $(version_of "$INSTALLED") == "$NEW" ]]; then
@@ -521,9 +522,8 @@ clean_up() {
         return 0
     fi
     if [[ -n $RESTORING ]]; then remove_unfinished_restore || true; fi
-    if [[ $NEW_AUTHORITY == used ]]; then exchange_authority || true; fi
-    if [[ -n $NEW_AUTHORITY ]]; then remove_unused_authority || true; fi
     if [[ -n $CHANGING ]]; then return_to_installed || true; fi
+    remove_other_authorities || true
     remove_other_versions || true
 } >&2
 trap clean_up EXIT
@@ -661,10 +661,6 @@ install_server() {
     read -r version missing <<<"$status"
     CHANGING=yes
     stop_proxy
-    if [[ -n $NEW_AUTHORITY ]]; then
-        exchange_authority
-        NEW_AUTHORITY=used
-    fi
     if ((version > 0 && missing > 0)); then save_before_update "$version"; fi
     if ((missing > 0)); then point "$TRIED" "$NEW"; fi
     tables || fail "the tables could not be updated."
@@ -699,32 +695,36 @@ save_before_update() {
 
 # A copy without the key, at a place that the user can reach from another computer.
 certificate() {
-    local file=$ROOT/data/certificate/home-control-room.crt
+    local folder file=$ROOT/data/certificate/home-control-room.crt
     require_installation
-    sudo test -e "$AUTHORITY/root.crt" || fail "there is no certificate yet. Run: deploy/server.sh install"
+    folder=$(current_authority)
+    { [[ -n $folder ]] && sudo test -e "$folder/root.crt"; } ||
+        fail "there is no certificate yet. Run: deploy/server.sh install"
     install -d -m 0700 "$ROOT/data" "$ROOT/data/certificate"
-    sudo cat "$AUTHORITY/root.crt" | openssl x509 -out "$file"
+    sudo cat "$folder/root.crt" | openssl x509 -out "$file"
     cat <<TEXT
 Certificate for your devices: $file
-Only valid for:               $(authority_name "$AUTHORITY")
-$(certificate_info "$AUTHORITY" -startdate -enddate | sed 's/^notBefore=/Valid from:                   /
+Only valid for:               $(authority_name "$folder")
+$(certificate_info "$folder" -startdate -enddate | sed 's/^notBefore=/Valid from:                   /
     s/^notAfter=/Valid until:                  /')
 SHA-256 fingerprint:
-  $(authority_fingerprint "$AUTHORITY")
+  $(authority_fingerprint "$folder")
 
 It contains no secret. How to install it: docs/guides/phone.en.md or phone.de.md
 TEXT
 }
 
 backup_authority() {
-    local file=${1:-$ROOT/data/authority-$(date +%Y%m%d-%H%M%S).pem}
+    local folder file=${1:-$ROOT/data/authority-$(date +%Y%m%d-%H%M%S).pem}
     require_installation
     [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
     [[ ! -e $file && ! -L $file ]] || fail "$file already exists."
-    sudo test -e "$AUTHORITY/root.key" || fail "there is no certificate authority yet."
+    folder=$(current_authority)
+    { [[ -n $folder ]] && sudo test -e "$folder/root.key"; } ||
+        fail "there is no certificate authority yet."
     UNFINISHED_BACKUP=$(mktemp "$file.unfinished.XXXXXX") || fail "cannot create $file."
     echo "Choose a password for the file, with at least 5 words. Without it, the file is useless."
-    write_authority_backup >"$UNFINISHED_BACKUP" || fail "the backup failed."
+    write_authority_backup "$folder" >"$UNFINISHED_BACKUP" || fail "the backup failed."
     sync
     mv --no-target-directory --update=none-fail "$UNFINISHED_BACKUP" "$file" ||
         fail "$file already exists."
@@ -738,14 +738,13 @@ restore_authority() {
     only_one_at_a_time
     [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
     set_hostname
-    NEW_AUTHORITY=prepared
     read_authority_backup "$1" "$(setting HCR_HOSTNAME)"
     install_server
     echo "The server uses the certificate authority from $1."
 }
 
 replace_authority() {
-    local old='' answer
+    local answer
     require_installation
     only_one_at_a_time
     if [[ ${1:-} != --yes ]]; then
@@ -754,14 +753,9 @@ replace_authority() {
         read -r -p "Type yes to continue: " answer <&3 || true
         [[ ${answer:-} == yes ]] || fail "stopped. Nothing was changed."
     fi
-    if sudo test -e "$AUTHORITY/root.crt"; then old=$(authority_fingerprint "$AUTHORITY"); fi
     set_hostname
-    NEW_AUTHORITY=prepared
     make_authority "$(setting HCR_HOSTNAME)"
     install_server
-    echo "The server has a new certificate authority. Remove the old certificate from all devices."
-    echo "Its SHA-256 fingerprint: ${old:-unknown}"
-    echo
     certificate
 }
 
@@ -902,10 +896,10 @@ uninstall() {
     if [[ -n $delete_data ]]; then
         compose down --remove-orphans --volumes
         for name in "${SECRETS[@]}" "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
-        remove_unused_authority
-        sudo rm -rf "${AUTHORITY:?}"
+        sudo rm -rf "${AUTHORITIES:?}"
     else
         compose down --remove-orphans
+        remove_other_authorities # as long as the link says which one is right
     fi
     # If a restore is not complete, the next install needs the journal.
     if [[ -n $delete_data ]] || ! restore_is_pending; then rm -f "${JOURNAL:?}"; fi

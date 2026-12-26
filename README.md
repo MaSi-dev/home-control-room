@@ -433,8 +433,8 @@ Everyone must log in again. On a new Pi, run `install` first.
 ### Certificate
 
 At the first installation, the Pi creates its own certificate authority. Its **certificate** goes to your
-devices and is no secret. Its **key** stays in `/var/lib/home-control-room/caddy`, where only root and the
-container of `caddy` can read it. With this key, somebody in your network could pretend to be your Pi, but
+devices and is no secret. Its **key** stays in `/var/lib/home-control-room/authorities`, where only root and
+the container of `caddy` can read it. With this key, somebody in your network could pretend to be your Pi, but
 no other website: the certificate is valid only for the name of the Pi. It ends after 10 years. The
 certificates that `caddy` makes with it last some hours or days, and it renews them by itself.
 
@@ -449,7 +449,9 @@ certificates that `caddy` makes with it last some hours or days, and it renews t
 - **Replace it** if somebody else may have the key, or if the Pi gets another name:
   `deploy/server.sh replace-authority`. Afterwards no device can open the web app until it has the new
   certificate. **Remove the old one from all devices,** because the stolen key works as long as they trust it.
-- If something fails, the script returns to the certificate authority from before.
+- **If something fails** or the Pi loses power, the old one normally stays in use. Run
+  `deploy/server.sh install`. If the new one was already final, it says that your devices need its
+  certificate. `deploy/server.sh certificate` always shows the right one.
 
 Browsers remember for a year that this name needs HTTPS. So a warning cannot be clicked away, and other
 pages of this Pi at `http://raspberrypi.local`, if you have any, open only with HTTPS too. To forget this,

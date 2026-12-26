@@ -194,7 +194,7 @@ services:
         bind: {create_host_path: false}
       - api-socket:/run/api:ro
       - type: bind # the certificate authority with its key, see deploy/authority.sh
-        source: /var/lib/home-control-room/caddy
+        source: ${HCR_AUTHORITY:-./authority}
         target: /data
         bind: {create_host_path: false}
     tmpfs: ["/config:size=1m"] # not used, but Caddy looks for it
