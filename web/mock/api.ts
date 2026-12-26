@@ -3,6 +3,7 @@ import type {
   AuditEntry,
   ErrorCode,
   HumidityLimits,
+  ReopenRequest,
   Role,
   Session,
   TicketChangeRequest,
@@ -90,7 +91,15 @@ const displayName: Rule = (value) => text(1, 60)(typeof value === "string" ? val
 const role: Rule = (value) => (value === "admin" || value === "resident" ? null : "invalid");
 const flag: Rule = (value) => (typeof value === "boolean" ? null : "invalid");
 const anyText = text(0, 1000);
-const comment: Rule = (value) => text(1, 2000)(typeof value === "string" ? value.trim() : value);
+/** The comment as it is stored. */
+const commentText = (typed: string) => typed.trim().replaceAll("\r\n", "\n");
+const comment: Rule = (value) => {
+  if (typeof value !== "string") return "invalid";
+  // Lines and tabs are allowed, but no other control characters.
+  const wrong = /(?![\n\t])[\p{Cc}\p{Cs}]/u.test(commentText(value));
+  return text(1, 2000)(value.trim()) ?? (wrong ? "invalid" : null);
+};
+const integer: Rule = (value) => (Number.isInteger(value) ? null : "invalid");
 const oneOf =
   (values: readonly string[]): Rule =>
   (value) =>
@@ -160,6 +169,12 @@ export class MockApi {
   /** As if the worker had closed the ticket, because the room is dry again. */
   closeBySystem(id: number) {
     this.#change(this.ticket(id), null, { version: 0, status: "closed" });
+  }
+
+  /** As if this person had done it somewhere else. */
+  reopen(id: number, name: keyof typeof LOGINS, reason: string) {
+    const user = this.#users.find((one) => one.username === LOGINS[name].username) as Account;
+    this.#reopen(this.ticket(id), user, { version: this.ticket(id).version, reason });
   }
 
   room(name: string): SimulatedRoom {
@@ -398,7 +413,7 @@ export class MockApi {
   }
 
   async #answerTicket(request: Request, url: URL, user: Account): Promise<Answer> {
-    const [, id, rest] = /^\/api\/tickets\/(\d+)(\/comments)?$/.exec(url.pathname) ?? [];
+    const [, id, rest] = /^\/api\/tickets\/(\d+)(\/comments|\/reopen)?$/.exec(url.pathname) ?? [];
     if (url.pathname === "/api/tickets" && request.method === "GET") {
       const state = url.searchParams.get("state") ?? "open";
       const rule = oneOf(["open", "closed", "all"])(state);
@@ -418,9 +433,13 @@ export class MockApi {
       this.#change(ticket, user, { ...body, version: body.version });
       return { body: this.#timed(ticket) };
     }
+    if (request.method === "POST" && rest === "/reopen") {
+      this.#reopen(ticket, user, await readBody(request, REOPEN));
+      return { body: this.#timed(ticket) };
+    }
     if (request.method === "POST" && rest) {
       const body = await readBody(request, NEW_COMMENT);
-      this.#addEntry(ticket, user, "comment", {}, body.text.trim());
+      this.#addEntry(ticket, user, "comment", {}, commentText(body.text));
       return { status: 201, body: this.#timed(ticket) };
     }
     throw new Refusal(404, "not_found");
@@ -428,7 +447,8 @@ export class MockApi {
 
   /** The times that depend on the priority and on now. */
   #timed<One extends Omit<TicketWithHistory, "history">>(ticket: One): One {
-    const due = Date.parse(ticket.opened_at) + TARGET_HOURS[ticket.priority] * 60 * MINUTE;
+    const start = Date.parse(ticket.reopened_at ?? ticket.opened_at);
+    const due = start + TARGET_HOURS[ticket.priority] * 60 * MINUTE;
     return {
       ...ticket,
       due_at: iso(due),
@@ -460,7 +480,30 @@ export class MockApi {
     const closed = change.status === "closed";
     if (closed) ticket.closed_at = iso(this.now());
     const ids = assignee_id !== before && { assignee_id: [before, assignee_id] };
-    this.#addEntry(ticket, actor, closed ? "closed" : "changed", changes, null, ids);
+    const { highest_humidity } = ticket.details;
+    this.#addEntry(ticket, actor, closed ? "closed" : "changed", changes, null, {
+      ...(ids && { ids }),
+      ...(closed && { highest_humidity }),
+    });
+  }
+
+  #reopen(ticket: TicketWithHistory, actor: Account, { version, reason }: ReopenRequest) {
+    if (version !== ticket.version || ticket.status !== "closed") {
+      throw new Refusal(409, "conflict");
+    }
+    if (this.tickets.some((one) => one.room.id === ticket.room.id && one.status !== "closed")) {
+      throw new Refusal(409, "room_has_open_ticket");
+    }
+    ticket.status = "in_progress";
+    ticket.closed_at = null;
+    ticket.reopened_at = iso(this.now());
+    this.#addEntry(
+      ticket,
+      actor,
+      "reopened",
+      { status: ["closed", "in_progress"] },
+      commentText(reason),
+    );
   }
 
   #addEntry(
@@ -469,8 +512,8 @@ export class MockApi {
     kind: TicketEntry["kind"],
     changes: TicketEntry["changes"],
     text: string | null = null,
-    /** Only for the audit log. */
-    ids: object | false = false,
+    /** Only for the audit log. The `ids` belong to the changes. */
+    { ids = {}, ...more }: { ids?: object; highest_humidity?: number } = {},
   ) {
     ticket.version += 1;
     ticket.history.push({
@@ -481,11 +524,11 @@ export class MockApi {
       changes,
       text,
     });
-    const action = { opened: "opened", changed: "changed", comment: "commented", closed: "closed" };
-    this.#log(actor, `ticket.${action[kind]}`, `ticket:${ticket.id}`, {
+    this.#log(actor, `ticket.${kind === "comment" ? "commented" : kind}`, `ticket:${ticket.id}`, {
       number: ticket.number,
       room: ticket.room.name,
       ...(Object.keys(changes).length > 0 && { changes: { ...changes, ...ids } }),
+      ...more,
     });
   }
 
@@ -560,12 +603,13 @@ const NEW_LIMITS: Shape<HumidityLimits> = {
   minutes: number(5, 240, 1),
 };
 const TICKET_CHANGE: Shape<Required<TicketChangeRequest>> = {
-  version: number(1, 1e9, 1),
+  version: integer,
   status: oneOf(STATUSES),
   priority: oneOf(PRIORITIES),
-  assignee_id: (value) => (value === null ? null : number(1, 1e9, 1)(value)),
+  assignee_id: (value) => (value === null ? null : integer(value)),
 };
 const NEW_COMMENT: Shape<{ text: string }> = { text: comment };
+const REOPEN: Shape<ReopenRequest> = { version: integer, reason: comment };
 
 const COMMON_HEADERS = { "Content-Type": "application/json", "Cache-Control": "no-store" };
 

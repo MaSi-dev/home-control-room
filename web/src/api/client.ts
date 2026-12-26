@@ -11,6 +11,7 @@ import type {
   PasswordChangeRequest,
   PasswordResetRequest,
   PersonList,
+  ReopenRequest,
   Room,
   RoomList,
   Session,
@@ -238,6 +239,8 @@ export function createClient({ fetch, period, onSession, onChange }: Options) {
       request<TicketWithHistory>("PATCH", `/tickets/${id}`, body),
     comment: (id: number, body: CommentRequest) =>
       request<TicketWithHistory>("POST", `/tickets/${id}/comments`, body),
+    reopenTicket: (id: number, body: ReopenRequest) =>
+      request<TicketWithHistory>("POST", `/tickets/${id}/reopen`, body),
     people: () => request<PersonList>("GET", "/people"),
     users: () => request<UserList>("GET", "/users"),
     createUser: (body: UserCreateRequest) => request<User>("POST", "/users", body),

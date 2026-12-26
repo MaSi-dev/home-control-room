@@ -190,28 +190,42 @@ export const en = {
     nobody: "Nobody",
     you: (name: string) => `${name} (you)`,
     openedAt: (when: string) => `Opened ${when}`,
+    reopenedAt: (when: string) => `Reopened ${when}`,
     closedAt: (when: string) => `Closed ${when}`,
     dueAt: (when: string) => `Target time ${when}`,
     opened: "Opened",
+    reopened: "Reopened",
     closed: "Closed",
     due: "Target time",
+    dueNote: "counts from the reopening",
     overdue: "Overdue",
     highest: "Highest humidity",
     limits: "Limits at the opening",
     limitsText: (open: string, close: string, minutes: string) =>
-      `Open above ${open}, close below ${close}, each for ${minutes}`,
+      `Open if the average of ${minutes} is above ${open}, close after ${minutes} below ${close}`,
     back: "All tickets",
     toRoom: "Show the room",
     handle: "Handle the ticket",
     closeHint:
-      "A closed ticket can only get comments. If the room stays too humid, a new one opens.",
-    closedNote: "This ticket is closed. It can only get comments.",
+      "If the room is still too humid, a new ticket opens after 12 hours, or earlier if the room was dry in between.",
+    closedNote: "This ticket is closed. You can still add comments, or reopen it.",
+    reopen: "Reopen the ticket",
+    reopenTitle: (number: string) => `Reopen ${number}`,
+    reopenText:
+      "The ticket is then in progress again, and its target time counts from now. Everyone can read the reason in the history.",
+    reason: "Reason",
+    reopenSubmit: "Reopen",
+    reopenDone: "The ticket is open again.",
+    reopenConflict:
+      "This ticket was changed in the meantime, and it is closed now. Look at its history, and try again if your reason still fits.",
     saved: "The ticket is saved.",
     nothing: "You have not changed anything yet.",
     conflict:
-      "Someone else changed this ticket in the meantime. Nothing of yours is saved yet. Look at the new state, and save again if your change still fits.",
+      "This ticket was changed in the meantime. Look at its new state, and save again if something of yours is missing.",
     conflictClosed:
       "This ticket was closed in the meantime. Your change is not saved. You can still add a comment.",
+    conflictOpen:
+      "This ticket was already reopened in the meantime. Your reason is not saved. It is in the field for a new comment now, if you want to add it.",
     unavailableAssignee: "This person cannot be chosen any more.",
     history: "History",
     entries: {
@@ -219,6 +233,7 @@ export const en = {
       changed: "changed the ticket",
       comment: "wrote a comment",
       closed: "closed the ticket",
+      reopened: "reopened the ticket",
     } satisfies Record<TicketEntry["kind"], string>,
     commentLabel: "New comment",
     send: "Add comment",
@@ -229,18 +244,18 @@ export const en = {
   limits: {
     title: "Humidity limits",
     text: (open: string, close: string, minutes: string) =>
-      `A ticket opens when the humidity is above ${open} for ${minutes}. It closes when the humidity is below ${close} for the same time.`,
+      `A ticket opens when the average humidity of ${minutes} is above ${open}. It closes when all readings of the same time are below ${close}.`,
     minutes: (count: number) => (count === 1 ? "1 minute" : `${count} minutes`),
     change: "Change limits",
     changeTitle: (room: string) => `Humidity limits: ${room}`,
     openAbove: "Open a ticket above (%)",
     closeBelow: "Close it below (%)",
-    duration: "For this long (minutes)",
+    duration: "Time for both (minutes)",
     percentRule: (min: number, max: number) =>
       `Use a number from ${min} to ${max}, with one decimal place at most.`,
     minutesRule: (min: number, max: number) => `Use a whole number from ${min} to ${max}.`,
     orderRule: "This must be lower than the limit for opening.",
-    note: "The new limits also apply to a ticket that is already open.",
+    note: "To open a ticket, the average of this time counts. To close it, all readings count. The new limits also apply to a ticket that is already open.",
     saved: "The limits are saved.",
   },
 
@@ -324,6 +339,7 @@ export const en = {
       "ticket.changed": "changed a ticket",
       "ticket.commented": "commented on a ticket",
       "ticket.closed": "closed a ticket",
+      "ticket.reopened": "reopened a ticket",
       "demo.created": "created the data of this demo",
     },
     details: {
@@ -333,6 +349,7 @@ export const en = {
       active: "Can log in",
       open_above: "Too humid above",
       close_below: "Fine again below",
+      highest_humidity: "Highest humidity",
       minutes: "Minutes",
       room: "Room",
       status: "Status",
@@ -369,6 +386,8 @@ export const en = {
     last_admin:
       "This is the last active admin. Make someone else an admin first, or nobody can manage the users.",
     conflict: "Someone else changed this at the same time. Load the page again.",
+    room_has_open_ticket:
+      "This room already has another open ticket. Use that one, or close it first.",
     invalid: "Please check the marked fields.",
     too_many_attempts: "Too many attempts. Wait a little and try again.",
     unavailable: "The control room has a problem right now. Try again in a moment.",

@@ -173,28 +173,42 @@ export const de: Dictionary = {
     nobody: "Niemand",
     you: (name) => `${name} (du)`,
     openedAt: (when) => `Geöffnet ${when}`,
+    reopenedAt: (when) => `Wieder geöffnet ${when}`,
     closedAt: (when) => `Geschlossen ${when}`,
     dueAt: (when) => `Zielzeit ${when}`,
     opened: "Geöffnet",
+    reopened: "Wieder geöffnet",
     closed: "Geschlossen",
     due: "Zielzeit",
+    dueNote: "zählt ab dem Wiederöffnen",
     overdue: "Überfällig",
     highest: "Höchste Luftfeuchte",
     limits: "Grenzen beim Öffnen",
     limitsText: (open, close, minutes) =>
-      `Öffnen über ${open}, schließen unter ${close}, jeweils für ${minutes}`,
+      `Öffnen, wenn der Durchschnitt von ${minutes} über ${open} liegt, schließen nach ${minutes} unter ${close}`,
     back: "Alle Tickets",
     toRoom: "Raum zeigen",
     handle: "Ticket bearbeiten",
     closeHint:
-      "Ein geschlossenes Ticket kann nur noch Kommentare bekommen. Bleibt der Raum zu feucht, öffnet sich ein neues.",
-    closedNote: "Dieses Ticket ist geschlossen. Es kann nur noch Kommentare bekommen.",
+      "Ist der Raum weiter zu feucht, öffnet sich nach 12 Stunden ein neues Ticket, oder früher, wenn er zwischendurch trocken war.",
+    closedNote: "Dieses Ticket ist geschlossen. Du kannst es noch kommentieren oder wieder öffnen.",
+    reopen: "Ticket wieder öffnen",
+    reopenTitle: (number) => `${number} wieder öffnen`,
+    reopenText:
+      "Das Ticket ist dann wieder in Arbeit, und seine Zielzeit zählt ab jetzt. Alle können den Grund im Verlauf lesen.",
+    reason: "Grund",
+    reopenSubmit: "Wieder öffnen",
+    reopenDone: "Das Ticket ist wieder offen.",
+    reopenConflict:
+      "Dieses Ticket wurde inzwischen geändert und ist jetzt geschlossen. Schau in den Verlauf und versuch es nochmal, wenn dein Grund noch passt.",
     saved: "Das Ticket ist gespeichert.",
     nothing: "Du hast noch nichts geändert.",
     conflict:
-      "Jemand hat dieses Ticket inzwischen geändert. Von dir ist noch nichts gespeichert. Schau dir den neuen Stand an und speichere nochmal, wenn deine Änderung noch passt.",
+      "Dieses Ticket wurde inzwischen geändert. Schau dir den neuen Stand an und speichere nochmal, wenn etwas von dir fehlt.",
     conflictClosed:
       "Dieses Ticket wurde inzwischen geschlossen. Deine Änderung ist nicht gespeichert. Du kannst aber noch kommentieren.",
+    conflictOpen:
+      "Dieses Ticket wurde inzwischen schon wieder geöffnet. Dein Grund ist nicht gespeichert. Er steht jetzt im Feld für einen neuen Kommentar, falls du ihn hinzufügen willst.",
     unavailableAssignee: "Diese Person kann nicht mehr gewählt werden.",
     history: "Verlauf",
     entries: {
@@ -202,6 +216,7 @@ export const de: Dictionary = {
       changed: "hat das Ticket geändert",
       comment: "hat kommentiert",
       closed: "hat das Ticket geschlossen",
+      reopened: "hat das Ticket wieder geöffnet",
     },
     commentLabel: "Neuer Kommentar",
     send: "Kommentieren",
@@ -212,18 +227,18 @@ export const de: Dictionary = {
   limits: {
     title: "Feuchtegrenzen",
     text: (open, close, minutes) =>
-      `Ein Ticket öffnet sich, wenn die Luftfeuchte ${minutes} über ${open} liegt. Es schließt sich, wenn sie genauso lange unter ${close} liegt.`,
+      `Ein Ticket öffnet sich, wenn die Luftfeuchte im Durchschnitt von ${minutes} über ${open} liegt. Es schließt sich, wenn genauso lange alle Werte unter ${close} liegen.`,
     minutes: (count) => (count === 1 ? "1 Minute" : `${count} Minuten`),
     change: "Grenzen ändern",
     changeTitle: (room) => `Feuchtegrenzen: ${room}`,
     openAbove: "Ticket öffnen über (%)",
     closeBelow: "Ticket schließen unter (%)",
-    duration: "So lange (Minuten)",
+    duration: "Zeit für beides (Minuten)",
     percentRule: (min, max) =>
       `Nimm eine Zahl von ${min} bis ${max} mit höchstens einer Nachkommastelle.`,
     minutesRule: (min, max) => `Nimm eine ganze Zahl von ${min} bis ${max}.`,
     orderRule: "Das muss niedriger sein als die Grenze zum Öffnen.",
-    note: "Die neuen Grenzen gelten auch für ein Ticket, das schon offen ist.",
+    note: "Zum Öffnen zählt der Durchschnitt dieser Zeit, zum Schließen zählen alle Werte. Die neuen Grenzen gelten auch für ein Ticket, das schon offen ist.",
     saved: "Die Grenzen sind gespeichert.",
   },
 
@@ -307,6 +322,7 @@ export const de: Dictionary = {
       "ticket.changed": "hat ein Ticket geändert",
       "ticket.commented": "hat ein Ticket kommentiert",
       "ticket.closed": "hat ein Ticket geschlossen",
+      "ticket.reopened": "hat ein Ticket wieder geöffnet",
       "demo.created": "hat die Daten dieser Demo angelegt",
     },
     details: {
@@ -316,6 +332,7 @@ export const de: Dictionary = {
       active: "Darf sich anmelden",
       open_above: "Zu feucht über",
       close_below: "Wieder gut unter",
+      highest_humidity: "Höchste Luftfeuchte",
       minutes: "Minuten",
       room: "Raum",
       status: "Status",
@@ -352,6 +369,8 @@ export const de: Dictionary = {
     last_admin:
       "Das ist der letzte aktive Admin. Mach zuerst jemand anderen zum Admin, sonst kann niemand mehr die Nutzer verwalten.",
     conflict: "Jemand hat das gleichzeitig geändert. Lade die Seite neu.",
+    room_has_open_ticket:
+      "Dieser Raum hat schon ein anderes offenes Ticket. Nimm dieses oder schließ es zuerst.",
     invalid: "Bitte prüfe die markierten Felder.",
     too_many_attempts: "Zu viele Versuche. Warte kurz und versuch es nochmal.",
     unavailable: "Die Zentrale hat gerade ein Problem. Versuch es gleich nochmal.",

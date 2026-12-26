@@ -17,6 +17,7 @@ export type ErrorCode =
   | "username_taken"
   | "last_admin"
   | "conflict"
+  | "room_has_open_ticket"
   | "invalid"
   | "too_many_attempts"
   | "unavailable";
@@ -132,6 +133,8 @@ export interface Ticket {
   opened_at: Time;
   due_at: Time;
   overdue: boolean;
+  /** The last time, or `null` if it never happened. The target time counts from here. */
+  reopened_at: Time | null;
   closed_at: Time | null;
   version: number;
   details: TicketDetails;
@@ -142,7 +145,7 @@ export interface TicketEntry {
   time: Time;
   /** `null` is the system. */
   actor: Person | null;
-  kind: "opened" | "changed" | "comment" | "closed";
+  kind: "opened" | "changed" | "comment" | "closed" | "reopened";
   /** The old and the new value of each field. */
   changes: Record<string, (string | null)[]>;
   /** What a person has typed. Never show it as HTML. */
@@ -162,6 +165,11 @@ export interface TicketChangeRequest {
 
 export interface CommentRequest {
   text: string;
+}
+
+export interface ReopenRequest {
+  version: number;
+  reason: string;
 }
 
 // Users

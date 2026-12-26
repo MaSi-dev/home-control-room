@@ -69,6 +69,15 @@ test("axe finds nothing in dialogs and errors", async ({ page, openAs, mock, exp
   await page.getByRole("button", { name: "Add comment" }).click();
   await expect(page.locator(".field-error")).toHaveCount(1);
   expect(await violations(page), "comment").toEqual([]);
+  await page.goto("/#/tickets/55");
+  await page.getByRole("button", { name: "Reopen the ticket" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Reopen" }).click();
+  await expect(page.getByRole("dialog").locator(".field-error")).toHaveCount(1);
+  expect(await violations(page), "reopen").toEqual([]);
+  await page.getByLabel("Reason").fill("Still damp");
+  await page.getByRole("dialog").getByRole("button", { name: "Reopen" }).click();
+  await expect(page.getByText("counts from the reopening")).toBeVisible();
+  expect(await violations(page), "reopened").toEqual([]);
   mock.failure = "unavailable";
   await page.goto("/#/audit");
   await expect(page.getByRole("alert")).toBeVisible();

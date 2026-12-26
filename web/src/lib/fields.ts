@@ -12,10 +12,10 @@ export const LENGTHS = {
 
 export type FieldKind = keyof typeof LENGTHS;
 
-/** `new_password` follows the rules of `password`. The `text` is that of a comment. */
+/** `new_password` follows the rules of `password`. A `reason` follows those of a comment. */
 export function kindOf(field: string): FieldKind | null {
   if (field.endsWith("password")) return "password";
-  if (field === "text") return "comment";
+  if (field === "text" || field === "reason") return "comment";
   return field === "username" || field === "display_name" ? field : null;
 }
 
