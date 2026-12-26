@@ -13,7 +13,8 @@ The commands are in the [README](../../README.md#backup-and-restore).
 
 ## An update or restore is one transaction
 
-1. **Prepare:** copy the backup into a private file, build the new version, and check space and port.
+1. **Prepare:** copy the backup into a private file, build the new version, download the
+   images of the other programs, and check space and port.
 2. **Start closed:** the web app has no port, and the worker connects but leaves all readings in the
    broker. So nothing that somebody enters or measures can get lost.
 3. **Check:** each program tries its rights. At the end, all containers must still be the ones that were
