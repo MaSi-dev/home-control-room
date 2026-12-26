@@ -126,8 +126,8 @@ The action service takes these steps:
    used.
 2. **Compare.** It reads the device. If it does not have the old value of the proposal, somebody else
    changed it: stop, nothing is sent.
-3. **Send once.** Directly before sending, it takes the lock of the emergency stop, reads the stop and the
-   expiry again, saves "sending", sends with a short time limit, and only then gives the lock back. It
+3. **Send once.** Directly before sending, it takes the lock of the emergency stop, checks that
+   the stop is off, the approval has not expired and the claim is still valid, saves "sending", sends with a short time limit, and only then gives the lock back. It
    never sends again by itself.
 4. **Check.** It reads the device again and saves the result: done, failed, or **unknown**, for
    example after a power failure in between. Unknown is never repeated. It is shown to people, and new
@@ -150,7 +150,8 @@ per room and kind.
 - Sending needs the lock of the stop. So pressing the button waits for a command that is being sent at
   this moment, a few seconds at most, and after the confirmation nothing is sent any more, also not for
   approvals that were already claimed. The page shows the result of that last command.
-- All open approvals become invalid, also for later. Going back is stopped too, except
+- In the same step, all proposals, approvals and claims that were not sent yet become invalid for
+  ever. So nothing old is sent after an admin ends the stop. Going back is stopped too, except
   what the device does by itself. The stop does not change devices, and their normal controls always keep working without us.
 - Only an admin can end it, with a password and a reason.
 - It is on after the installation, **after each restore of a backup**, and if its state cannot be
