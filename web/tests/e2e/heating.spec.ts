@@ -67,7 +67,8 @@ test("a room can have only heating", async ({ page, mock, openAs }) => {
   mock.rooms = mock.rooms.filter(({ name }) => ["living_room", "guest_room"].includes(name));
   mock.room("guest_room").heating = { temperature: 17.4, target: 17, valve: 10 };
   await openAs("resident");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("All rooms are fine");
+  // Nobody measures the humidity there, so nobody knows that all rooms are fine.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Nothing urgent");
   await expect(plate(page, "Guest room")).toContainText("17.4");
   await expect(plate(page, "Guest room")).toContainText(only);
   await expect(plate(page, "Guest room")).not.toContainText("No data");

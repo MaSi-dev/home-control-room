@@ -45,6 +45,16 @@ def refusal(error: Refused, *, status: int | None = None) -> JSONResponse:
     return JSONResponse({"error": body}, status or STATUS[error.code], headers)
 
 
+def no_answer(error: psycopg.OperationalError) -> JSONResponse:
+    logger.warning("the database does not answer: %s", type(error).__name__)
+    return refusal(Refused("unavailable", "The database does not answer."))
+
+
+def unexpected_answer() -> JSONResponse:
+    """The guard writes the error to the log."""
+    return refusal(Refused("unavailable", "Something unexpected happened."), status=500)
+
+
 def add_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(Refused)
     async def refused(request: Request, error: Refused) -> JSONResponse:
@@ -63,13 +73,11 @@ def add_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(psycopg.OperationalError)
     async def no_database(request: Request, error: psycopg.OperationalError) -> JSONResponse:
-        logger.warning("the database does not answer: %s", type(error).__name__)
-        return refusal(Refused("unavailable", "The database does not answer."))
+        return no_answer(error)
 
     @app.exception_handler(Exception)
     async def unexpected(request: Request, error: Exception) -> JSONResponse:
-        # The guard writes the error to the log.
-        return refusal(Refused("unavailable", "Something unexpected happened."), status=500)
+        return unexpected_answer()
 
 
 def _explain(error: RequestValidationError) -> Refused:

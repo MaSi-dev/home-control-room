@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { ApiError } from "../api/client.ts";
 import type {
+  Climate,
   Heating,
   HeatingStatus,
   History,
@@ -18,6 +19,7 @@ import {
   hasOnlyHeating,
   heatingStatusOf,
   isFresh,
+  isTooHumid,
   mouldRiskOf,
   roomName,
   signalOf,
@@ -136,8 +138,9 @@ export function RoomPage(props: { id: number; range: HistoryRange; admin: boolea
           </dl>
           <MouldPanel
             risk={old ? null : mouldRiskOf(room, now)}
-            surface={climate.surface_humidity}
+            climate={climate}
             current={!old && status === "ok"}
+            humidNow={room.open_ticket !== null || isTooHumid(room, now)}
           />
         </>
       )}
@@ -151,26 +154,35 @@ export function RoomPage(props: { id: number; range: HistoryRange; admin: boolea
 
 interface MouldProps {
   risk: MouldRisk | null;
-  surface: number | null;
+  climate: Climate;
   /** Whether there are readings that say something about now. */
   current: boolean;
+  /** Whether this page also says that the room is too humid. */
+  humidNow: boolean;
 }
 
 /** The risk, how it is estimated, and what helps. Nobody knows here whether airing does. */
-function MouldPanel({ risk, surface, current }: MouldProps) {
+function MouldPanel({ risk, climate, current, humidNow }: MouldProps) {
   const { t, format } = useLanguage();
+  const { surface_humidity: surface, known_hours: known, damp_hours: damp } = climate;
   return (
     <section class="panel mould-panel">
       <h2>
         <Mould risk={risk} />
       </h2>
-      {risk && surface !== null ? (
-        <p>{t.mould.surface(format.percent(surface))}</p>
+      {risk && surface !== null && known !== null ? (
+        <>
+          <p>{t.mould.surface(format.percent(surface))}</p>
+          {damp ? <p>{t.mould.damp(damp, known)}</p> : null}
+          {/* Missing hours are not dry hours. But no risk is higher than a high one. */}
+          {known < 24 && risk !== "high" && <p>{t.mould.missing(known)}</p>}
+        </>
       ) : (
-        <p>{current ? t.mould.notEnough : t.mould.notCurrent}</p>
+        <p>{current && known !== null ? t.mould.notEnough(known) : t.mould.notCurrent}</p>
       )}
       <p class="quiet">{t.mould.estimate}</p>
-      {risk === "low" && <p>{t.mould.advice.nothing}</p>}
+      {/* "Nothing to do" would contradict a ticket. */}
+      {risk === "low" && <p>{humidNow ? t.mould.advice.humidNow : t.mould.advice.nothing}</p>}
       {(risk === "medium" || risk === "high") && (
         <>
           <h3>{t.mould.advice.title}</h3>

@@ -1,6 +1,6 @@
 """What the thermostats report, in GET /api/rooms."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
@@ -78,7 +78,7 @@ def test_the_way_from_the_message_to_the_api(resident, worker_db, owner):
         f'{{"time": "{now}", "room": "küche", "temperature": 21.4, '
         '"target_temperature": 22, "valve_position": 0}'
     )
-    ReadingStore(worker_db).save([parse_heating(message.encode())])
+    ReadingStore(worker_db).save([parse_heating(message.encode())], now=datetime.now(UTC))
     heating = get(resident, "küche")["heating"]
     assert (heating["temperature"], heating["target_temperature"]) == (21.4, 22)
     assert heating["valve_position"] == 0

@@ -108,6 +108,8 @@ describe("issues", () => {
     climate: {
       dew_point: 10.2,
       absolute_humidity: 9.1,
+      known_hours: 24,
+      damp_hours: 20,
       surface_humidity: 85,
       mould_risk: "high",
     },

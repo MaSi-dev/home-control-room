@@ -70,6 +70,8 @@ export type MouldRisk = "low" | "medium" | "high";
 export interface Climate {
   dew_point: number | null;
   absolute_humidity: number | null;
+  known_hours: number | null;
+  damp_hours: number | null;
   surface_humidity: number | null;
   mould_risk: MouldRisk | null;
 }

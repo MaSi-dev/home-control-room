@@ -67,6 +67,63 @@ describe("login", () => {
     expect(answer.headers.get("Cache-Control")).toBe("no-store");
   });
 
+  it("replaces the session that this browser had, as a new password does", async () => {
+    const { cookie } = await openAs("resident");
+    const other = await openAs("admin");
+    const login = await call("POST", "/session", LOGINS.admin, { cookie });
+    const value = (answer: { headers: Headers }) =>
+      /=([\w-]+);.*Max-Age=2592000$/.exec(answer.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
+    const works = async (one: string) =>
+      (await call("GET", "/session", undefined, { cookie: one })).status === 200;
+    expect([await works(cookie), await works(value(login))]).toEqual([false, true]);
+
+    const words = {
+      current_password: LOGINS.admin.password,
+      new_password: "invented-better-word",
+    };
+    const changed = await call("PUT", "/me/password", words, other);
+    expect(changed.status).toBe(200);
+    const all = [other.cookie, value(login), value(changed)];
+    expect(await Promise.all(all.map(works))).toEqual([false, false, true]);
+    const next = await call("GET", "/session", undefined, { cookie: value(changed) });
+    expect(next.body).toEqual(changed.body);
+  });
+
+  it("ends the session that this browser had, also if it fails", async () => {
+    const wrong = { username: "sam", password: "wrong" };
+    const bodies = [wrong, {}, wrong, wrong, wrong, wrong, LOGINS.resident];
+    const watcher = await openAs("admin");
+    const statuses: number[] = [];
+    for (const body of bodies) {
+      const { cookie } = await openAs("temporary");
+      const answer = await call("POST", "/session", body, { cookie });
+      statuses.push(answer.status);
+      expect(answer.headers.get("Set-Cookie")).toMatch(/^__Host-hcr_session=;.*Max-Age=0$/);
+      expect((await call("GET", "/session", undefined, { cookie })).status).toBe(401);
+      const { items } = (await call("GET", "/audit-log?limit=2", undefined, watcher)).body;
+      expect(items).toContainEqual(expect.objectContaining({ action: "logout", target: "user:3" }));
+    }
+    expect(statuses).toEqual([401, 422, 401, 401, 401, 401, 429]);
+    expect((await call("POST", "/session", wrong)).headers.get("Set-Cookie")).toBeNull();
+  });
+
+  it("removes at least the cookie if there is no database", async () => {
+    const { cookie } = await openAs("admin");
+    api.failure = "unavailable";
+    const answer = await call("POST", "/session", LOGINS.admin, { cookie });
+    expect(answer).toMatchObject(refused(503, "unavailable"));
+    expect(answer.headers.get("Set-Cookie")).toMatch(/^__Host-hcr_session=;/);
+  });
+
+  it("of another website changes nothing", async () => {
+    const { cookie } = await openAs("admin");
+    const options = { cookie, origin: "https://invented.example" };
+    const answer = await call("POST", "/session", LOGINS.resident, options);
+    expect(answer).toMatchObject(refused(403, "csrf"));
+    expect(answer.headers.get("Set-Cookie")).toBeNull();
+    expect((await call("GET", "/session", undefined, { cookie })).status).toBe(200);
+  });
+
   it("gives the same answer for unknown, wrong and inactive", async () => {
     for (const login of [
       { username: "nobody", password: "wrong" },
@@ -125,8 +182,10 @@ describe("protection", () => {
       refused(403, "password_change_required"),
     );
     const next = { current_password: LOGINS.temporary.password, new_password: "invented-new-word" };
-    expect((await call("PUT", "/me/password", next, access)).status).toBe(200);
-    expect((await call("GET", "/rooms", undefined, access)).status).toBe(200);
+    const changed = await call("PUT", "/me/password", next, access);
+    expect(changed.status).toBe(200);
+    const cookie = /=([\w-]+);/.exec(changed.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
+    expect((await call("GET", "/rooms", undefined, { cookie })).status).toBe(200);
   });
 });
 
@@ -192,6 +251,8 @@ describe("rooms", () => {
     for (const { status, climate, latest } of items) {
       expect(climate.mould_risk !== null, status).toBe(status === "ok");
       expect(climate.surface_humidity !== null, status).toBe(status === "ok");
+      expect(climate.known_hours !== null, status).toBe(status === "ok");
+      expect(climate.damp_hours !== null, status).toBe(status === "ok");
       expect(climate.dew_point !== null, status).toBe(latest !== null);
     }
     // Current heating, old heating, and rooms without.
@@ -215,7 +276,41 @@ describe("rooms", () => {
       surface_humidity: surface,
       dew_point: dew,
     });
-    expect(climateOf(reading, Array(11).fill(reading)).mould_risk).toBeNull();
+    expect(climateOf(reading, Array(11).fill(reading))).toMatchObject({
+      mould_risk: null,
+      known_hours: 11,
+      damp_hours: null,
+    });
+  });
+
+  it.each([
+    // The same examples as in tests/server/test_climate.py: long damp times, and mixed hours.
+    [
+      [20, 63, 13],
+      [20, 36, 11],
+      [67, 13, "high"],
+    ],
+    [
+      [20, 63, 6],
+      [20, 36, 18],
+      [57, 6, "medium"],
+    ],
+    [
+      [20, 63, 5],
+      [20, 36, 19],
+      [55, 5, "low"],
+    ],
+    [
+      [16, 64, 12],
+      [24, 55, 12],
+      [79, 0, "medium"],
+    ],
+  ] as const)("look at each hour alone: %s and %s", (first, second, expected) => {
+    const hours = [first, second].flatMap(([temperature, humidity, count]) =>
+      Array(count).fill({ temperature, humidity }),
+    );
+    const climate = climateOf(null, hours);
+    expect([climate.surface_humidity, climate.damp_hours, climate.mould_risk]).toEqual(expected);
   });
 
   it.each([

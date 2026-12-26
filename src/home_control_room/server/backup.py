@@ -44,28 +44,35 @@ from home_control_room.server.migrate import (
     set_up_roles,
 )
 
-# Every table must be in one of these two lists. A new table: does somebody miss its content after
-# a restore? Then it belongs into the first list, after all tables that it refers to.
-SAVED = (
-    *("rooms", "users", "readings", "heating_readings"),
-    *("tickets", "ticket_history", "audit_log"),
-)
-LEFT_OUT = (
-    "sessions",  # an old session must never work again
-    "login_attempts",  # contains network addresses, and counts only for minutes
-    "schema_migrations",  # the manifest has the version, and the migrations write it again
-)
+# Every table must be in one of these two lists, with the number of the migration that creates it. A
+# new table: does somebody miss its content after a restore? Then it belongs into the first list,
+# after all tables that it refers to.
+SAVED = {
+    "rooms": 1,
+    "users": 2,
+    "readings": 1,
+    "heating_readings": 7,
+    "tickets": 4,
+    "ticket_history": 4,
+    "audit_log": 2,
+}
+LEFT_OUT = {
+    "sessions": 2,  # an old session must never work again
+    "login_attempts": 2,  # contains network addresses, and counts only for minutes
+    "schema_migrations": 1,  # the manifest has the version, and the migrations write it again
+}
 # Default values that a migration calculated, so that they are data too.
-SAVED_DEFAULTS = (("rooms", "humidity_checked_until"),)
+SAVED_DEFAULTS = {"rooms.humidity_checked_until": 4}
 
 FORMAT = 1
-# The first version with users, tickets and the audit log. A file that claims to be older would
-# replace them by empty tables. The heating is only in files from version 7 on. Older ones stay
-# usable, because nothing was stored about it before.
+# This format is newer than version 4. A file that claims to be older has no tickets or no audit
+# log, and would replace them by empty ones.
 OLDEST_VERSION = 4
 RESTORE_DATABASE = "hcr_restore"
 MANIFEST = "manifest.json"
-MAX_MANIFEST = 1_000_000  # bytes
+MAX_MANIFEST = 100_000  # bytes
+MAX_END = 64 * 1024  # bytes; after the last file, tar writes some zeros
+MAX_SIZE = 10**12  # bytes of one table; deploy/server.sh calculates with this
 BLOCK = 256 * 1024  # bytes; the program has only 128 MB of memory
 COMPRESSION = 4  # of 9; more takes much longer and saves little
 
@@ -86,11 +93,12 @@ class Table:
 
     @classmethod
     def from_json(cls, content: Mapping[str, object]) -> "Table":
+        size = _number(content["size"], MAX_SIZE)
         return cls(
             name=str(content["name"]),
             columns=[str(column) for column in content["columns"]],
-            rows=int(content["rows"]),
-            size=int(content["size"]),
+            rows=_number(content["rows"], size),  # each row has at least a line break
+            size=size,
             sha256=str(content["sha256"]),
         )
 
@@ -126,6 +134,12 @@ class Manifest:
         )
 
 
+def _number(value: object, highest: int) -> int:
+    if type(value) is not int or not 0 <= value <= highest:
+        raise ValueError
+    return value
+
+
 def _time(text: str) -> datetime:
     time = datetime.fromisoformat(text)
     if time.tzinfo is None:
@@ -136,7 +150,12 @@ def _time(text: str) -> datetime:
 # --- What the database contains ---
 
 
-def _columns(connection: psycopg.Connection) -> dict[str, list[str]]:
+def _tables(names: Mapping[str, int], version: int) -> dict[str, int]:
+    """Return the part of one of the lists above that exists in this version."""
+    return {name: since for name, since in names.items() if since <= version}
+
+
+def _columns(connection: psycopg.Connection, version: int) -> dict[str, list[str]]:
     """Return the tables to save with their columns, except those that PostgreSQL calculates."""
     rows = connection.execute(
         """
@@ -149,27 +168,30 @@ def _columns(connection: psycopg.Connection) -> dict[str, list[str]]:
         [SCHEMA],
     )
     columns = dict(rows.fetchall())
-    if unknown := sorted(columns.keys() - {*SAVED, *LEFT_OUT}):
+    expected = _tables(SAVED | LEFT_OUT, version)
+    if missing := sorted(expected.keys() - columns.keys()):
+        raise BackupError(f"the database is damaged. It does not have {', '.join(missing)}.")
+    if unknown := sorted(columns.keys() - expected.keys()):
         raise BackupError(
             f"nobody decided whether a backup contains {', '.join(unknown)}. "
             "Add new tables to SAVED or LEFT_OUT in server/backup.py."
         )
-    return {name: columns[name] for name in SAVED if name in columns}
+    return {name: columns[name] for name in _tables(SAVED, version)}
 
 
-def _saved_defaults(connection: psycopg.Connection) -> dict[str, datetime]:
+def _saved_defaults(connection: psycopg.Connection, version: int) -> dict[str, datetime]:
     values = {}
-    for table, column in SAVED_DEFAULTS:
+    for name in _tables(SAVED_DEFAULTS, version):
+        table, column = name.split(".")
         row = connection.execute(
             "SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef JOIN pg_attribute "
             "ON attrelid = adrelid AND attnum = adnum WHERE adrelid = to_regclass(%s) "
             "AND attname = %s",
             [f"{SCHEMA}.{table}", column],
         ).fetchone()
-        if row is not None:
-            (values[f"{table}.{column}"],) = connection.execute(
-                sql.SQL("SELECT " + row[0])
-            ).fetchone()
+        if row is None:
+            raise BackupError(f"the database is damaged. {name} does not have its default value.")
+        (values[name],) = connection.execute(sql.SQL("SELECT " + row[0])).fetchone()
     return values
 
 
@@ -197,16 +219,19 @@ def save(connection: psycopg.Connection, file: IO[bytes]) -> None:
         connection.execute("SET LOCAL synchronize_seqscans = off")
         checksums = _checksums(connection)
         check_history(checksums, load_migrations(), of="the database")
-        columns = _columns(connection)
+        columns = _columns(connection, len(checksums))
         manifest = Manifest(
             created_at=datetime.now(UTC),
             migrations=checksums,
-            defaults=_saved_defaults(connection),
+            defaults=_saved_defaults(connection, len(checksums)),
             tables=[_measure(connection, name, columns[name]) for name in columns],
         )
         with (
             gzip.GzipFile(fileobj=file, mode="wb", compresslevel=COMPRESSION) as compressed,
-            tarfile.open(fileobj=compressed, mode="w|", bufsize=BLOCK) as archive,
+            # GNU_FORMAT never needs a second header, whatever the size of a table is.
+            tarfile.open(
+                fileobj=compressed, mode="w|", bufsize=BLOCK, format=tarfile.GNU_FORMAT
+            ) as archive,
         ):
             text = manifest.to_json()
             _add(archive, manifest, MANIFEST, len(text), io.BytesIO(text))
@@ -289,7 +314,7 @@ def _file_name(table: str) -> str:
 
 _WRONG_FILE = (
     *(tarfile.TarError, zlib.error, EOFError, OSError),
-    *(ValueError, LookupError, TypeError, AttributeError),  # in the manifest
+    *(ValueError, LookupError, TypeError, AttributeError, RecursionError),  # in the manifest
 )
 
 
@@ -302,8 +327,43 @@ def _reading() -> Iterator[None]:
         raise BackupError("this is not a complete backup.") from None
 
 
+class _Unpacked:
+    """The content of a compressed file, in small pieces. A few bytes can unpack to gigabytes."""
+
+    def __init__(self, file: IO[bytes]) -> None:
+        self._file = file
+        self._gzip = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+
+    def some(self, limit: int) -> bytes:
+        """Return at least one byte. Only the end of the file has none."""
+        while not self._gzip.eof:
+            packed = self._gzip.unconsumed_tail or self._file.read(BLOCK)
+            if not packed:
+                raise EOFError
+            if content := self._gzip.decompress(packed, limit):
+                return content
+        # The module gzip would go on with a second file that somebody has added.
+        if self._gzip.unused_data or self._file.read(1):
+            raise ValueError
+        return b""
+
+    def exactly(self, size: int) -> bytes:
+        content = bytearray()
+        while len(content) < size:
+            piece = self.some(size - len(content))
+            if not piece:
+                raise EOFError
+            content += piece
+        return bytes(content)
+
+
 class BackupFile:
-    """Reads a backup from its start to its end, and checks every part of it."""
+    """Reads a backup from its start to its end, and checks every part of it.
+
+    It reads the tar format itself. The module tarfile follows everything that this format allows,
+    for example names of any length, and ignores what comes after the end. We need only one header
+    with 512 bytes for each file, and know all files in advance.
+    """
 
     def __init__(self, file: io.BufferedReader) -> None:
         if file.peek(5)[:5] == b"PGDMP":
@@ -311,53 +371,69 @@ class BackupFile:
                 "this backup is from an old version of the server, which used another format. "
                 "Restore it with that version, for example the commit 8310750, and then update."
             )
+        self._content = _Unpacked(file)
         with _reading():
-            self._gzip = gzip.GzipFile(fileobj=file)
-            self._archive = tarfile.open(fileobj=self._gzip, mode="r|", bufsize=BLOCK)  # noqa: SIM115
-            entry = self._next(MANIFEST)
-            if entry.size > MAX_MANIFEST:
+            size = self._header(MANIFEST)
+            if size > MAX_MANIFEST:
                 raise ValueError
-            self.manifest = Manifest.from_json(self._archive.extractfile(entry).read())
-            if len(self.manifest.migrations) < OLDEST_VERSION:
-                raise ValueError
+            self.manifest = Manifest.from_json(self._content.exactly(size))
+            self._padding(size)
+        version = len(self.manifest.migrations)
         check_history(self.manifest.migrations, load_migrations(), of="the backup")
+        if version < OLDEST_VERSION:
+            raise BackupError("this is not a complete backup.")
+        if [table.name for table in self.manifest.tables] != list(_tables(SAVED, version)):
+            raise BackupError("it does not have the tables of its version.")
+        if self.manifest.defaults.keys() != _tables(SAVED_DEFAULTS, version).keys():
+            raise BackupError("it does not have the settings of its version.")
 
-    def _next(self, name: str) -> tarfile.TarInfo:
-        entry = self._archive.next()
-        if entry is None or entry.name != name or not entry.isreg():
+    def _header(self, name: str) -> int:
+        """Return the size of the next file, which must have this name."""
+        entry = tarfile.TarInfo.frombuf(self._content.exactly(tarfile.BLOCKSIZE), "utf-8", "strict")
+        if entry.name != name or entry.type != tarfile.REGTYPE or entry.size < 0:
             raise ValueError
-        return entry
+        return entry.size
+
+    def _padding(self, size: int) -> None:
+        if any(self._content.exactly(-size % tarfile.BLOCKSIZE)):
+            raise ValueError
 
     def tables(self) -> Iterator[tuple[Table, Iterator[bytes]]]:
         """Return each table with its content. The content must be read before the next table."""
         for table in self.manifest.tables:
-            yield table, self._content(table)
+            yield table, self._table(table)
         with _reading():
-            if self._archive.next() is not None:
+            size = 0
+            while zeros := self._content.some(BLOCK):
+                size += len(zeros)
+                if any(zeros) or size > MAX_END:
+                    raise ValueError
+            if size < 2 * tarfile.BLOCKSIZE:
                 raise ValueError
-            while self._gzip.read(BLOCK):  # the end contains a checksum of the whole file
-                pass
 
-    def _content(self, table: Table) -> Iterator[bytes]:
+    def _table(self, table: Table) -> Iterator[bytes]:
         rows = size = 0
         checksum = hashlib.sha256()
         with _reading():
-            content = self._archive.extractfile(self._next(_file_name(table.name)))
-        while True:
+            if self._header(_file_name(table.name)) != table.size:
+                raise ValueError
+        while size < table.size:
             with _reading():
-                block = content.read(BLOCK)
-            if not block:
-                break
+                block = self._content.some(min(BLOCK, table.size - size))
+                if not block:
+                    raise EOFError
             rows += block.count(b"\n")
             size += len(block)
             checksum.update(block)
             yield block
-        if (rows, size, checksum.hexdigest()) != (table.rows, table.size, table.sha256):
+        with _reading():
+            self._padding(table.size)
+        if (rows, checksum.hexdigest()) != (table.rows, table.sha256):
             raise BackupError(f"the content of {table.name} was changed or is incomplete.")
 
 
 def check(file: io.BufferedReader) -> Manifest:
-    """Read the whole file. Only `load` notices whether it has the right tables and columns."""
+    """Read the whole file. Only `load` notices whether the tables have the right columns."""
     backup = BackupFile(file)
     for _, content in backup.tables():
         for _ in content:
@@ -378,23 +454,20 @@ def load(
     set_up_roles(connection, passwords)
     migrate(connection, migrations[: len(manifest.migrations)])
 
-    columns = _columns(connection)
-    in_file = [(table.name, table.columns) for table in manifest.tables]
-    if dict(in_file) != columns or len(in_file) != len(columns):
-        raise BackupError("it does not have the tables of its version.")
-    if manifest.defaults.keys() != _saved_defaults(connection).keys():
-        raise BackupError("it does not have the settings of its version.")
+    columns = _columns(connection, len(manifest.migrations))
+    if {table.name: table.columns for table in manifest.tables} != columns:
+        raise BackupError("it does not have the columns of its version.")
     for table, content in backup.tables():
         _copy_in(connection, table, columns, content)
     for name in columns:
         _continue_numbers(connection, name)
-    for table, column in SAVED_DEFAULTS:
-        if (value := manifest.defaults.get(f"{table}.{column}")) is not None:
-            connection.execute(
-                sql.SQL("ALTER TABLE {} ALTER COLUMN {} SET DEFAULT {}").format(
-                    _name(table), sql.Identifier(column), sql.Literal(value)
-                )
+    for name in _tables(SAVED_DEFAULTS, len(manifest.migrations)):
+        table, column = name.split(".")
+        connection.execute(
+            sql.SQL("ALTER TABLE {} ALTER COLUMN {} SET DEFAULT {}").format(
+                _name(table), sql.Identifier(column), sql.Literal(manifest.defaults[name])
             )
+        )
 
     migrate(connection, migrations)
     if demo.is_demo(connection):

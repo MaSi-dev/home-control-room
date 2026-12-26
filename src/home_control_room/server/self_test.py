@@ -6,7 +6,8 @@ deploy/server.sh runs this in the container of each program, with its own login,
 starts with new or restored tables. "The database answers" is not enough, because a missing right
 would only be noticed later.
 
-It uses only the columns that the program itself writes, because rights can be for single columns.
+It writes only the columns that the program itself writes, because rights can be for single columns.
+It names all columns that the program may read, so that it notices if the right for one is missing.
 Most tables number their rows, and a number is used up even if the row is taken back. This would
 look as if someone had deleted a ticket or an entry of the log. So these statements change no row:
 PostgreSQL checks the rights anyway. Only sessions and readings get a real row, which is taken back.
@@ -21,6 +22,25 @@ import psycopg
 
 from home_control_room.mqtt import SettingsError
 from home_control_room.server.database import connection_options
+
+_READ_ROOMS = (
+    "SELECT id, name, created_at, last_rejected_at, humidity_open_above, humidity_close_below,"
+    " humidity_minutes, humidity_checked_until, humidity_reset_at, humidity_paused_until,"
+    " humidity_mixed_until FROM rooms LIMIT 1"
+)
+_READ_READINGS = (
+    "SELECT room_id, measured_at, temperature, humidity, battery, rssi, clock_was_wrong"
+    " FROM readings LIMIT 1"
+)
+_READ_HEATING = (
+    "SELECT room_id, measured_at, temperature, target_temperature, valve_position, clock_was_wrong"
+    " FROM heating_readings LIMIT 1"
+)
+_READ_TICKETS = (
+    "SELECT id, number, room_id, status, priority, assignee_id, opened_at, closed_at, version,"
+    " open_above, close_below, minutes, highest_humidity, reopened_at, counts_from"
+    " FROM tickets LIMIT 1"
+)
 
 # A program that needs a new right gets a statement here. A test compares them with the rights.
 PROGRAMS = {
@@ -38,23 +58,30 @@ PROGRAMS = {
         " SELECT attempted_at, address, username_hash FROM login_attempts WHERE false",
         "DELETE FROM login_attempts WHERE false",
         "UPDATE rooms SET humidity_open_above = 65, humidity_close_below = 60,"
-        " humidity_minutes = 30, humidity_reset_at = now() WHERE false",
+        " humidity_minutes = 30, humidity_reset_at = now(), humidity_paused_until = now()"
+        " WHERE false",
         "UPDATE tickets SET status = 'closed', priority = 'low', assignee_id = NULL,"
         " closed_at = now(), reopened_at = now(), version = 2, highest_humidity = 70 WHERE false",
         "INSERT INTO ticket_history (ticket_id, time, actor_id, kind, changes, text)"
         " SELECT id, now(), assignee_id, 'comment', '{}', 'Test' FROM tickets WHERE false",
         "INSERT INTO audit_log (time, actor_id, action, target, details)"
         " SELECT now(), id, 'self.test', username, '{}' FROM users WHERE false",
-        "SELECT FROM rooms LIMIT 1",
-        "SELECT FROM readings LIMIT 1",
-        "SELECT FROM heating_readings LIMIT 1",
-        "SELECT FROM ticket_history LIMIT 1",
-        "SELECT FROM audit_log LIMIT 1",
+        _READ_ROOMS,
+        _READ_READINGS,
+        _READ_HEATING,
+        _READ_TICKETS,
+        "SELECT id, username, display_name, role, active, password_hash, password_changed_at,"
+        " must_change_password, created_at, last_login_at FROM users LIMIT 1",
+        "SELECT token_hash, user_id, created_at, last_used_at FROM sessions LIMIT 1",
+        "SELECT id, attempted_at, address, username_hash FROM login_attempts LIMIT 1",
+        "SELECT id, ticket_id, time, actor_id, kind, changes, text FROM ticket_history LIMIT 1",
+        "SELECT id, time, actor_id, action, target, details FROM audit_log LIMIT 1",
     ),
     "worker": (
         "INSERT INTO rooms (name) SELECT name FROM rooms WHERE false",
         "UPDATE rooms SET last_rejected_at = now(), humidity_checked_until = now(),"
-        " humidity_reset_at = now() WHERE false",
+        " humidity_reset_at = now(), humidity_paused_until = now(), humidity_mixed_until = now()"
+        " WHERE false",
         # No real reading is so old, see readings.py.
         "INSERT INTO readings (room_id, measured_at, temperature, humidity, battery, rssi)"
         " SELECT min(id), '2000-01-01 00:00Z', 20, 50, 100, -60 FROM rooms HAVING count(*) > 0",
@@ -72,11 +99,15 @@ PROGRAMS = {
         "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes,"
         " highest_humidity) SELECT id, now(), now(), 65, 60, 30, 70 FROM rooms WHERE false",
         "UPDATE tickets SET highest_humidity = 71, status = 'closed', closed_at = now(),"
-        " version = 2 WHERE false",
+        " counts_from = now(), version = 2 WHERE false",
         "INSERT INTO ticket_history (ticket_id, time, kind, changes)"
         " SELECT id, now(), 'opened', '{}' FROM tickets WHERE false",
         "INSERT INTO audit_log (time, action, target, details)"
         " SELECT now(), 'self.test', number, '{}' FROM tickets WHERE false",
+        _READ_ROOMS,
+        _READ_READINGS,
+        _READ_HEATING,
+        _READ_TICKETS,
     ),
 }
 
