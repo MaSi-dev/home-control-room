@@ -24,8 +24,11 @@ import type {
   UserList,
 } from "./types.ts";
 
-/** `network`: no answer at all. `unexpected`: an answer that does not follow the contract. */
-export type FailureCode = ErrorCode | "network" | "unexpected";
+/**
+ * `network`: no answer at all. `unexpected`: an answer that does not follow the contract.
+ * `interrupted`: there was a break before the answer, so it does not count.
+ */
+export type FailureCode = ErrorCode | "network" | "unexpected" | "interrupted";
 
 export class ApiError extends Error {
   readonly code: FailureCode;
@@ -46,16 +49,17 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * Why the session is reported. `login`, `logout` and `password` happened in this tab, so other
- * tabs must hear of them. `answer` is only what the server said.
- */
-export type SessionReason = "login" | "logout" | "password" | "answer" | "expired";
+/** What this tab did with the session. */
+export type SessionChange = "login" | "logout" | "password";
 
 interface Options {
   fetch: typeof fetch;
-  /** The server told us who we are, or that nobody is logged in any more. */
-  onSession: (session: Session | null, reason: SessionReason) => void;
+  /** Counts the breaks. An answer to a question from before the last break never counts. */
+  period: () => number;
+  /** The server told us who we are, or that nobody is logged in, or not any more: `expired`. */
+  onSession: (session: Session | null, expired: boolean) => void;
+  /** Other tabs must hear of this. After a break, it is only possible that it has happened. */
+  onChange: (change: SessionChange) => void;
 }
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -63,25 +67,37 @@ type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 // The server is in the same home. If it needs longer than this, something is wrong.
 const TIMEOUT = 15_000;
 
-export function createClient({ fetch, onSession }: Options) {
+export function createClient({ fetch, period, onSession, onChange }: Options) {
   // Only in memory: the token must not be readable after the page is closed.
   let session: Session | null = null;
   /** The newest question who we are, or what a login or logout has answered since. */
   let newest: Promise<Session | null> = Promise.resolve(null);
 
-  function setSession(next: Session | null, reason: SessionReason) {
+  function setSession(next: Session | null, expired: boolean) {
     // The same object as long as nothing changed, because `request` compares it.
     if (JSON.stringify(next) !== JSON.stringify(session)) session = next;
-    onSession(session, reason);
+    onSession(session, expired);
   }
 
-  /** A login, logout or new password. Older questions who we are do not count any more. */
-  function decide(next: Session | null, reason: SessionReason) {
+  /** Something other than a question who we are has told us. Older questions do not count. */
+  function decide(next: Session | null, expired: boolean) {
     newest = Promise.resolve(next);
-    setSession(next, reason);
+    setSession(next, expired);
   }
 
+  /**
+   * The only way to the server. So no answer from before a break, good or bad, gets any further,
+   * whatever the request was.
+   */
   async function send<Answer>(method: Method, path: string, body?: unknown): Promise<Answer> {
+    const asked = period();
+    const [result] = await Promise.allSettled([exchange<Answer>(method, path, body)]);
+    if (asked !== period()) throw new ApiError("interrupted");
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  }
+
+  async function exchange<Answer>(method: Method, path: string, body?: unknown): Promise<Answer> {
     const headers = new Headers({ Accept: "application/json" });
     if (body !== undefined) headers.set("Content-Type", "application/json");
     if (method !== "GET" && session) headers.set("X-CSRF-Token", session.csrf_token);
@@ -111,8 +127,23 @@ export function createClient({ fetch, onSession }: Options) {
     throw toError(response, text);
   }
 
-  /** Like `send`, but reacts to a lost session, an old CSRF token and a temporary password. */
+  /** Reading can simply be repeated after a break. A change could then happen twice. */
   async function request<Answer>(method: Method, path: string, body?: unknown): Promise<Answer> {
+    while (true) {
+      try {
+        return await requestOnce<Answer>(method, path, body);
+      } catch (error) {
+        if (method !== "GET" || !isInterrupted(error)) throw error;
+      }
+    }
+  }
+
+  /** Like `send`, but reacts to a lost session, an old CSRF token and a temporary password. */
+  async function requestOnce<Answer>(
+    method: Method,
+    path: string,
+    body?: unknown,
+  ): Promise<Answer> {
     const before = session;
     try {
       return await send<Answer>(method, path, body);
@@ -120,7 +151,7 @@ export function createClient({ fetch, onSession }: Options) {
       if (!(error instanceof ApiError)) throw error;
       // A late answer to an old request must not end a session that is newer than the request.
       const current = before === session;
-      if (error.code === "not_logged_in" && current) decide(null, "expired");
+      if (error.code === "not_logged_in" && current) decide(null, true);
       // Then the session is not the one we know: another role, or even another person.
       const surprise = error.code === "password_change_required" || error.code === "forbidden";
       if (surprise && current) await loadSession();
@@ -139,7 +170,7 @@ export function createClient({ fetch, onSession }: Options) {
       (answer) => {
         // A late answer must not bring back a person who has logged out in the meantime.
         if (newest !== mine) return newest;
-        setSession(answer, answer === null && session ? "expired" : "answer");
+        setSession(answer, answer === null && session !== null);
         return session;
       },
       (error) => {
@@ -160,23 +191,41 @@ export function createClient({ fetch, onSession }: Options) {
     }
   }
 
+  /** Changes the session itself. `ask` returns the new one. */
+  async function change(what: SessionChange, ask: () => Promise<Session | null>) {
+    const before = session?.user.id;
+    try {
+      const next = await ask();
+      // Without a break, the regular question can also have found another person.
+      if (next && before !== session?.user.id) throw new ApiError("interrupted");
+      decide(next, false);
+      onChange(what);
+    } catch (error) {
+      if (isInterrupted(error)) {
+        // It may have worked, but only after the check that belongs to the break. So ask again.
+        onChange(what);
+        await loadSession().catch(() => {});
+      }
+      throw error;
+    }
+  }
+
+  async function endSession(): Promise<null> {
+    try {
+      await request("DELETE", "/session");
+    } catch (error) {
+      // Without a session we already are where we wanted to be.
+      if (!(error instanceof ApiError) || error.code !== "not_logged_in") throw error;
+    }
+    return null;
+  }
+
   return {
     loadSession,
-    async login(body: LoginRequest) {
-      decide(await send<Session>("POST", "/session", body), "login");
-    },
-    async logout() {
-      try {
-        await request("DELETE", "/session");
-      } catch (error) {
-        // Without a session we already are where we wanted to be.
-        if (!(error instanceof ApiError) || error.code !== "not_logged_in") throw error;
-      }
-      decide(null, "logout");
-    },
-    async changePassword(body: PasswordChangeRequest) {
-      decide(await request<Session>("PUT", "/me/password", body), "password");
-    },
+    login: (body: LoginRequest) => change("login", () => send<Session>("POST", "/session", body)),
+    logout: () => change("logout", endSession),
+    changePassword: (body: PasswordChangeRequest) =>
+      change("password", () => request<Session>("PUT", "/me/password", body)),
     rooms: () => request<RoomList>("GET", "/rooms"),
     history: (room: number, range: HistoryRange) =>
       request<History>("GET", `/rooms/${room}/history?range=${range}`),
@@ -199,6 +248,10 @@ export function createClient({ fetch, onSession }: Options) {
     auditLog: (before: string | null) =>
       request<Page<AuditEntry>>("GET", `/audit-log${beforeText("?", before)}`),
   };
+}
+
+function isInterrupted(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "interrupted";
 }
 
 /** Where the next page of a list begins. */

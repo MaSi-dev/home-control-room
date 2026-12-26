@@ -356,6 +356,8 @@ export const en = {
   errors: {
     network: "No connection. Try again in a moment.",
     unexpected: "Something went wrong. Try again.",
+    interrupted:
+      "The app was in the background before the answer came. Check whether your change was saved.",
     bad_request: "Something went wrong. Try again.",
     not_logged_in: "You are not logged in any more.",
     wrong_login: "User name or password is wrong.",

@@ -14,7 +14,8 @@ Preact, Vite and our own charts were already chosen in [0002](0002-web-api.md).
 | The page itself comes from the network first, and an open app loads a new version by itself. If someone is typing, it asks first | Nobody stays on an old version | Waiting until all windows are closed |
 | Only language and appearance are stored on the device | Nothing private is left behind | Remembering the user |
 | Tabs tell each other about a login, a logout and a new password, but not whose. Every tab also asks the server who is logged in, with each refresh and when it comes to the front. If it is another person or role, everything is thrown away | All tabs share one cookie. Nobody sees the data of the person before | Only reacting to errors |
-| A tab that goes to the background hides everything. Back in front, it shows the page only after the server has said that it is still the same person. Without a connection, it shows only "No connection". The page stays in memory, with typed text and open dialogs | The browser can put a tab to sleep, and then it misses a login in another tab. Usually the answer comes so fast that nobody sees the difference | Hiding only after a long break, or loading the page again |
+| A tab that goes to the background hides everything. Back in front, it shows the page only after the server has said that it is still the same person. Without a connection, it shows only "No connection". The page stays in memory, with open dialogs and typed text, but without typed passwords. The login form becomes completely empty | The browser can put a tab to sleep, and then it misses a login in another tab. Usually the answer comes so fast that nobody sees the difference | Hiding only after a long break, or loading the page again |
+| Each such break starts a new period. An answer to a question from an older period never counts, whatever it says. Reading is repeated. After a change, the app says that it does not know whether it was saved | An old answer could bring back the person before. One rule for all requests cannot forget one of them | Checking each kind of answer |
 | The titles in the browser name only the kind of page, such as "Room" or "Ticket" | The browser keeps them in its history, also after the logout | The name of the room or the ticket |
 | "Now" is only the latest reading, and only while it is younger than 10 minutes. Points of a chart are called averages | An old value must not look current | The last point of the chart as "now" |
 | The mock is a small server in Node.js, used for development and tests | It cannot get into the app by accident. Cookies, headers and the policy are real | A mock inside of the browser |
@@ -30,7 +31,10 @@ always in the same order, so that a room is always found at the same place.
 
 - The charts show the time zone of the device, not the one of the home.
 - The browser tests use only Chrome. Safari on an iPhone must be tried by hand.
-- After a login or logout in another tab, a tab hides everything before it asks the server.
+- After a login, a logout or a new password in another tab, a tab hides everything before it asks the
+  server.
+- An admin who leaves the app while typing a temporary password must type it again. The page that shows
+  it after saving stays until it is closed.
 - After each break the app needs the server before it shows anything. So a phone without a
   connection shows no old values either. A tab that stays in front still does.
 - The history of the browser also keeps the addresses. They contain only the numbers of rooms and
