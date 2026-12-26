@@ -4,6 +4,9 @@
 # Its container only exists after a person has paired it with the controller. Until then, and after
 # `unpair-bosch`, nothing here does anything.
 #
+# The server works without it. So a fault here never stops an update or the way back: the container
+# is not touched before the new version is final, and then a problem is only reported.
+#
 #   /etc/home-control-room/bosch/   key, address and rooms; only the user of the container may read it
 #   data/bosch-paired               exists while the collector belongs to the server
 
@@ -19,20 +22,31 @@ bosch_files_work() {
     compose run --rm -T --no-deps bosch python -m home_control_room.collectors.bosch --check
 }
 
-# Before an update changes something.
-check_bosch() {
-    if bosch_is_paired && ! bosch_files_work; then
-        fail "the pairing with the Bosch controller does not work, see above. Nothing was changed." \
-            "Run deploy/server.sh pair-bosch again, or unpair-bosch."
-    fi
-}
-
+# start_bosch [OPTION...]   return whether it runs
 start_bosch() {
-    if bosch_is_paired; then start_services "$@" bosch; fi
-}
+    if compose up --detach --wait --wait-timeout 60 --no-deps "$@" bosch; then return; fi
+    echo "Last messages of the collector for the Bosch controller:"
+    compose logs --tail 5 bosch || true
+    return 1
+} >&2
 
+# Replace the container by one of the new version.
+update_bosch() {
+    if ! bosch_is_paired || start_bosch; then return 0; fi
+    echo "The server works, but the collector for the Bosch controller does not, see above. If this"
+    echo "does not end by itself, run deploy/server.sh pair-bosch again, or unpair-bosch."
+} >&2
+
+# Without the files of any version, because this must also work after `uninstall`.
 stop_bosch() {
-    compose rm --stop --force bosch >/dev/null 2>&1 || true
+    local containers
+    containers=$("${DOCKER[@]}" ps --all --quiet --filter label=com.docker.compose.service=bosch \
+        --filter "label=com.docker.compose.project=$PROJECT") || fail "Docker does not answer."
+    if [[ -n $containers ]]; then
+        # shellcheck disable=SC2086 # one word for each container
+        { "${DOCKER[@]}" stop $containers && "${DOCKER[@]}" rm --force $containers; } >/dev/null ||
+            fail "the collector for the Bosch controller cannot be stopped."
+    fi
     "${DOCKER[@]}" network rm "${PROJECT}_bosch" >/dev/null 2>&1 || true
     rm -f "${BOSCH_PAIRED:?}"
 }
@@ -41,10 +55,10 @@ stop_bosch() {
 pair_bosch() {
     local rooms result=0
     require_installation
-    [[ -d $INSTALLED ]] || fail "the server does not run. Run first: deploy/server.sh install"
     [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
     only_one_at_a_time
     find_docker
+    require_settled
     use_installed
     [[ $'\n'$(compose --profile bosch config --services)$'\n' == *$'\n'bosch$'\n'* ]] ||
         fail "the running server is too old for this. Run first: deploy/server.sh install"
@@ -61,7 +75,8 @@ pair_bosch() {
     # Somebody who stops in the middle can still have a pairing that works, the old or the new one.
     if bosch_files_work 2>/dev/null; then
         touch "$BOSCH_PAIRED"
-        start_bosch --force-recreate
+        start_bosch --force-recreate ||
+            fail "the pairing is saved, but the collector does not run, see above."
     else
         stop_bosch
         sudo rmdir "$BOSCH_FOLDER" 2>/dev/null || true # stays if there is something in it
@@ -79,7 +94,6 @@ unpair_bosch() {
     [[ $(uname) == Linux ]] || fail "this works only on Linux."
     only_one_at_a_time
     find_docker
-    use_installed
     if ! remove_bosch; then echo "There is no pairing with a Bosch controller."; fi
 }
 

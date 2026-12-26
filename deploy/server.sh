@@ -292,7 +292,6 @@ prepare_version() {
     check_space "$(docker_folder)" 1000000000
     build
     check_port
-    check_bosch
 }
 
 # state SERVICE   which container it is, since when it runs, and whether it is healthy
@@ -308,7 +307,6 @@ start_version() {
     # Always new, because Docker does not notice changes in deploy/mosquitto.
     start_services --force-recreate mqtt
     STARTED+=$'\n'$(state mqtt)
-    start_bosch
     for program in "${PROGRAMS[@]}"; do
         compose run --rm -T --no-deps "$program" \
             python -m home_control_room.server.self_test "$program" ||
@@ -363,6 +361,7 @@ install_version() {
     for name in "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
     rm -f "${JOURNAL:?}" "${TRIED:?}"
     remove_replaced
+    update_bosch
     remove_remains
     remove_other_versions
 }
@@ -418,8 +417,8 @@ return_to_installed() {
         show_way_back
     else
         rm -f "${TRIED:?}"
-        # Without `migrate`, which only runs once.
-        services=$(compose config --services | grep -vx migrate)
+        # Without `migrate`, which only runs once, and `bosch`, which was not touched yet.
+        services=$(compose config --services | grep -vx -e migrate -e bosch)
         # shellcheck disable=SC2086 # one word for each service
         if compose up --detach --wait --no-deps --remove-orphans $services; then
             echo "The version from before runs again, with the data from before."
