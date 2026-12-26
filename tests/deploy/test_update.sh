@@ -320,24 +320,21 @@ test_old_port() {
     expect "it has a port" old_port_works
     add_room first
 
-    echo "== Failed updates return to it"
+    echo "== A failed update returns to it"
     checkout "$new"
-    break_proxy
-    refuse "an update whose proxy does not start fails" quietly script install </dev/null
-    repair_proxy
-    expect "it says so" says "The version from before runs again, with the data from before."
-    expect "the port is there again" old_port_works
-    expect "there is no proxy" proxy_is_gone
-
+    # Later versions have more tables than the one without HTTPS. This one may not, so it gets one.
     number=$(find "$SOURCE/migrations" -name '*.sql' | wc -l)
     add_migration $((number + 1))
     commit "With other tables" >/dev/null
-    break_worker
-    refuse "an update that fails after a change of the tables" quietly script install </dev/null
+    break_proxy
+    refuse "an update whose proxy does not start fails" quietly script install </dev/null
+    repair_proxy
+    expect "it says so" says "The tables were already changed for the new version"
     follow "$(grep '^  ' "$(output)")"
     expect "the commands that it says lead back to the port" old_port_works
     expect "there is no proxy" proxy_is_gone
     expect "the data is there" test "$(rooms)" = first
+    rm "$BACKUPS"/before-update-*
 
     echo "== The update"
     checkout "$new"
@@ -351,7 +348,11 @@ test_old_port() {
 
     echo "== The way back"
     checkout "$added^"
-    expect "install the old version" quietly script install
+    if (($(version) > $(find "$SOURCE/migrations" -name '*.sql' | wc -l))); then
+        quietly script restore "$BACKUPS"/before-update-*.tar.gz --yes || failed "restore the old data"
+    else
+        quietly script install || failed "install the old version"
+    fi
     expect "the port is there again" old_port_works
     expect "there is no proxy" proxy_is_gone
     expect "the data is there" test "$(rooms)" = first
