@@ -266,6 +266,53 @@ def test_the_same_heating_is_stored_once(save, worker_db):
     assert [row[2] for row in heating_rows(worker_db)] == [19.5]
 
 
+@pytest.mark.parametrize("position", [35, None])
+@pytest.mark.parametrize("minute", [-60, 60])
+def test_the_same_heating_again_never_removes_the_mark(save, worker_db, minute, position):
+    """Also if it comes when that time is there. The database rounds the values."""
+    message = heating(0, temperature=20.123, position=position)
+    save([message])
+    worker_db.execute("UPDATE heating_readings SET clock_was_wrong = true")
+    save([message, message], minute=minute)
+    save([message], minute=minute, wrong_times=WrongTimes(START - timedelta(days=1)))
+    assert [row[2:] for row in heating_rows(worker_db)] == [(20.1, 21.0, position, True)]
+
+
+@pytest.mark.parametrize(
+    "change", [{"temperature": 21.5}, {"target_temperature": 20.0}, {"valve_position": None}]
+)
+def test_only_heating_that_can_be_real_replaces_a_marked_one(save, worker_db, change):
+    save([heating(0)])
+    worker_db.execute("UPDATE heating_readings SET clock_was_wrong = true")
+    other = dataclasses.replace(heating(0), **change)
+    save([other], minute=-5.01)
+    assert [row[-1] for row in heating_rows(worker_db)] == [True]
+    save([other], minute=-5)
+    assert [row[-1] for row in heating_rows(worker_db)] == [False]
+
+
+def test_real_heating_also_replaces_what_is_not_marked_yet(store, save, worker_db):
+    """The marking failed, and in the meantime the wrong time has come. What was stored since the
+    clock can be trusted keeps its value and gets no mark, also if the marking works much later."""
+    wrong = [heating(minute) for minute in (0, 2, 7, 8)]
+    save(wrong)
+    wrong_times = WrongTimes(START)
+    real = [
+        heating(0, temperature=1.0),  # the one before was right, and it was the first one
+        heating(2, temperature=1.0, position=None),
+        heating(7, temperature=1.0),
+        heating(9),
+    ]
+    save([*real, *wrong], minute=9, wrong_times=wrong_times)
+    save([heating(7, temperature=2.0)], minute=9, wrong_times=wrong_times)  # the first one wins
+    assert list(wrong_times.heating.values()) == real[1:]  # and not what was there before
+    save([reading(8)], minute=9, wrong_times=wrong_times)  # this is something else
+    assert store.forget_wrong_times(wrong_times) == 1
+    assert [(row[2], row[-1]) for row in heating_rows(worker_db)] == [
+        (19.5, False), (1.0, False), (1.0, False), (19.5, True), (19.5, False),
+    ]  # fmt: skip
+
+
 def test_real_heating_replaces_a_marked_one(save, worker_db):
     save([heating(0, temperature=1), heating(1, temperature=2)])
     worker_db.execute("UPDATE heating_readings SET clock_was_wrong = true")
@@ -299,7 +346,8 @@ def test_old_heating_is_deleted_in_batches_also_without_a_humidity_check(store, 
 
 
 def test_heating_from_the_future_is_marked(store, save, worker_db):
-    save([heating(minute) for minute in (0, 5, 6, 500_000)])
+    """Also in the next 5 minutes, because its clock is never a little ahead of ours."""
+    save([heating(minute) for minute in (-1, 0, 1, 500_000)])
     assert store.forget_wrong_times(WrongTimes(START)) == 2
     assert [row[-1] for row in heating_rows(worker_db)] == [False, False, True, True]
     assert store.forget_wrong_times(WrongTimes(START)) == 0

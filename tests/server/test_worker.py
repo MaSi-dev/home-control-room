@@ -1043,22 +1043,25 @@ def home(worker_db, owner, start, store, broker, monkeypatch):
             values = {"temperature": 20.5, "humidity": humidity, "battery": 100, "rssi": -60}
             return json.dumps({"time": time_, "room": "bedroom"} | values).encode()
 
-        def shown(self):
-            """The humidity that the app shows now."""
+        def heating(self, second, target):
+            """The room has a thermostat whose valve is not known."""
+            return heating_message(second + 3600, target_temperature=target, valve_position=None)
+
+        def shown(self, value="humidity"):
+            """What the app shows now."""
             query = rooms._ROOMS.replace("statement_timestamp()", "%(now)s::timestamptz")
             assert query != rooms._ROOMS
-            query = f"SELECT humidity FROM ({query}) AS rooms"  # noqa: S608
+            query = f"SELECT {value} FROM ({query}) AS rooms"  # noqa: S608
             return owner.execute(query, {"now": self.clocks.utc}).fetchone()[0]
 
-        def send(self, *messages):
+        def send(self, *messages, **options):
             count = len(broker.confirmed) + len(messages)
-            broker.deliver(*messages)
+            broker.deliver(*messages, **options)
             wait_until(lambda: len(broker.confirmed) == count)
 
-        def seconds(self, *, marked):
-            rows = owner.execute(
-                "SELECT measured_at FROM readings WHERE clock_was_wrong = %s ORDER BY 1", [marked]
-            )
+        def seconds(self, *, marked, table="readings"):
+            query = f"SELECT measured_at FROM {table} WHERE clock_was_wrong = %s"  # noqa: S608
+            rows = owner.execute(f"{query} ORDER BY 1", [marked])
             return [(time_ - NOW) / timedelta(seconds=1) for (time_,) in rows]
 
     owner.execute(
@@ -1167,6 +1170,70 @@ def test_a_wrong_reading_is_never_shown_as_the_current_one(home, owner, broker, 
     wait_until(lambda: home.seconds(marked=True) == [3910])
     home.pass_time(30 - locked_for)  # to 3630
     assert home.shown() == (43 if locked_for else 42)
+
+
+def heating_seconds(home, *, marked):
+    return home.seconds(marked=marked, table="heating_readings")
+
+
+def test_a_redelivery_never_brings_wrong_heating_back(home):
+    home.start()
+    times = [7200 + 60 * n for n in range(31)]
+    wrong = [home.heating(second, 30) for second in times]
+    home.send(*wrong, topic=HEATING)
+    home.pass_time(3601)
+    wait_until(lambda: heating_seconds(home, marked=True) == times)
+    home.start()
+    home.send(*wrong, topic=HEATING)
+    home.pass_time(5600)  # to 9201, and the clock is trusted again
+    home.send(*wrong, topic=HEATING)
+    assert heating_seconds(home, marked=True) == times
+    assert home.shown("target_temperature") is None
+    home.send(home.heating(9000, 20), home.heating(9200, 21), topic=HEATING)  # these are real
+    assert heating_seconds(home, marked=True) == times[:-1]
+    assert heating_seconds(home, marked=False) == [9000, 9200]
+    assert home.shown("target_temperature") == 21
+
+
+@pytest.mark.parametrize("problem", ["lock", "outage"])
+def test_wrong_heating_is_the_same_if_it_is_marked_later(home, owner, caplog, problem):
+    """The clock can be trusted after 3600 seconds, but the marking works only 400 seconds later. In
+    the meantime, the time of wrong values comes, and real ones are stored."""
+    home.start()
+    wrong = [home.heating(second, 30) for second in (3590, 3601, 3602, 3999, 20_000)]
+    home.send(*wrong, topic=HEATING)
+    real = [home.heating(second, 20) for second in (3602, 3700)]
+    if problem == "lock":
+        with owner.transaction():
+            owner.execute("SELECT FROM rooms FOR NO KEY UPDATE")
+            home.pass_time(3600)
+            wait_until(lambda: any("LockNotAvailable" in line for line in caplog.messages))
+            home.pass_time(400)
+            home.send(*real, topic=HEATING)
+        home.pass_time(1)
+    else:
+        home.pass_time(3500)
+        home.send(home.message(3480, 50))
+        home.database.down = True
+        home.pass_time(100)
+        wait_until(lambda: any("no connection" in line for line in caplog.messages))
+        home.pass_time(400)
+        home.database.down = False
+        home.send(*real, topic=HEATING)
+    wait_until(lambda: heating_seconds(home, marked=True) == [3601, 3999, 20_000])
+    assert heating_seconds(home, marked=False) == [3590, 3602, 3700]
+    assert home.shown("target_temperature") == 20
+
+
+def test_wrong_heating_is_never_shown_as_the_current_one(home):
+    home.start()
+    home.send(home.heating(3595, 20), home.heating(3602, 30), topic=HEATING)
+    home.pass_time(3599)
+    assert home.shown("target_temperature") == 20
+    home.pass_time(1)
+    wait_until(lambda: heating_seconds(home, marked=True) == [3602])
+    home.pass_time(5)
+    assert home.shown("target_temperature") == 20
 
 
 def test_a_new_change_of_the_clock_begins_again(home, owner, caplog):

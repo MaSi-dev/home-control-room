@@ -25,7 +25,8 @@ RANGES = {
 # One search per room, because the primary key of the readings starts with the room.
 # The averages of each hour are for the risk of mould. The app asks every 30 seconds, and this way
 # 24 numbers leave the database and not 1440. This day ends now: a reading from the next minutes may
-# be shown, but it cannot say anything about the last 24 hours.
+# be shown, but it cannot say anything about the last 24 hours. The heating has no such minutes,
+# because its collector uses the clock of this computer.
 _ROOMS = """
     SELECT id, name, measured_at, temperature::float8, humidity::float8, battery, rssi,
         CASE WHEN last_rejected_at <= statement_timestamp() + interval '5 minutes'
@@ -61,7 +62,7 @@ _ROOMS = """
             target_temperature::float8 AS target_temperature, valve_position
         FROM heating_readings
         WHERE room_id = rooms.id AND NOT clock_was_wrong
-            AND measured_at <= statement_timestamp() + interval '5 minutes'
+            AND measured_at <= statement_timestamp()
         ORDER BY measured_at DESC LIMIT 1
     ) AS latest_heating ON true
     ORDER BY name

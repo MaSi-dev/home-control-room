@@ -65,7 +65,7 @@ def test_old_values_are_called_old(resident, add, minutes, status):
 
 def test_values_from_a_wrong_clock_are_not_shown(resident, add, owner):
     add(5)
-    add(-60, temperature=30)
+    add(-1, temperature=30)
     assert get(resident)["heating"]["temperature"] == 19.5
     add(2, temperature=31)
     owner.execute("UPDATE heating_readings SET clock_was_wrong = true WHERE temperature = 31")

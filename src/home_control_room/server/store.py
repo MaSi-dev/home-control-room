@@ -40,10 +40,15 @@ _ADD_READING = """
     FROM rooms WHERE name = %(room)s
     ON CONFLICT DO NOTHING
 """
+# The same for the heating. But its collector runs on the same computer, so its clock is never ahead
+# of ours. That is why the 5 minutes do not count here, and everything later than `now` is wrong.
 _DELETE_WRONG_HEATING = """
     DELETE FROM heating_readings USING rooms
     WHERE rooms.id = room_id AND name = %(room)s AND measured_at = %(measured_at)s
-        AND clock_was_wrong
+        AND (clock_was_wrong OR measured_at > %(now)s::timestamptz)
+        AND (temperature, target_temperature, valve_position) IS DISTINCT FROM (
+            %(temperature)s::numeric(4, 1), %(target_temperature)s::numeric(4, 1),
+            %(valve_position)s::smallint)
 """
 _ADD_HEATING = """
     INSERT INTO heating_readings
@@ -91,8 +96,20 @@ _DELETE_OLD_HEATING = """
 """
 _MARK_HEATING = """
     UPDATE heating_readings SET clock_was_wrong = true
-    WHERE room_id IN (SELECT id FROM rooms) AND measured_at > %(limit)s AND NOT clock_was_wrong
+    WHERE room_id IN (SELECT id FROM rooms) AND measured_at > %s AND NOT clock_was_wrong
 """
+# The position of the valve can be unknown, and `=` is never true then.
+_KEEP_HEATING = """
+    UPDATE heating_readings SET clock_was_wrong = false FROM rooms
+    WHERE rooms.id = room_id AND name = %(room)s AND measured_at = %(measured_at)s
+        AND clock_was_wrong
+        AND (temperature, target_temperature, valve_position) IS NOT DISTINCT FROM (
+            %(temperature)s::numeric(4, 1), %(target_temperature)s::numeric(4, 1),
+            %(valve_position)s::smallint)
+"""
+
+_DELETE_WRONG = {Reading: _DELETE_WRONG_READING, HeatingReading: _DELETE_WRONG_HEATING}
+_ADD = {Reading: _ADD_READING, HeatingReading: _ADD_HEATING}
 
 
 class ReadingStore:
@@ -116,29 +133,28 @@ class ReadingStore:
         with self._connection.transaction(), self._connection.cursor() as cursor:
             cursor.executemany(_ADD_ROOM, rooms)
             for message in messages:
-                if isinstance(message, HeatingReading):
-                    cursor.execute(_DELETE_WRONG_HEATING, dataclasses.asdict(message))
-                    cursor.execute(_ADD_HEATING, dataclasses.asdict(message))
-                    continue
                 if isinstance(message, Rejection):
                     cursor.execute(_NOTE_REJECTION, dataclasses.asdict(message))
                 else:
                     # A reading that cannot be real yet never replaces another one.
                     if message.measured_at <= now + MAX_FUTURE:
                         self._delete_wrong_reading(cursor, message, wrong_times)
-                    cursor.execute(_ADD_READING, dataclasses.asdict(message))
+                    cursor.execute(_ADD[type(message)], dataclasses.asdict(message))
                 # Now, because after a lost connection nobody knows whether this was stored.
                 if wrong_times and cursor.rowcount:
                     wrong_times.remember(message)
 
     def _delete_wrong_reading(
-        self, cursor: psycopg.Cursor, real: Reading, wrong_times: WrongTimes | None
+        self,
+        cursor: psycopg.Cursor,
+        real: Reading | HeatingReading,
+        wrong_times: WrongTimes | None,
     ) -> None:
         if wrong_times and not wrong_times.knows_another(real):
             times = {"now": wrong_times.now, "limit": wrong_times.limit}
         else:
             times = {"now": None, "limit": None}  # only what is marked already
-        cursor.execute(_DELETE_WRONG_READING, dataclasses.asdict(real) | times)
+        cursor.execute(_DELETE_WRONG[type(real)], dataclasses.asdict(real) | times)
 
     def delete_older_than(self, limit: datetime, *, batch: int = DELETE_BATCH) -> int:
         """Delete some old readings and return their number. Repeat this until it returns 0.
@@ -163,10 +179,14 @@ class ReadingStore:
     def forget_wrong_times(self, wrong_times: WrongTimes) -> int:
         """Never use what has a wrong time. Return the number of such readings."""
         # All or nothing, as explained there.
-        with self._connection.transaction():
+        with self._connection.transaction(), self._connection.cursor() as cursor:
             marked = humidity_check.forget_wrong_times(self._connection, wrong_times)
-            limit = {"limit": wrong_times.limit}
-            return marked + self._connection.execute(_MARK_HEATING, limit).rowcount
+            marked += cursor.execute(_MARK_HEATING, [wrong_times.now]).rowcount
+            if wrong_times.heating:
+                heating = map(dataclasses.asdict, wrong_times.heating.values())
+                cursor.executemany(_KEEP_HEATING, heating)
+                marked -= cursor.rowcount
+            return marked
 
     def correct_times(self, by: timedelta, *, since: datetime, until: datetime) -> None:
         """Keep the pauses and the open tickets right when the clock was set."""
