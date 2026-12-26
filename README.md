@@ -465,9 +465,10 @@ There are no messages to your phone, so you have to look into the web app. The e
 ### Mould risk
 
 The web app shows a mould risk for each room: low, medium or high. **It is an estimate**, because nobody
-measures the temperature of the wall. The server takes the average of the last 24 hours and assumes a cold
+measures the temperature of the wall. The server looks at the last 24 hours and assumes a cold
 corner, as in a newer building when it is 5 °C outside. In a room with 20 °C, the risk is medium from about
-53 % humidity on, and high from about 60 %.
+53 % humidity on, and high from about 60 %. It is also high if the corner was damp for 12 of these hours,
+and medium from 6 hours on, even if the average is low.
 
 In summer and in well insulated buildings the real risk is usually lower, and in old buildings with cold
 walls it can be higher. The page of the room explains this and gives advice. It never says that airing

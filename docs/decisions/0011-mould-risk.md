@@ -33,14 +33,26 @@ Mould needs a humid surface, and the coldest spot of a wall is the most humid on
 Umweltbundesamt [3] says about the humidity directly at the surface: below about 70 %, nothing grows. From
 80 %, many kinds that are common in rooms can grow. In between, it is less likely.
 
-| Humidity at the spot | Risk |
-|---|---|
-| below 70 % | low |
-| 70 to 79 % | medium |
-| 80 % or more | high |
+The server calculates the humidity at the spot for each of the last 24 hours. The first line that is true
+is the risk:
 
-It is rounded to whole numbers first, so the number and the word always fit together. The room needs
-this humidity, if it stays the same for the whole day:
+| Average of the hours | or hours with 80 % or more | Risk |
+|---|---|---|
+| 80 % or more | 12 or more | high |
+| 70 % or more | 6 or more | medium |
+| everything else | | low |
+
+The hours are there because an average hides long damp times: with 63 % in the room for 13 hours and 36 % for
+11 hours, at 20 °C, the average at the spot is only 67 %. But it was 84 % there for 13 hours.
+
+- **12 hours** come from a report by DIN, quoted by the Bavarian Ministry of Economic Affairs [7]: mould
+  can appear "if on at least five consecutive days, the relative humidity at the surface is more than 80 %
+  for at least 12 hours a day. With higher humidity, shorter times are to be expected" (our translation). We
+  do not wait for five days, so our "high" comes earlier than in the source.
+- **6 hours** have no source. They are our own careful choice, half of the 12.
+
+All values are rounded to whole numbers first, so the numbers and the word always fit together. The room
+needs this humidity, if it stays the same for the whole day:
 
 | Room | medium from | high from |
 |---|---|---|
@@ -58,11 +70,15 @@ this humidity, if it stays the same for the whole day:
 |---|---|---|
 | The spot is 70 % of the way from the outside to the room (`fRsi` = 0.70) | The lowest value that DIN 4108-2 allows for new corners [4] | A value for old buildings, which nobody knows |
 | 5 °C outside, a mild winter day | The standard calculates with -5 °C [5]. Then a room with 20 °C would be "high" from 50 % on, all the year. That is right for its purpose, the planning of buildings, but it would warn nearly everyone | -5 °C, or the weather from the internet |
-| The average of the last 24 hours | Mould needs time. A shower alone is no risk | The latest reading |
-| The average is that of the vapour pressure, calculated for each hour | Relative humidity changes with the temperature alone. In the demo, hours and single readings differ by 0.01 points | Every reading: 60 times as many numbers for the same result |
+| The last 24 hours | Mould needs time. A shower alone is no risk | The latest reading |
+| The spot is calculated for each hour alone, at most 100 %, and then averaged | Warm and cold hours mixed can give more than any hour had | The average water in the air at the average temperature |
+| One calculation for each hour, from its average temperature and humidity | In the demo, this differs from single readings by less than 1 point, also on days with showers | Every reading: 60 times as many numbers for nearly the same result |
 | Each hour counts the same, and 12 of the 24 need a reading. Otherwise there is no estimate | An hour with a bad reception counts too, and a new sensor makes no guess | A guess from fewer |
+| Hours without a reading are not counted as dry. The web app says how many hours are known, unless the risk is high | They may have been damp | To raise the risk for them |
+| The 24 hours end now, at the time of the database. A reading from the next 5 minutes can be shown as the latest one, but does not count here | It says nothing about the past, and must not make a silent sensor look current | |
 | No risk while the sensor is silent or suspicious | It would look as if it were from now. The state of the sensor is what matters then | The last known one |
-| In the web app it never has the colour of a warning. A high one only changes "All rooms are fine" to "Nothing urgent" | It is an estimate, and in summer too high | An alarm |
+| In the web app it never has the colour of a warning. "All rooms are fine" needs a known low risk in every room. Otherwise the headline is "Nothing urgent" | It is an estimate, and in summer too high. But without a low risk, nobody knows that all is fine | An alarm |
+| With an open ticket or too humid air, a low risk does not say "nothing to do". It explains that the risk is about the last 24 hours, and tickets are about the last minutes | Both can be right | |
 | No ticket, no entry in the audit log | Ordered | |
 | The advice says when airing helps, and not that it helps now | Nobody measures the air outside | "Open the window now" |
 
@@ -78,6 +94,9 @@ settings of `compose.yaml` and invented readings of 6 rooms for one year (3.15 m
 
 The first one reads about 1 MB. A Pi with an SD card is slower. So nothing is stored or kept in memory.
 
+The query changed a little after this. Compared on a Mac with the same amount of readings, it is as fast as
+before the change (3.5 ms both).
+
 ## Known limits
 
 - **Summer:** too high. It is not 5 °C outside then, and the walls are nearly as warm as the room.
@@ -86,9 +105,10 @@ The first one reads about 1 MB. A Pi with an SD card is slower. So nothing is st
   days too.
 - **The sensor:** according to its manual [6], the H5075 can be wrong by 3 % humidity and 0.3 °C. At
   20 °C, 3 % more are 4 % more at the spot. So near a limit, the risk can be one level wrong.
-- **One day** is a short time. A report by DIN expects mould when more than 80 % at the surface last for at
-  least 12 hours a day on five days in a row [7]. So "high" is an early sign, and says nothing about whether
-  there is mould.
+- **One day** is a short time, and the source for the 12 hours speaks of five days [7]. So "high" is an early
+  sign, and says nothing about whether there is mould.
+- **The hours** are counted back from now, and not from the full hour. So near a limit, their number can
+  change by one from minute to minute.
 - Rooms without an outside wall have no such cold spot. A sensor on a balcony gets a risk too, which
   means nothing there.
 - The standards themselves cost money. We know what they say from the public sources below.
@@ -110,4 +130,7 @@ The first one reads about 1 MB. A Pi with an SD card is slower. So nothing is st
 6. [Manual of the Govee H5075](https://www.manualslib.com/manual/3614559/Govee-H5075.html), "Specifications"
 7. Bavarian Ministry of Economic Affairs:
    [Feuchte Wände und Schimmelbildung](https://www.stmwi.bayern.de/fileadmin/user_upload/stmwi/Energie/Energiewende/Energieeffizienz/08_Hinweise_Energiesparen_Feuchte_Waende_und_Schimmelbildung_gesichert.pdf),
-   page 2, which quotes DIN-Fachbericht 4108-8
+   page 2, which quotes section 4.2.1 of DIN-Fachbericht 4108-8 of September 2010: "Schimmelpilzbildung
+   (kann) auftreten, wenn an mindestens fünf aufeinander folgenden Tagen die relative Luftfeuchte auf der
+   Bauteiloberfläche mindestens 12 h/d (Stunden pro Tag) einen Wert von mehr als 80 % aufweist. Bei höheren
+   Luftfeuchten sind kürzere Zeiträume zu erwarten."
