@@ -14,6 +14,10 @@ export const LOGIN = {
   password: process.env.HCR_PASSWORD ?? LOGINS.admin.password,
 };
 
+/** What the browsers say if a request gets no answer. Firefox says nothing. */
+export const NO_CONNECTION =
+  /ERR_(CONNECTION_REFUSED|FAILED|INTERNET_DISCONNECTED)|Could not connect to |WebKit encountered an internal error/;
+
 type Person = keyof typeof LOGINS;
 
 interface Fixtures {
@@ -26,11 +30,17 @@ interface Fixtures {
   openAs: (person: Person, path?: string) => Promise<void>;
 }
 
-export const test = base.extend<Fixtures, { server: AppServer }>({
+export interface Options {
+  /** Whether the mock uses HTTPS, see playwright.config.ts. */
+  secure: boolean;
+}
+
+export const test = base.extend<Fixtures, Options & { server: AppServer }>({
+  secure: [false, { option: true, scope: "worker" }],
+
   server: [
-    // biome-ignore lint/correctness/noEmptyPattern: Playwright needs this form.
-    async ({}, use) => {
-      const server = new AppServer(DIST);
+    async ({ secure }, use) => {
+      const server = new AppServer(DIST, { secure });
       if (!REAL_BACKEND) await server.start();
       await use(server);
       await server.stop();
@@ -41,6 +51,7 @@ export const test = base.extend<Fixtures, { server: AppServer }>({
   baseURL: async ({ server }, use) => use(REAL_BACKEND ?? server.url),
 
   mock: async ({ server }, use) => {
+    server.disconnect(); // from the test before
     server.api.reset();
     await server.loadFiles();
     if (!server.running) await server.start();
@@ -48,10 +59,21 @@ export const test = base.extend<Fixtures, { server: AppServer }>({
   },
 
   expectProblem: [
-    async ({ context, baseURL }, use) => {
+    async ({ context, baseURL, serviceWorkers }, use) => {
       const problems: string[] = [];
       // The app always starts with this question, and the browser reports the answer "nobody".
       const expected = [/401 .*\/api\/session$/];
+      // Firefox says this about the scripts of Playwright itself.
+      expected.push(/^\[JavaScript Warning: "Layout was forced .* debugger eval code$/);
+      // WebKit on Linux says this about a setting for Chrome, and about a function we do not use.
+      expected.push(/^Viewport argument key "interactive-widget" not recognized/);
+      expected.push(/^This document is not cross-origin isolated /);
+      if (serviceWorkers === "block") {
+        expected.push(
+          /registration blocked by Playwright/,
+          /undefined is not an object .*\.update'/,
+        );
+      }
       context.on("console", (message) => {
         if (message.type() !== "error" && message.type() !== "warning") return;
         problems.push(`${message.text()} ${message.location().url}`);
