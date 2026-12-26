@@ -116,6 +116,7 @@ when they no longer count.
       "status": "ok",
       "latest": {"measured_at": "2030-01-01T12:00:00Z", "temperature": 21.5, "humidity": 45.0, "battery": 87, "rssi": -66},
       "climate": {"dew_point": 9.1, "absolute_humidity": 8.5, "surface_humidity": 61, "mould_risk": "low"},
+      "heating": {"measured_at": "2030-01-01T12:00:00Z", "temperature": 22.1, "target_temperature": 21.0, "valve_position": 35, "status": "ok"},
       "limits": {"open_above": 65.0, "close_below": 60.0, "minutes": 30},
       "open_ticket": {"id": 7, "number": "INC-000007"}
     }
@@ -152,6 +153,17 @@ those of the example. `open_ticket` is `null` without an open ticket.
   average of the last 24 hours, in which each hour counts the same.
 - Both are `null` if fewer than 12 of these hours have a reading, or if the `status` is not `ok`.
 - This value never opens a ticket, and is not in the audit log.
+
+`heating` is what the thermostats of the room report, or `null` if there are none. This API cannot change
+them.
+
+- `temperature` and `target_temperature` are in °C. The first one is measured at the thermostat, so it can be
+  different from the one in `latest`. It never replaces it.
+- `valve_position` is from 0 (closed) to 100 % (open). With several thermostats, it is the highest one. It is
+  `null` if no thermostat has reported it.
+- `status` is `silent` if `measured_at` is 10 minutes old or older. Otherwise it is `ok`.
+- A room can have only heating. Then it has the `status` `no_data` and `latest` is `null`.
+- The heating never opens a ticket and does not change `climate`.
 
 `GET /api/rooms/{id}/history?range=24h|7d|30d`:
 
