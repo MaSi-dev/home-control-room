@@ -59,6 +59,7 @@ MAX_RETENTION_DAYS = 36_500
 HEALTHY_FILE = Path("/tmp/healthy")  # noqa: S108 - a private folder in the container
 CHECK_INTERVAL = 30.0  # seconds
 HUMIDITY_INTERVAL = 60.0  # seconds
+MARKING_INTERVAL = 1.0  # seconds between two tries, if the first one fails
 CLEANUP_INTERVAL = 24 * 3600.0  # seconds
 STEADY_TIME = 3600.0  # seconds without a change of the clock before it is trusted
 MAX_CLOCK_CHANGE = 60.0  # seconds; smaller corrections are normal
@@ -170,6 +171,8 @@ class Worker:
         # Only between the first moment with a steady clock and the marking of the wrong times.
         self._wrong_times: WrongTimes | None = None
         self._wrong_times_forgotten = False  # since the clock is steady
+        self._next_marking = 0.0
+        self._marking_failed = False  # logged once, not on each attempt
 
     def stop(self) -> None:
         self._stop.set()
@@ -230,6 +233,7 @@ class Worker:
             self._receive(client, messages)
             moment = self._look_at_the_clocks()
             self._correct_times(store, moment)
+            self._forget_wrong_times(store, moment)
             if messages:
                 self._save(store, messages, moment)
                 for message in messages:
@@ -244,6 +248,7 @@ class Worker:
         if steady_since is None:
             self._wrong_times = None
             self._wrong_times_forgotten = False
+            self._marking_failed = False
         elif self._wrong_times is None and not self._wrong_times_forgotten:
             self._wrong_times = WrongTimes(steady_since)
         return Moment(utc, monotonic, steady_since is not None)
@@ -394,6 +399,32 @@ class Worker:
             self._clock.confirm()
             self._next_correction = 0.0
 
+    def _forget_wrong_times(self, store: ReadingStore, moment: Moment) -> None:
+        """Mark the readings with a wrong time as soon as the clock can be trusted. Every second
+        counts, because the app shows such a reading as the current one when its time comes.
+
+        An error here must never stop the storing of readings. A lock delays them by 0.2 seconds.
+        """
+        now = moment.monotonic
+        if not self._wrong_times or now < self._next_marking or not self._is_still_right(moment):
+            return
+        if self._clock.correction():
+            return  # it needs the readings before their mark, and tries again
+        self._next_marking = now + MARKING_INTERVAL  # if this fails
+        try:
+            marked = store.forget_wrong_times(self._wrong_times)
+        except Exception as error:
+            if store.closed:
+                raise  # as in `_check_humidity`
+            if not self._marking_failed:
+                self._marking_failed = True
+                logger.error("cannot mark the wrong times, trying again: %s", type(error).__name__)
+            return
+        if marked:
+            logger.warning("ignoring %d readings, their time was wrong", marked)
+        self._wrong_times = None
+        self._wrong_times_forgotten = True
+
     def _check_humidity(self, store: ReadingStore, moment: Moment) -> None:
         """Do one step: find the rooms, or check one of them. After the clock was set, no room is
         checked before `_correct_times` worked. As soon as the clock can be trusted, no room is
@@ -401,20 +432,12 @@ class Worker:
 
         An error here must never stop the storing of readings. The next round tries again.
         """
-        if self._clock.correction():
+        if self._clock.correction() or self._wrong_times:
             return
         now = moment.monotonic
         what = "the rooms"
         try:
-            if self._wrong_times:
-                if now >= self._next_humidity and self._is_still_right(moment):
-                    self._next_humidity = now + HUMIDITY_INTERVAL  # if this fails
-                    if marked := store.forget_wrong_times(self._wrong_times):
-                        logger.warning("ignoring %d readings, their time was wrong", marked)
-                    self._wrong_times = None
-                    self._wrong_times_forgotten = True
-                    self._next_humidity = now
-            elif self._unchecked:
+            if self._unchecked:
                 room = self._unchecked.popleft()
                 what = f"room {room}"
                 if store.check_humidity(room):

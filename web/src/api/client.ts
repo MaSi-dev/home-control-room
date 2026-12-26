@@ -66,6 +66,9 @@ interface Options {
   onChange: (change: SessionChange) => void;
 }
 
+/** Such an answer to a login says for sure that nobody is logged in now, see docs/api.md. */
+const REFUSED_LOGIN: readonly FailureCode[] = ["wrong_login", "too_many_attempts", "invalid"];
+
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export function createClient({ fetch, alone, period, onSession, onChange }: Options) {
@@ -73,8 +76,17 @@ export function createClient({ fetch, alone, period, onSession, onChange }: Opti
   let session: Session | null = null;
   /** The newest question who we are, or what a login or logout has answered since. */
   let newest: Promise<Session | null> = Promise.resolve(null);
+  /**
+   * The last login of this tab, until the server has said what came of it. Whoever wants to log in
+   * must not see the page of the person before. So while it waits or runs, nobody is logged in
+   * here, and after a login without a clear answer only the person who wanted it can be.
+   */
+  let attempt: { username: string; runs: boolean } | null = null;
 
-  function setSession(next: Session | null, expired: boolean) {
+  function setSession(answer: Session | null, expired: boolean) {
+    const isOther = attempt && (attempt.runs || attempt.username !== answer?.user.username);
+    const next = isOther ? null : answer;
+    if (next) attempt = null;
     // The same object as long as nothing changed, because `request` compares it.
     if (JSON.stringify(next) !== JSON.stringify(session)) session = next;
     onSession(session, expired);
@@ -208,9 +220,46 @@ export function createClient({ fetch, alone, period, onSession, onChange }: Opti
     }
   }
 
-  /** Changes the session itself, and with it the cookie of all tabs. `ask` returns the new one. */
+  /**
+   * The server first ends the session of this browser, whatever comes of the login. So only its
+   * answer decides, and no question or message in the meantime.
+   */
+  async function login(body: LoginRequest): Promise<void> {
+    decide(null, false);
+    const mine = { username: body.username.toLowerCase(), runs: true };
+    attempt = mine;
+    const end = (next: Session | null) => {
+      mine.runs = false;
+      if (attempt === mine) attempt = null;
+      decide(next, false);
+      onChange(next ? "login" : "logout");
+    };
+    let isSent = false;
+    try {
+      await alone(async (signal) => {
+        isSent = true;
+        try {
+          end(await send<Session>("POST", "/session", body, signal));
+        } catch (error) {
+          if (error instanceof ApiError && REFUSED_LOGIN.includes(error.code)) end(null);
+          throw error;
+        }
+      });
+    } catch (error) {
+      mine.runs = false;
+      if (attempt === mine) {
+        // Nobody knows what came of it. The browser can even have the new cookie already.
+        if (isSent) onChange("login");
+        const asked = loadSession().catch(() => {});
+        if (isInterrupted(error)) await asked;
+      }
+      throw isSent ? error : new ApiError("network"); // it never got its turn
+    }
+  }
+
+  /** Changes the cookie of all tabs for the person who is logged in. `ask` returns the session. */
   async function change(
-    what: SessionChange,
+    what: "logout" | "password",
     ask: (signal: AbortSignal) => Promise<Session | null>,
   ): Promise<void> {
     const person = session?.user.id;
@@ -218,12 +267,10 @@ export function createClient({ fetch, alone, period, onSession, onChange }: Opti
     try {
       await alone(async (signal) => {
         step = "checking";
-        // While this waited, another tab can have changed everything. A login says itself who it is
-        // for. The others belong to the person who wanted them, and need the new CSRF token.
-        if (what !== "login") {
-          const now = await repeated(() => loadSession(signal));
-          if (now && now.user.id !== person) throw new ApiError("interrupted");
-        }
+        // While this waited, another tab can have changed everything. This belongs to the person
+        // who wanted it, and needs the new CSRF token.
+        const now = await repeated(() => loadSession(signal));
+        if (now && now.user.id !== person) throw new ApiError("interrupted");
         const before = session?.user.id;
         step = "asking";
         const next = await ask(signal);
@@ -269,8 +316,9 @@ export function createClient({ fetch, alone, period, onSession, onChange }: Opti
 
   return {
     loadSession: () => loadSession(),
-    login: (body: LoginRequest) =>
-      change("login", (signal) => send<Session>("POST", "/session", body, signal)),
+    login,
+    /** Whether a login of this tab waits or runs. */
+    isLoggingIn: () => attempt?.runs ?? false,
     logout: () => change("logout", endSession),
     changePassword: (body: PasswordChangeRequest) =>
       change("password", (signal) => send<Session>("PUT", "/me/password", body, signal)),
