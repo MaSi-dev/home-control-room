@@ -108,7 +108,9 @@ def test_a_real_reading_replaces_a_marked_one(resident, owner, worker_db):
     (room,) = resident.get("/api/rooms").json()["items"]
     assert (room["status"], room["latest"]) == ("no_data", None)
     (time,) = owner.execute("SELECT measured_at FROM readings").fetchone()
-    ReadingStore(worker_db).save([Reading("bathroom", time, 21.5, 45.0, 50, -70)])
+    ReadingStore(worker_db).save(
+        [Reading("bathroom", time, 21.5, 45.0, 50, -70)], now=datetime.now(UTC)
+    )
     (room,) = resident.get("/api/rooms").json()["items"]
     assert room["status"] == "ok"
     del room["latest"]["measured_at"]
@@ -150,7 +152,7 @@ def test_message_about_rejected_readings_makes_a_room_suspicious(resident, worke
     now = datetime.now(UTC)
     message = json.dumps({"time": now.isoformat(), "room": "bedroom", "reason": "address"})
     rejection = parse_rejection(message.encode())
-    ReadingStore(worker_db).save([rejection])
+    ReadingStore(worker_db).save([rejection], now=datetime.now(UTC))
     (room,) = resident.get("/api/rooms").json()["items"]
     assert (room["name"], room["status"], room["latest"]) == ("bedroom", "suspicious", None)
 

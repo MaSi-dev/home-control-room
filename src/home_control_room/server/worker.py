@@ -40,6 +40,7 @@ from home_control_room.server.readings import (
     InvalidMessage,
     Reading,
     Rejection,
+    WrongTimes,
     parse,
     parse_rejection,
     problem_with_time,
@@ -79,17 +80,19 @@ class ClockWatch:
 
     def __init__(self) -> None:
         self._difference: float | None = None
-        self._steady_since = 0.0
+        self._not_set_since = 0.0
 
-    def is_steady(self, utc: datetime, monotonic: float) -> bool:
-        """Return whether the clock was not set for a while. Call this often."""
+    def steady_since(self, utc: datetime, monotonic: float) -> datetime | None:
+        """Return the first moment in which the clock could be trusted, because it was not set for
+        a while. Call this often. After an outage, that moment can be long ago."""
         difference = utc.timestamp() - monotonic
         if self._difference is None or abs(difference - self._difference) > MAX_CLOCK_CHANGE:
             if self._difference is not None:
                 logger.warning("the clock was set. No readings are deleted for the next hour")
             self._difference = difference
-            self._steady_since = monotonic
-        return monotonic - self._steady_since >= STEADY_TIME
+            self._not_set_since = monotonic
+        trusted = monotonic - self._not_set_since - STEADY_TIME
+        return utc - timedelta(seconds=trusted) if trusted >= 0 else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +133,8 @@ class Worker:
         self._next_cleanup = 0.0
         self._next_humidity = 0.0
         self._unchecked: deque[int] = deque()  # the rooms that this round still has to check
+        # Only between the first moment with a steady clock and the marking of the wrong times.
+        self._wrong_times: WrongTimes | None = None
         self._wrong_times_forgotten = False  # since the clock is steady
 
     def stop(self) -> None:
@@ -188,7 +193,13 @@ class Worker:
 
     def _look_at_the_clocks(self) -> Moment:
         utc, monotonic = self._utc_now(), self._monotonic()
-        return Moment(utc, monotonic, self._clock.is_steady(utc, monotonic))
+        steady_since = self._clock.steady_since(utc, monotonic)
+        if steady_since is None:
+            self._wrong_times = None
+            self._wrong_times_forgotten = False
+        elif self._wrong_times is None and not self._wrong_times_forgotten:
+            self._wrong_times = WrongTimes(steady_since)
+        return Moment(utc, monotonic, steady_since is not None)
 
     def _is_still_right(self, moment: Moment) -> bool:
         """Ask this directly before something is lost. If the clock was set since the moment, it
@@ -279,14 +290,16 @@ class Worker:
         if not valid:
             return
         try:
-            store.save(valid)
+            store.save(valid, now=moment.utc, wrong_times=self._wrong_times)
         except (psycopg.DataError, psycopg.IntegrityError):
-            self._save_one_by_one(store, valid)
+            self._save_one_by_one(store, valid, moment)
 
-    def _save_one_by_one(self, store: ReadingStore, valid: list[Reading | Rejection]) -> None:
+    def _save_one_by_one(
+        self, store: ReadingStore, valid: list[Reading | Rejection], moment: Moment
+    ) -> None:
         for message in valid:
             try:
-                store.save([message])
+                store.save([message], now=moment.utc, wrong_times=self._wrong_times)
             except (psycopg.DataError, psycopg.IntegrityError) as error:
                 # The full text would contain the reading.
                 logger.warning("the database refused a message: %s", type(error).__name__)
@@ -319,14 +332,13 @@ class Worker:
         """
         now = moment.monotonic
         what = "the rooms"
-        if not moment.clock_is_steady:
-            self._wrong_times_forgotten = False
         try:
-            if moment.clock_is_steady and not self._wrong_times_forgotten:
+            if self._wrong_times:
                 if now >= self._next_humidity and self._is_still_right(moment):
                     self._next_humidity = now + HUMIDITY_INTERVAL  # if this fails
-                    if marked := store.forget_wrong_times(moment.utc):
+                    if marked := store.forget_wrong_times(self._wrong_times):
                         logger.warning("ignoring %d readings, their time was wrong", marked)
+                    self._wrong_times = None
                     self._wrong_times_forgotten = True
                     self._next_humidity = now
             elif self._unchecked:
