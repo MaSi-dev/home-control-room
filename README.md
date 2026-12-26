@@ -699,7 +699,8 @@ tests/deploy/in_throwaway_system.sh test_update.sh updates
 tests/deploy/in_throwaway_system.sh test_update.sh restores
 tests/deploy/in_throwaway_system.sh test_update.sh interruptions
 tests/deploy/in_throwaway_system.sh test_update.sh old-port
-tests/deploy/in_throwaway_system.sh test_https.sh
+tests/deploy/in_throwaway_system.sh test_https.sh network
+tests/deploy/in_throwaway_system.sh test_https.sh authority
 tests/deploy/in_throwaway_system.sh test_browsers.sh
 ```
 

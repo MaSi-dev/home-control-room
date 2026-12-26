@@ -187,8 +187,9 @@ replaced_databases() {
 }
 
 remove_replaced() {
-    local name
-    for name in $(replaced_databases); do
+    local names name
+    names=$(replaced_databases) || return 1
+    for name in $names; do
         admin_query --command="DROP DATABASE $name WITH (FORCE)"
     done
 }
@@ -201,7 +202,9 @@ rename_databases() {
 
 restore_is_pending() {
     local version
-    [[ -e $JOURNAL ]] && read -r _ version <"$JOURNAL" && [[ $version != "$(version_of "$INSTALLED")" ]]
+    [[ -e $JOURNAL ]] || return 1
+    read -r _ version <"$JOURNAL" || fail "$JOURNAL cannot be read, so it is not certain which data is right."
+    [[ $version != "$(version_of "$INSTALLED")" ]]
 }
 
 # Nobody knows how far a restore came that failed or was interrupted. So this looks.
@@ -242,8 +245,9 @@ settle() {
 }
 
 tell_about_replaced() {
-    local name
-    for name in $(replaced_databases); do
+    local names name
+    names=$(replaced_databases) || return 1
+    for name in $names; do
         echo "The active data is from a backup that was restored. The data from before that restore is"
         echo "still in the database $name. It is deleted as soon as a new version runs."
     done
@@ -262,8 +266,11 @@ check_space() {
 docker_folder() { "${DOCKER[@]}" info --format '{{.DockerRootDir}}'; }
 
 check_port() {
-    if [[ -n $(compose ps --quiet --status running caddy) ]]; then return; fi # it is ours
-    if [[ -n $(ss --listening --tcp --numeric --no-header "sport = :443") ]]; then
+    local ours used
+    { ours=$(compose ps --quiet --status running caddy) &&
+        used=$(ss --listening --tcp --numeric --no-header "sport = :443"); } ||
+        fail "cannot find out who uses the port 443. $NOTHING_CHANGED"
+    if [[ -z $ours && -n $used ]]; then
         fail "another program uses the port 443. Stop it first. $NOTHING_CHANGED"
     fi
 }
@@ -389,6 +396,7 @@ install_version() {
     tables_version >"$VERSIONS/$NEW/tables"
     check_programs
     try_proxy || fail "the proxy does not start, or cannot open the web app."
+    sudo touch "$AUTHORITY/used" # from here on, it can become the one that the devices know
     check_programs # again, because the trial takes some seconds
     point "$INSTALLED" "$NEW"
     # From here on, nothing is undone.
@@ -398,9 +406,9 @@ install_version() {
     "${DOCKER[@]}" network rm "${PROJECT}_web" >/dev/null 2>&1 || true
     rm -f "${JOURNAL:?}" "${TRIED:?}"
     remove_replaced
+    remove_remains
     remove_other_authorities
     AUTHORITY=
-    remove_remains
     remove_other_versions
 }
 
@@ -537,9 +545,9 @@ trap clean_up EXIT
 # --- Files ---
 
 create_secrets() {
-    local name bytes
-    if [[ ! -e $SECRETS_DIR/db_owner_password ]] &&
-        "${DOCKER[@]}" volume inspect "${PROJECT}_db-data" >/dev/null 2>&1; then
+    local name bytes volumes
+    volumes=$("${DOCKER[@]}" volume ls --quiet) || fail "Docker does not answer."
+    if [[ ! -e $SECRETS_DIR/db_owner_password ]] && grep -qx "${PROJECT}_db-data" <<<"$volumes"; then
         fail "there is already a database, but its passwords are missing in $SECRETS_DIR."
     fi
     install -d -m 0700 "$ROOT/secrets" "$SECRETS_DIR"
@@ -701,37 +709,45 @@ save_before_update() {
 
 # A copy without the key, at a place that the user can reach from another computer.
 certificate() {
-    local folder file=$ROOT/data/certificate/home-control-room.crt
+    local folder name dates fingerprint file=$ROOT/data/certificate/home-control-room.crt
     require_installation
-    folder=$(current_authority)
+    folder=$(current_authority) || exit 1
     { [[ -n $folder ]] && sudo test -e "$folder/root.crt"; } ||
         fail "there is no certificate yet. Run: deploy/server.sh install"
     install -d -m 0700 "$ROOT/data" "$ROOT/data/certificate"
-    sudo cat "$folder/root.crt" | openssl x509 -out "$file"
+    # Through cat, because openssl does not notice a full disk.
+    { sudo cat "$folder/root.crt" | openssl x509 | cat >"$file" && name=$(authority_name "$folder") &&
+        dates=$(certificate_info "$folder" -startdate -enddate) &&
+        fingerprint=$(authority_fingerprint "$folder"); } || fail "the certificate could not be copied."
     cat <<TEXT
 Certificate for your devices: $file
-Only valid for:               $(authority_name "$folder")
-$(certificate_info "$folder" -startdate -enddate | sed 's/^notBefore=/Valid from:                   /
-    s/^notAfter=/Valid until:                  /')
+Only valid for:               $name
+$(sed 's/^notBefore=/Valid from:                   /; s/^notAfter=/Valid until:                  /' <<<"$dates")
 SHA-256 fingerprint:
-  $(authority_fingerprint "$folder")
+  $fingerprint
 
 It contains no secret. How to install it: docs/guides/phone.en.md or phone.de.md
 TEXT
 }
 
 backup_authority() {
-    local folder file=${1:-$ROOT/data/authority-$(date +%Y%m%d-%H%M%S).pem}
+    local folder password again file=${1:-$ROOT/data/authority-$(date +%Y%m%d-%H%M%S).pem}
     require_installation
     [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
     [[ ! -e $file && ! -L $file ]] || fail "$file already exists."
-    folder=$(current_authority)
+    folder=$(current_authority) || exit 1
     { [[ -n $folder ]] && sudo test -e "$folder/root.key"; } ||
         fail "there is no certificate authority yet."
     UNFINISHED_BACKUP=$(mktemp "$file.unfinished.XXXXXX") || fail "cannot create $file."
     echo "Choose a password for the file, with at least 5 words. Without it, the file is useless."
-    write_authority_backup "$folder" >"$UNFINISHED_BACKUP" || fail "the backup failed."
-    sync
+    IFS= read -r -s -p "Password: " password <&3 || fail "no password."
+    echo
+    IFS= read -r -s -p "Repeat the password: " again <&3 || fail "no password."
+    echo
+    [[ $password == "$again" ]] || fail "the passwords are different."
+    ((${#password} >= 12)) || fail "the password needs at least 12 characters."
+    write_authority_backup "$folder" "$UNFINISHED_BACKUP" "$password" ||
+        fail "the backup could not be written, or not be read again. Is the disk full?"
     mv --no-target-directory --update=none-fail "$UNFINISHED_BACKUP" "$file" ||
         fail "$file already exists."
     UNFINISHED_BACKUP=
@@ -743,6 +759,7 @@ restore_authority() {
     require_installation
     only_one_at_a_time
     [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
+    find_docker
     set_hostname
     read_authority_backup "$1" "$(setting HCR_HOSTNAME)"
     install_server
@@ -759,6 +776,7 @@ replace_authority() {
         read -r -p "Type yes to continue: " answer <&3 || true
         [[ ${answer:-} == yes ]] || fail "stopped. Nothing was changed."
     fi
+    find_docker
     set_hostname
     make_authority "$(setting HCR_HOSTNAME)"
     install_server
@@ -905,7 +923,8 @@ uninstall() {
         sudo rm -rf "${AUTHORITIES:?}"
     else
         compose down --remove-orphans
-        remove_other_authorities # as long as the link says which one is right
+        # As long as the link says which one is right.
+        if is_installed; then remove_other_authorities || echo "All certificate authorities stay."; fi
     fi
     # If a restore is not complete, the next install needs the journal.
     if [[ -n $delete_data ]] || ! restore_is_pending; then rm -f "${JOURNAL:?}"; fi

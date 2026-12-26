@@ -68,7 +68,8 @@ jobs:
       matrix:
         test:
           - test_server.sh
-          - test_https.sh
+          - test_https.sh network
+          - test_https.sh authority
           - test_browsers.sh
           - test_update.sh updates
           - test_update.sh restores
