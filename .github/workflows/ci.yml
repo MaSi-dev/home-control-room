@@ -41,7 +41,7 @@ jobs:
       - name: Check formatting
         run: uv run --locked ruff format --check .
       - name: Check the shell scripts
-        run: shellcheck deploy/*.sh deploy/mosquitto/*.sh tests/deploy/*.sh
+        run: shellcheck deploy/*.sh deploy/mosquitto/*.sh deploy/caddy/*.sh tests/deploy/*.sh
       - name: Run tests
         run: uv run --locked pytest
         env:
@@ -75,9 +75,10 @@ jobs:
           - test_ikea.sh
           - test_update.sh updates
           - test_update.sh restores
+          - test_update.sh interruptions
           - test_update.sh old-port
     runs-on: ubuntu-24.04-arm # the same processor type as the Pi
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

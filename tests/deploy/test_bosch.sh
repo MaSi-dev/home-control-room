@@ -166,28 +166,71 @@ test_other_rooms() {
     expect "the collector still runs" healthy bosch
 }
 
+# Whether the collector and the API are from the same version.
+same_version() {
+    [[ $(in_docker inspect -f '{{.Config.Image}}' "$(container bosch)") == \
+        $(in_docker inspect -f '{{.Config.Image}}' "$(container api)") ]]
+}
+one_version() { [[ $(find "$CHECKOUT/data/versions" -mindepth 1 -maxdepth 1 | wc -l) == 1 ]]; }
+# With this, the worker ends at once.
+break_worker() { sed -i 's/^READINGS_RETENTION_DAYS=.*/READINGS_RETENTION_DAYS=5/' "$CHECKOUT/.env"; }
+repair_worker() { sed -i 's/^READINGS_RETENTION_DAYS=.*/READINGS_RETENTION_DAYS=365/' "$CHECKOUT/.env"; }
+
 test_updates() {
     echo "== Updates"
-    local before
-    before=$(container_id api)
-    sudo mv "$FOLDER/settings.json" "$FOLDER/other.json"
-    refuse "broken files are noticed" quietly script install
-    expect "it says what to do" says "Run deploy/server.sh pair-bosch again, or unpair-bosch."
-    expect "before anything was changed" test "$(container_id api)" = "$before"
-    sudo mv "$FOLDER/other.json" "$FOLDER/settings.json"
-
-    # With this, the worker ends at once. The new collector runs already then.
-    sed -i 's/^READINGS_RETENTION_DAYS=.*/READINGS_RETENTION_DAYS=5/' "$CHECKOUT/.env"
+    local before key backup=$CHECKOUT/data/backups/heating.tar.gz
     before=$(container_id bosch)
+    break_worker
     refuse "an update whose worker does not start fails" quietly script install
     expect "the version from before runs again" says "The version from before runs again"
-    expect "with the collector" healthy bosch
-    expect "and with everything else" running
-    sed -i 's/^READINGS_RETENTION_DAYS=.*/READINGS_RETENTION_DAYS=365/' "$CHECKOUT/.env"
+    expect "the collector was not touched" test "$(container_id bosch)" = "$before"
+    expect "and it runs" healthy bosch
+    repair_worker
 
     stop_controller
     expect "an update does not need the controller" quietly script install
-    expect "the collector waits for it" healthy bosch
+    refuse "it is no fault" says "the collector for the Bosch controller does not"
+    refuse "the collector is a new one" test "$(container_id bosch)" = "$before"
+    expect "from the new version" same_version
+    expect "it waits for the controller" healthy bosch
+    expect "nothing of the old version is left" one_version
+
+    key=$(sudo find "$FOLDER" -name '*.key' -exec sed -n 2p {} \;) # its first line
+    quietly script backup "$backup"
+    gzip -dc "$backup" >"$WORK/backup"
+    expect "the backup has the heating" grep -qa heating_readings "$WORK/backup"
+    refuse "the key and the address are not in the backup or in the folder of the version" \
+        sudo grep -rqaF -e "$key" -e "$ADDRESS" -e "$CONTROLLER_ID" \
+        "$WORK/backup" "$CHECKOUT/data"
+}
+
+test_broken_collector() {
+    echo "== A collector that does not work"
+    local backup=$CHECKOUT/data/backups/heating.tar.gz
+    sudo mv "$FOLDER/settings.json" "$FOLDER/other.json"
+    expect "an update works also with broken files" quietly script install
+    expect "it says what does not work" says "the collector for the Bosch controller does not"
+    expect "it says what to do" says "run deploy/server.sh pair-bosch again, or unpair-bosch"
+    expect "everything else runs" running
+    break_worker
+    refuse "an update whose worker does not start fails" quietly script install
+    expect "the version from before runs again" says "The version from before runs again"
+    expect "with everything else" running
+    repair_worker
+    expect "a restore works" quietly script restore "$backup" --yes
+    expect "everything else runs" running
+    sudo mv "$FOLDER/other.json" "$FOLDER/settings.json"
+
+    sudo mv "$FOLDER" "$FOLDER.other"
+    expect "an update works also without the folder" quietly script install
+    expect "it says it too" says "the collector for the Bosch controller does not"
+    expect "everything else runs" running
+    expect "Docker did not create the folder" sudo test ! -e "$FOLDER"
+    sudo mv "$FOLDER.other" "$FOLDER"
+    expect "the next update repairs the collector" quietly script install
+    expect "it runs" healthy bosch
+    expect "from the new version" same_version
+    expect "nothing of the old versions is left" one_version
 }
 
 # This controller has lost its memory, so it does not know our key any more.
@@ -224,6 +267,12 @@ test_removal() {
     expect "an update does not bring it back" quietly script install
     expect "there is no trace of it" no_trace
 
+    expect "pair again" pair "$ADDRESS" "" y "$PASSWORD" "" "" ""
+    quietly script uninstall
+    expect "remove the collector after the server" quietly script unpair-bosch
+    expect "it says what is left to do in the Bosch app" says "Management > Mobile devices"
+    expect "nothing of it is left" no_trace
+    expect "install the server again" quietly script install
     expect "pair again" pair "$ADDRESS" "" y "$PASSWORD" "" "" ""
     quietly script uninstall --delete-data
     expect "it says what is left to do in the Bosch app" says "Management > Mobile devices"
@@ -263,6 +312,7 @@ test_files
 test_topics
 test_other_rooms
 test_updates
+test_broken_collector
 test_new_pairing
 test_removal
 test_requests

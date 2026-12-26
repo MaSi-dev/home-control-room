@@ -73,6 +73,78 @@ def test_names_of_types_are_no_passwords():
     assert scan.problems_in(line, "config.yaml") == [(1, "password")]
 
 
+# Put together here as well. `~` stands for a password that is not allowed.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "db_password: ~",
+        "db_password:   ~   # of the cellar",
+        "- password: ~",
+        '"db_password": ~',
+        "'db-password': ~",
+        "  - DB_PASSWORD=~",
+        '  - "DB_PASSWORD=~"',
+        "  - 'API_KEY=~'",
+        'environment: ["DB_PASSWORD=~"]',
+        "environment: [DB_PASSWORD=~, OTHER=1]",
+        "login: {user: alex, password: ~}",
+        "login: { password: ~ }",
+        "password: !!str ~",
+        "password: &main ~",
+        "password: |\n  ~",
+        "password: >-  # folded\n\n    ~",
+        "password:\n  ~",
+        "password:  # see the cellar\n  ~",
+        "wifi.password: ~",
+        "passphrase: ~",
+        'password: "~"',
+    ],
+)
+@pytest.mark.parametrize(
+    "password",
+    ["blue horse seven", "blue(horse)7", "blue,horse;7", "$blue{horse}", "/blue horse 7"],
+)
+def test_passwords_in_yaml_are_found(text, password):
+    if text.count('"') and password.startswith("$"):
+        password = password[1:]
+    for path in ("compose.yaml", ".github/workflows/ci.yml"):
+        found = scan.problems_in(text.replace("~", password), path)
+        assert "password" in [kind for _, kind in found]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "db_password: invented horse seven",
+        "  - DB_PASSWORD=invented horse (seven)",
+        "  - DB_PASSWORD=${DB_PASSWORD}",
+        "  - DB_PASSWORD=$DB_PASSWORD",
+        "  - DB_PASSWORD",
+        "secrets: [db_owner_password, db_api_password]",
+        "  db_password:\n    file: ./secrets/db_password",
+        '  db_password:\n    "file": ./secrets/db_password',
+        "  db_password:\n  api_password:\n    file: ./secrets/api",
+        "  password:\n    - name: other",
+        "password: {file: ./secrets/db}",
+        "PASSWORD_FILE: /run/secrets/db_password",
+        "password: /run/secrets/db_password",
+        "password: ''\nother: something else",
+        "password:  # see above\nother: something else",
+        "# A password: the script creates it.",
+        "description: The password of the user is in the other file",
+        "run: |\n  HCR_PASSWORD=$(<../secrets/db)",
+        "id-token: write",
+    ],
+)
+def test_other_yaml_is_allowed(text):
+    assert scan.problems_in(text, "compose.yaml") == []
+
+
+def test_prose_is_not_yaml():
+    line = "The new password: " + "ask the admin for it"
+    assert scan.problems_in(line, "README.md") == []
+
+
 @pytest.mark.parametrize(
     ("path", "forbidden"),
     [

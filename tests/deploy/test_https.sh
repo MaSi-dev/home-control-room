@@ -10,12 +10,11 @@ set -euo pipefail
 
 # shellcheck source=tests/deploy/helpers.sh
 source "$(dirname "${BASH_SOURCE[0]}")/helpers.sh"
-AUTHORITY=/var/lib/home-control-room/caddy
+AUTHORITIES=/var/lib/home-control-room/authorities
 PI=192.168.77.1
 PHONE=192.168.77.2
 TABLET=192.168.77.3
 PUBLIC=203.0.113.1
-says() { grep -qF -- "$1" "$(output)"; }
 running() { healthy api && healthy worker && healthy caddy; }
 
 # Docker allows everyone in its containers to use low ports, and this system is one. A Pi does not.
@@ -91,7 +90,8 @@ test_without_firewall() {
 
     # This shows that the test would notice a port that only seems to be private, see decision 0010.
     in_docker run --rm --detach --name open-port --publish 127.0.0.1:9999:9999 \
-        "$PROJECT-server" python -m http.server 9999 >/dev/null
+        "$(in_docker inspect -f '{{.Config.Image}}' "$(container api)")" \
+        python -m http.server 9999 >/dev/null
     other=$(in_docker inspect -f '{{.NetworkSettings.IPAddress}}' open-port):9999
     expect "a published port would be open for neighbours" wait_for 10 is_open home "$other"
     in_docker rm --force open-port >/dev/null
@@ -196,8 +196,15 @@ test_proxy() {
 
 test_login_limit() {
     echo "== Failed logins of two devices"
-    local number forged
-    for number in {1..20}; do
+    local number forged cookie
+    cookie=$(NETWORK=home SERVER=$PI CLIENT=$PHONE log_in "$ADDRESS" alex "$ADMIN_PASSWORD")
+    NETWORK=home SERVER=$PI expect "a phone has a session" answers 200 "$ADDRESS" GET /api/session "$cookie"
+    # Every login first ends the session that this browser has. This one is the first of the 20.
+    expect "a failed login there deletes its cookie" test "$(NETWORK=home SERVER=$PI CLIENT=$PHONE \
+        api "$ADDRESS" POST /api/session "$cookie" '{"username": "nobody", "password": "invented but wrong"}')" \
+        = '401 __Host-hcr_session=""'
+    NETWORK=home SERVER=$PI expect "and ends the session" answers 401 "$ADDRESS" GET /api/session "$cookie"
+    for number in {1..19}; do
         forged="{\"X-Forwarded-For\": \"192.168.77.$((number + 100))\", \"Forwarded\": \"for=192.168.77.9\"}"
         refused_login 401 "$PHONE" "nobody$number" "$forged" || failed "attempt $number"
     done
@@ -213,8 +220,9 @@ test_login_limit() {
 
 # --- The certificate authority ---
 
-fingerprint() { sudo openssl x509 -in "$AUTHORITY/root.crt" -noout -fingerprint -sha256 | cut -d= -f2; }
+fingerprint() { sudo openssl x509 -in "$(authority)/root.crt" -noout -fingerprint -sha256 | cut -d= -f2; }
 in_terminal() { quietly python3 "$REPO/tests/support/terminal.py" "$@"; }
+authorities() { find "$AUTHORITIES" -mindepth 1 -maxdepth 1 | wc -l; }
 trusted_with() { # trusted_with FILE   whether a phone with this certificate can open the web app
     openssl s_client -connect 127.0.0.1:443 -servername "$ADDRESS" -verify_hostname "$ADDRESS" \
         -CAfile "$1" -verify_return_error </dev/null >/dev/null 2>&1
@@ -230,15 +238,15 @@ test_certificate() {
     expect "it is the right one" trusted_with "$copy"
     refuse "the copy has no key" grep -q KEY "$copy"
     expect "the folder is only for the proxy" test \
-        "$(sudo stat -c '%a %u %g' "$AUTHORITY")" = "700 10002 10002"
-    expect "the key too" test "$(sudo stat -c '%a %u %g' "$AUTHORITY/root.key")" = "600 10002 10002"
+        "$(sudo stat -c '%a %u %g' "$(authority)")" = "700 10002 10002"
+    expect "the key too" test "$(sudo stat -c '%a %u %g' "$(authority)/root.key")" = "600 10002 10002"
     refuse "Git does not see it" grep -q . <(git -C "$CHECKOUT" status --porcelain)
     quietly script backup "$WORK/database.tar.gz"
     refuse "the key is not in a backup of the database" \
         grep -qE "root|\.key|caddy" <(tar --list --file "$WORK/database.tar.gz")
 
     # What a thief of the key could try. The names are invented.
-    sudo cat "$AUTHORITY/root.key" | tee "$WORK/stolen.key" >/dev/null
+    sudo cat "$(authority)/root.key" | tee "$WORK/stolen.key" >/dev/null
     for name in "DNS:bank.example" "IP:192.0.2.1" "DNS:$ADDRESS,DNS:bank.example" "DNS:$ADDRESS"; do
         openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 2 -subj "/CN=x" \
             -CA "$copy" -CAkey "$WORK/stolen.key" -addext "subjectAltName=$name" \
@@ -274,11 +282,12 @@ test_replace_authority() {
     refuse "a replacement that fails" quietly script replace-authority --yes
     git -C "$CHECKOUT" checkout --quiet deploy/caddy/Caddyfile
     expect "goes back to the old one" test "$(fingerprint)" = "$first"
+    expect "it says so" says "The version from before runs again"
     expect "and the phones still work" trusted_with "$WORK/first.crt"
-    expect "nothing is left behind" sudo test ! -e "$AUTHORITY.new"
+    expect "nothing is left behind" test "$(authorities)" = 1
 
     expect "replace it" quietly script replace-authority --yes
-    expect "it says which one to remove" says "$first"
+    expect "it says which one to remove" says "Its SHA-256 fingerprint: $first"
     second=$(fingerprint)
     expect "it is another one" test "$second" != "$first"
     refuse "the old certificate is not enough any more" trusted_with "$WORK/first.crt"
@@ -292,6 +301,11 @@ test_replace_authority() {
         "$CHECKOUT/deploy/server.sh" restore-authority "$file"
     expect "it is the first one" test "$(fingerprint)" = "$first"
     expect "the phones work again" trusted_with "$WORK/first.crt"
+    expect "it says which one to remove" says "Its SHA-256 fingerprint: $second"
+    expect "restore it once more" in_terminal "$password" -- \
+        "$CHECKOUT/deploy/server.sh" restore-authority "$file"
+    refuse "nobody should remove the certificate that is in use" says "Remove the old one"
+    expect "there is only one" test "$(authorities)" = 1
 
     set_name other.example
     refuse "another name needs another certificate" quietly script install
@@ -308,12 +322,66 @@ test_replace_authority() {
 }
 install_as() { set_name "$1" && quietly script install; }
 
+# The old authority stays in use until the version with the new one is final.
+test_interrupted_replacement() {
+    echo "== Interrupted before the new certificate authority is final"
+    local first step old=$WORK/old.crt new=$CHECKOUT/data/certificate/home-control-room.crt
+    install_interrupter
+    first=$(fingerprint)
+    quietly script certificate
+    cp "$new" "$old"
+    for step in "docker stop" "self_test worker" "caddy run" "$COMMIT"; do
+        interrupted TERM "$step" replace-authority --yes
+        expect "the phones still work" trusted_with "$old"
+        expect "nothing is left behind" test "$(authorities)" = 1
+        interrupted KILL "$step" replace-authority --yes
+        expect "the certificate is still the old one" quietly script certificate
+        expect "it says so" says "$first"
+        expect "install repairs it" quietly script install
+        expect "it says what happened" says "Removed a certificate authority that was never in use"
+        expect "the phones work again" trusted_with "$old"
+        expect "nothing is left behind" test "$(authorities)" = 1
+    done
+
+    echo "== Docker fails, also on the way back"
+    refuse "a replacement fails" before "self_test worker" \
+        "sudo systemctl stop docker.socket docker.service" replace-authority --yes
+    expect "Docker does not run" test -e "$WORK/stopped"
+    refuse "really" quietly in_docker ps
+    expect "the old authority is still the right one" test "$(fingerprint)" = "$first"
+    expect "the containers of the new version still have their files" \
+        test "$(find "$CHECKOUT/data/versions" -name mosquitto.conf | wc -l)" = 2
+    sudo systemctl start docker.service
+    refuse "the web app is closed" trusted_with "$old"
+    expect "install repairs it" quietly script install
+    expect "the phones work again" trusted_with "$old"
+    expect "nothing is left behind" test "$(authorities)" = 1
+
+    echo "== Interrupted after the new certificate authority is final"
+    for step in "$OPEN" "network rm"; do
+        first=$(fingerprint)
+        interrupted KILL "$step" replace-authority --yes
+        refuse "there is a new one" test "$(fingerprint)" = "$first"
+        expect "both are still there" test "$(authorities)" = 2
+        expect "install finishes it" quietly script install
+        expect "it says that the devices need another certificate" \
+            says "The server has another certificate authority now"
+        expect "and which one to remove" says "Its SHA-256 fingerprint: $first"
+        expect "only the new one is left" test "$(authorities)" = 1
+        refuse "it does not say this again" says_after_install "another certificate authority"
+        refuse "the old certificate is not enough" trusted_with "$old"
+        quietly script certificate
+        expect "the new one is" trusted_with "$new"
+    done
+}
+says_after_install() { quietly script install && says "$1"; }
+
 test_uninstall() {
     echo "== Uninstall"
     local before
     before=$(fingerprint)
     quietly script uninstall
-    expect "the authority is still there" test "$(fingerprint)" = "$before"
+    expect "the authority is still there" test "$(authorities)" = 1
     expect "install again" quietly script install
     expect "the phones do not need a new certificate" test "$(fingerprint)" = "$before"
     quietly script uninstall --delete-data
@@ -335,6 +403,7 @@ test_proxy
 test_login_limit
 test_firewall
 test_certificate
+test_interrupted_replacement
 test_replace_authority
 test_uninstall
 echo "All tests of HTTPS passed in $SECONDS seconds."

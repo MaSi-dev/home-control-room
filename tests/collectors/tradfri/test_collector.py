@@ -68,7 +68,7 @@ def wait_for(count):
 
 def test_one_message_for_each_light(gateway):
     messages = follow(gateway, wait_for(4))[:4]
-    time = "2030-01-01T12:00:00Z"
+    time = "2030-01-01T12:00:00.000Z"
     assert messages == [
         {"time": time, "room": "living_room", "light": "Ceiling",
          "on": True, "brightness": 60, "reachable": True},

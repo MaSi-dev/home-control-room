@@ -482,10 +482,10 @@ yourself out.**
 
 ### Backup and restore
 
-A **backup** contains all readings, room names, limits, tickets with their comments, users and the
-audit log. Passwords are only in it as hashes. Sessions, network addresses and the key of the
-[certificate](#certificate) are not in it. Copy it to another place, because the SD card can fail. Old
-backups are not deleted.
+A **backup** contains all readings, heating values and states of lights, room names, limits, tickets with
+their comments, users and the audit log. Passwords are only in it as hashes. Sessions, network addresses,
+the key of the [certificate](#certificate) and the pairings with a Bosch controller or an IKEA gateway are
+not in it. Copy it to another place, because the SD card can fail. Old backups are not deleted.
 
 **Keep backups as safe as the Pi itself.** Whoever can read one sees all data. Whoever can change one
 can change the data, for example add an admin, and you would not notice it after a restore. But a backup
@@ -494,19 +494,19 @@ can never run commands, because it contains only data.
 A **restore** replaces all data, also the tickets, the users with their passwords and the audit log.
 Everyone must log in again. On a new Pi, run `install` first.
 
-- The backup goes into a second database, where everything is checked. The old data is deleted only after
-  all programs run with the new data. If something fails before, the script returns to the old data and
-  starts the programs again.
-- For this, the Pi needs space for both databases. The script checks this first.
-- New readings wait and are stored afterwards.
-- If the Pi loses power during a restore, run `deploy/server.sh install`. It continues with the old data
-  or with the complete backup, and deletes nothing before the server runs.
+- The backup goes into a second database. Then all programs run with it, but closed: nobody can open the
+  web app, and new readings wait. Only if everything works does the backup become the active data. If
+  something fails before, the script returns to the old data and starts the programs again.
+- After this moment, nothing is undone any more. The web app opens, and the old data is deleted.
+- For this, the Pi needs space for both databases and a copy of the backup. The script checks this first.
+- If the Pi loses power during a restore, run `deploy/server.sh install`. It continues with the old data,
+  or with the backup if it was already the active data. It says which one.
 
 ### Certificate
 
 At the first installation, the Pi creates its own certificate authority. Its **certificate** goes to your
-devices and is no secret. Its **key** stays in `/var/lib/home-control-room/caddy`, where only root and the
-container of `caddy` can read it. With this key, somebody in your network could pretend to be your Pi, but
+devices and is no secret. Its **key** stays in `/var/lib/home-control-room/authorities`, where only root and
+the container of `caddy` can read it. With this key, somebody in your network could pretend to be your Pi, but
 no other website: the certificate is valid only for the name of the Pi. It ends after 10 years. The
 certificates that `caddy` makes with it last some hours or days, and it renews them by itself.
 
@@ -521,7 +521,9 @@ certificates that `caddy` makes with it last some hours or days, and it renews t
 - **Replace it** if somebody else may have the key, or if the Pi gets another name:
   `deploy/server.sh replace-authority`. Afterwards no device can open the web app until it has the new
   certificate. **Remove the old one from all devices,** because the stolen key works as long as they trust it.
-- If something fails, the script returns to the certificate authority from before.
+- **If something fails** or the Pi loses power, the old one normally stays in use. Run
+  `deploy/server.sh install`. If the new one was already final, it says that your devices need its
+  certificate. `deploy/server.sh certificate` always shows the right one.
 
 Browsers remember for a year that this name needs HTTPS. So a warning cannot be clicked away, and other
 pages of this Pi at `http://raspberrypi.local`, if you have any, open only with HTTPS too. To forget this,
@@ -536,19 +538,20 @@ deploy/server.sh install
 ```
 
 The script builds the new version while the old one runs. If the update changes the tables of the
-database, it first saves them in `data/backups/before-update-DATE.tar.gz`. If the update fails, it says
-what happened:
+database, it first saves them in `data/backups/before-update-DATE.tar.gz`. The new version also starts
+closed, and opens only if everything works. If the update fails, the script says what happened:
 
 - **If the tables are still the same,** the old version runs again, with all data and its old settings.
-- **If the tables were already changed,** the old version cannot use them. Readings wait in the broker.
-  Solve the problem and run `install` again, or go back to the old version.
+- **If the tables were already changed,** the old version cannot use them. The server stays stopped, and
+  readings wait in the broker. Solve the problem and run `install` again, or go back to the old version.
 
 If the Pi loses power during an update, run `deploy/server.sh install` again. Until then, the programs
-can stay stopped.
+can stay stopped, or the web app closed.
 
 To **go back to an older version**, also some time after an update, restore the backup from before the
-update with the older version. After a failed update, the script prints these commands with the right names. If `.env` has
-changed since the last version that ran, it also prints how to get the old settings back:
+update with the older version. After a failed update, the script prints these commands with the right
+names, also after several failed updates. If `.env` has changed since the last version that ran, it also
+prints how to get the old settings back:
 
 ```sh
 git switch --detach OLD_VERSION
@@ -608,9 +611,10 @@ There are no messages to your phone, so you have to look into the web app. The e
 ### Mould risk
 
 The web app shows a mould risk for each room: low, medium or high. **It is an estimate**, because nobody
-measures the temperature of the wall. The server takes the average of the last 24 hours and assumes a cold
+measures the temperature of the wall. The server looks at the last 24 hours and assumes a cold
 corner, as in a newer building when it is 5 °C outside. In a room with 20 °C, the risk is medium from about
-53 % humidity on, and high from about 60 %.
+53 % humidity on, and high from about 60 %. It is also high if the corner was damp for 12 of these hours,
+and medium from 6 hours on, even if the average is low.
 
 In summer and in well insulated buildings the real risk is usually lower, and in old buildings with cold
 walls it can be higher. The page of the room explains this and gives advice. It never says that airing
@@ -665,6 +669,9 @@ After `unpair-bosch`, **also remove the client in the Bosch app**, under Managem
 command shows its name, which starts with `oss_home_control_room_`. Do the same at once if somebody else may
 have the key. Values that are already stored stay until they are too old. `uninstall --delete-data` removes
 the pairing too, and `uninstall` alone keeps it.
+
+An update also brings a new version of this program. If it does not run, the update still works, and the
+script says what is wrong. The rest of the server does not need it.
 
 The key and the address are in `/etc/home-control-room/bosch/`. Only the administrator and this container can
 read them. They are not in a backup of the database, so on a new Pi, pair again.
@@ -724,6 +731,9 @@ no way to remove only this name. If somebody else may have the key, only a reset
 this removes your lights from it too. States that are already stored stay until they are too old.
 `uninstall --delete-data` removes the pairing too, and `uninstall` alone keeps it.
 
+An update also brings a new version of this program. If it does not run, the update still works, and the
+script says what is wrong. The rest of the server does not need it.
+
 The key and the address are in `/etc/home-control-room/ikea/`. Only the administrator and this container can read
 them. They are not in a backup of the database, so on a new Pi, pair again. The states of the lights are in the
 database and its backups, but never in a ticket or a log.
@@ -747,8 +757,8 @@ This was never tested with a real gateway until now. The reasons for all this ar
 
 With 10 sensors, a year of readings needs about 500 MB, and the heating of 7 rooms about 320 MB. 10 lights
 that change 20 times a day need about 10 MB. Old readings are deleted once a day, but only if the clock of
-the Pi was not set during the last hour. Otherwise a wrong clock could delete all of them. A room also keeps them as long as its humidity could
-not be checked. The log of the worker then says so once a day.
+the Pi was not set during the last hour. Otherwise a wrong clock could delete all of them. A room also keeps
+them as long as its humidity could not be checked. The log of the worker then says so once a day.
 
 ### Uninstall
 
@@ -884,16 +894,19 @@ with Docker, this script creates such a system and removes it again. It needs a 
 tests/deploy/in_throwaway_system.sh test_server.sh
 tests/deploy/in_throwaway_system.sh test_update.sh updates
 tests/deploy/in_throwaway_system.sh test_update.sh restores
+tests/deploy/in_throwaway_system.sh test_update.sh interruptions
 tests/deploy/in_throwaway_system.sh test_update.sh old-port
 tests/deploy/in_throwaway_system.sh test_https.sh
 tests/deploy/in_throwaway_system.sh test_browsers.sh
+tests/deploy/in_throwaway_system.sh test_bosch.sh
+tests/deploy/in_throwaway_system.sh test_ikea.sh
 ```
 
-[test_bosch.sh](tests/deploy/test_bosch.sh) runs in the same way. It pairs the server with an invented Bosch
-controller, which the demo and the other tests use too. [test_ikea.sh](tests/deploy/test_ikea.sh) does the
-same with an invented IKEA gateway.
+[test_bosch.sh](tests/deploy/test_bosch.sh) pairs the server with an invented Bosch controller, which the
+demo and the other tests use too. [test_ikea.sh](tests/deploy/test_ikea.sh) does the same with an invented
+IKEA gateway.
 
 A new table in the database needs a decision: is its content part of a backup? Add it to one of the two
-lists in [backup.py](src/home_control_room/server/backup.py). A test fails until you have done this. A new
-right of a program needs a statement in
-[self_test.py](src/home_control_room/server/self_test.py).
+lists in [backup.py](src/home_control_room/server/backup.py), with the number of its migration. A test
+fails until you have done this. A new right of a program, or a new column that it can read, needs a
+statement in [self_test.py](src/home_control_room/server/self_test.py).

@@ -6,6 +6,7 @@ docs/decisions/0011-mould-risk.md. Temperatures are in °C, and humidity is rela
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from statistics import fmean
 
@@ -22,12 +23,17 @@ _KELVIN = 273.15
 _SPOT = 0.70
 _OUTSIDE = 5.0  # °C
 
-# Mould needs time, so the estimate is the average of a day. Less than half of it is not enough.
+# Mould needs time, so the estimate looks at a whole day. Less than half of it is not enough.
 MIN_HOURS = 12
 
 # The humidity directly at the wall, %
 _MEDIUM_FROM = 70
 _HIGH_FROM = 80
+
+# So many hours with `_HIGH_FROM` or more are enough, also when the rest of the day is dry.
+# Otherwise the average would hide them.
+_MEDIUM_HOURS = 6
+_HIGH_HOURS = 12
 
 
 class MouldRisk(StrEnum):
@@ -63,27 +69,41 @@ def absolute_humidity(temperature: float, humidity: float) -> float:
     return _VAPOUR * vapour_pressure(temperature, humidity) / (temperature + _KELVIN)
 
 
-def surface_humidity(hours: Sequence[tuple[float, float]]) -> int | None:
-    """Return the humidity directly at the assumed cold spot, in whole %, or None.
+def surface_humidity(temperature: float, humidity: float) -> float:
+    """Return the humidity directly at the assumed cold spot of a room with this air, in %."""
+    # The spot is never warmer than the room.
+    spot = temperature - (1 - _SPOT) * max(temperature - _OUTSIDE, 0)
+    # With more than 100 %, water settles on the wall, and the air there stays at 100 %.
+    return min(100 * vapour_pressure(temperature, humidity) / saturation_pressure(spot), 100)
+
+
+@dataclass(frozen=True, slots=True)
+class Estimate:
+    surface_humidity: int  # the average, in whole %
+    damp_hours: int
+    mould_risk: MouldRisk
+
+
+def estimate(hours: Sequence[tuple[float, float]]) -> Estimate | None:
+    """Estimate the risk of mould, or return None if there are not enough hours.
 
     `hours` has the average temperature and humidity of each hour of the last day with readings.
-    Each hour counts the same. The water in the air is averaged, and not the relative humidity,
-    because this also changes when only the temperature does.
+    Each hour counts the same.
     """
     if len(hours) < MIN_HOURS:
         return None
-    pressure = fmean(vapour_pressure(temperature, humidity) for temperature, humidity in hours)
-    room = fmean(temperature for temperature, _ in hours)
-    # The spot is never warmer than the room.
-    spot = room - (1 - _SPOT) * max(room - _OUTSIDE, 0)
-    # With more than 100 %, water settles on the wall, and the air there stays at 100 %.
-    return min(round(100 * pressure / saturation_pressure(spot)), 100)
+    # Each hour alone. Warm hours and cold hours mixed would give a value that no hour had.
+    surfaces = [surface_humidity(temperature, humidity) for temperature, humidity in hours]
+    average = round(fmean(surfaces))
+    # Rounded like the average, so an average of 80 % never comes with 0 damp hours.
+    damp_hours = sum(round(surface) >= _HIGH_FROM for surface in surfaces)
+    return Estimate(average, damp_hours, mould_risk(average, damp_hours))
 
 
-def mould_risk(surface: int) -> MouldRisk:
-    """Return the risk at this humidity directly at the wall."""
-    if surface >= _HIGH_FROM:
+def mould_risk(average: int, damp_hours: int) -> MouldRisk:
+    """Return the risk for the humidity directly at the wall."""
+    if average >= _HIGH_FROM or damp_hours >= _HIGH_HOURS:
         return MouldRisk.HIGH
-    if surface >= _MEDIUM_FROM:
+    if average >= _MEDIUM_FROM or damp_hours >= _MEDIUM_HOURS:
         return MouldRisk.MEDIUM
     return MouldRisk.LOW

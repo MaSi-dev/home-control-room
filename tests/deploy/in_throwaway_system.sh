@@ -12,6 +12,7 @@
 #        tests/deploy/in_throwaway_system.sh test_browsers.sh
 #        tests/deploy/in_throwaway_system.sh test_update.sh updates
 #        tests/deploy/in_throwaway_system.sh test_update.sh restores
+#        tests/deploy/in_throwaway_system.sh test_update.sh interruptions
 #        tests/deploy/in_throwaway_system.sh test_update.sh old-port
 
 set -euo pipefail

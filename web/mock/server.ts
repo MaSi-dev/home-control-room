@@ -30,8 +30,16 @@ const TYPES: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
-/** Connects the mock API with a Node.js server. */
-export async function answerApi(api: MockApi, request: IncomingMessage, response: ServerResponse) {
+/**
+ * Connects the mock API with a Node.js server. The answer waits for `held`, after the work is done
+ * and before the browser gets anything, not even the headers.
+ */
+export async function answerApi(
+  api: MockApi,
+  request: IncomingMessage,
+  response: ServerResponse,
+  held?: (method: string, path: string) => Promise<void> | undefined,
+) {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk as Buffer);
   const headers = new Headers();
@@ -45,6 +53,7 @@ export async function answerApi(api: MockApi, request: IncomingMessage, response
       body: method === "GET" || method === "HEAD" ? null : Buffer.concat(chunks),
     }),
   );
+  await held?.(method, request.url ?? "");
   response.writeHead(answer.status, Object.fromEntries(answer.headers));
   response.end(Buffer.from(await answer.arrayBuffer()));
 }
@@ -60,6 +69,8 @@ export class AppServer {
   readonly api = new MockApi();
   /** The files of the app by their path. A test can change them to make a new version. */
   files = new Map<string, Buffer>();
+  /** A test can keep back answers of the API. */
+  held?: Parameters<typeof answerApi>[3];
   readonly #folder: string;
   readonly #host: string;
   /** With HTTPS. Safari needs it to keep our cookies, also from localhost. */
@@ -129,7 +140,7 @@ export class AppServer {
 
   async #answer(request: IncomingMessage, response: ServerResponse) {
     const { pathname } = new URL(request.url ?? "/", this.url);
-    if (pathname.startsWith("/api/")) return answerApi(this.api, request, response);
+    if (pathname.startsWith("/api/")) return answerApi(this.api, request, response, this.held);
     const path = pathname === "/" ? "/index.html" : pathname;
     const file = this.files.get(path);
     const cache = path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";

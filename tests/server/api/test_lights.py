@@ -1,6 +1,6 @@
 """What the lights report, in GET /api/rooms."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
@@ -99,15 +99,13 @@ def test_a_light_that_was_removed_disappears_after_a_day(resident, add):
 
 
 def test_states_from_a_wrong_clock_are_not_shown(resident, add):
+    """Not even from the next minutes, because the collector has the clock of this computer."""
     add(5, on=False)
+    add(-1)
     add(-60)
+    add(-2, since=4)
     (light,) = get(resident)["lights"]
     assert (light["on"], light["status"]) == (False, "ok")
-
-
-def test_a_clock_can_be_a_little_ahead(resident, add):
-    add(-4)
-    assert [light["status"] for light in get(resident)["lights"]] == ["ok"]
 
 
 def test_the_way_from_the_message_to_the_api(resident, worker_db, owner):
@@ -116,7 +114,7 @@ def test_the_way_from_the_message_to_the_api(resident, worker_db, owner):
         f'{{"time": "{now}", "room": "küche", "light": "Über dem \\"Herd\\"", "on": true, '
         '"brightness": 7, "reachable": true}'
     )
-    ReadingStore(worker_db).save([parse_light(message.encode())])
+    ReadingStore(worker_db).save([parse_light(message.encode())], now=datetime.now(UTC))
     (light,) = get(resident, "küche")["lights"]
     assert (light["name"], light["on"], light["brightness"]) == ('Über dem "Herd"', True, 7)
 

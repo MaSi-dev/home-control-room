@@ -48,6 +48,10 @@ The codes in `fields` are `required`, `too_short`, `too_long` and `invalid`. An 
 - Every request that changes something needs the header `X-CSRF-Token` with the value from the
   session, and its `Origin` must be our own. `POST /api/session` has no token yet and needs
   only the right `Origin`. Both problems are 403 `csrf`.
+- Every `POST /api/session` with the right `Origin` first ends the session of the cookie that came with
+  it, whatever the answer is. If the login is refused, the answer also deletes the cookie. So after a
+  failed login, nobody is logged in in this browser. Only without a database, the old session stays in
+  it, but the browser forgets the cookie.
 - Every request must use one of our own names in `Host`. This stops other websites that point
   their name to this server.
 - Every change checks the session and the role again when it is saved, in one transaction with the
@@ -82,7 +86,7 @@ a temporary one. Both are in the audit log with `actor: null`.
 
 | Request | Body | Answer |
 |---|---|---|
-| `POST /api/session` | `{"username", "password"}` | 200 Session, sets the cookie |
+| `POST /api/session` | `{"username", "password"}` | 200 Session, sets the cookie. A refusal deletes it |
 | `GET /api/session` | | 200 Session, or 401 |
 | `DELETE /api/session` | | 204, deletes the cookie |
 | `PUT /api/me/password` | `{"current_password", "new_password"}` | 200 Session with a new cookie and a new CSRF token. All other sessions of the user end |
@@ -117,7 +121,7 @@ when they no longer count. The address comes from the proxy in front of the API.
       "name": "living_room",
       "status": "ok",
       "latest": {"measured_at": "2030-01-01T12:00:00Z", "temperature": 21.5, "humidity": 45.0, "battery": 87, "rssi": -66},
-      "climate": {"dew_point": 9.1, "absolute_humidity": 8.5, "surface_humidity": 61, "mould_risk": "low"},
+      "climate": {"dew_point": 9.1, "absolute_humidity": 8.5, "known_hours": 24, "damp_hours": 0, "surface_humidity": 61, "mould_risk": "low"},
       "heating": {"measured_at": "2030-01-01T12:00:00Z", "temperature": 22.1, "target_temperature": 21.0, "valve_position": 35, "status": "ok"},
       "lights": [
         {"name": "Ceiling", "measured_at": "2030-01-01T12:00:00Z", "reachable": true, "on": true, "brightness": 60, "status": "ok"}
@@ -153,10 +157,15 @@ those of the example. `open_ticket` is `null` without an open ticket.
 
 - `dew_point` in °C and `absolute_humidity` in g/m³ belong to `latest`, however old it is. Both are `null`
   without a reading. Air with a humidity of 0 % has no `dew_point` either.
-- `mould_risk` is `low`, `medium` (from 70 %) or `high` (from 80 %). It is an **estimate** from
-  `surface_humidity`, the humidity directly at an assumed cold spot of the wall, in whole %. This is an
-  average of the last 24 hours, in which each hour counts the same.
-- Both are `null` if fewer than 12 of these hours have a reading, or if the `status` is not `ok`.
+- The others are about the 24 hours before `server_time`. Later readings never count for them, also if
+  `latest` is one. `known_hours` is the number of these hours with a reading.
+- `surface_humidity` is an **estimate** of the humidity directly at a cold spot of the wall, in whole %. It is
+  an average, in which each hour counts the same. `damp_hours` is the number of hours in which it was 80 % or
+  more.
+- `mould_risk` is `high` from 80 % or 12 damp hours on, `medium` from 70 % or 6 damp hours on, and otherwise
+  `low`.
+- These three are `null` if `known_hours` is below 12. All four are `null` while the sensor is not `ok`, or if
+  the newest reading that counts is 10 minutes old or older.
 - This value never opens a ticket, and is not in the audit log.
 
 `heating` is what the thermostats of the room report, or `null` if there are none. This API cannot change
@@ -167,6 +176,7 @@ them.
 - `valve_position` is from 0 (closed) to 100 % (open). With several thermostats, it is the highest one. It is
   `null` if no thermostat has reported it.
 - `status` is `silent` if `measured_at` is 10 minutes old or older. Otherwise it is `ok`.
+- Values with a time in the future, from a clock that was wrong, are never here.
 - A room can have only heating. Then it has the `status` `no_data` and `latest` is `null`.
 - The heating never opens a ticket and does not change `climate`.
 
@@ -177,6 +187,7 @@ them, and it has no path for the older states.
 - `brightness` is from 1 to 100 %. It is `null` if the light is not on or cannot be dimmed.
 - `measured_at` is the time of the last message with this state, and not when the light was switched. `status`
   follows the same rule as for `heating`.
+- States with a time in the future, from a clock that was wrong, are never here.
 - A light that has been missing for a day while others reported is not in the list any more.
 - A room can have only lights. Then it has the `status` `no_data` and `latest` is `null`.
 - Lights never open a ticket.
@@ -297,7 +308,9 @@ to choose an assignee.
   arrive late. So it can go up without a new `version`. The closing stores it, and then it stays the
   same. After a reopening, it is calculated again from the first opening on, so also with the time in
   which the ticket was closed. If a ticket stays open for longer than the readings are kept, a high
-  value from the deleted ones is lost, except those that opened it.
+  value from the deleted ones is lost, except those that opened it. If somebody sets the clock back to
+  before the first reading that counted, it counts from then on. Readings that are marked as wrong do
+  not count, except those that opened the ticket.
 - Numbers go up, but some can be missing.
 - `version` starts at 1 and goes up by 1 with each request that changes the ticket, also with a
   comment. A change of several fields is one entry in `history`. A request that changes nothing
@@ -348,15 +361,16 @@ than all that were checked before, can open or close a ticket.
   count for the average and the series of later ones. Readings in the future wait until it is their
   time. If the clock was not set for an hour and they are still more than 5 minutes ahead, they are
   marked as wrong. Then no part of the API ever shows or counts them, also when their time comes. Only
-  a new reading with exactly the same time replaces them.
+  a reading with exactly the same time and other values replaces them, when that time is there.
 - **A wrong clock:** if somebody sets the clock back, the check waits until the time of the last
   checked reading comes again. If that takes longer, it goes on when the clock was not set for an
-  hour. Readings from later than the time at that moment are then marked as wrong too.
-- **A pause and a wrong clock:** if somebody sets the clock forward, the closing by a person moves with
-  it, so the pause stays as long as it was. If somebody sets the clock back and the closing would be
-  in the future, the pause starts again at that moment. So it never disappears, and never lasts longer
-  than 12 hours from then on. The worker must run to notice this. If it did not run when the clock was
-  set forward, the pause can end too early.
+  hour. Readings from later than the end of that hour are then marked as wrong too.
+  While old and new readings have the same times, for one hour at most, they open and close nothing.
+- **A pause and a wrong clock:** if the room was already dry since the closing, the pause is over and
+  stays over. Otherwise, if somebody sets the clock forward, the closing by a person moves with it, so
+  the pause stays as long as it was. If somebody sets the clock back, it lasts 12 hours from that moment
+  at most. So it never disappears, and never lasts longer than 12 hours from then on. The worker must
+  run to notice this. If it did not run when the clock was set forward, the pause can end too early.
 - Readings from before this function was installed do not create tickets. This is also true for rooms
   that become known later.
 
@@ -378,6 +392,8 @@ Details never contain passwords, tokens, network addresses, or the text of comme
 - `user.created` has `username` and `role`.
 - `user.changed` has `username` and `changes`, with the old and the new value of each field that
   is different: `{"username": "sam", "changes": {"role": ["resident", "admin"]}}`.
+- `logout` is also the entry if a login ends the session that this browser had, so it comes before
+  `login.succeeded` or `login.failed`.
 - `login.failed` has `actor: null`. If the user exists, `target` is the user and the details have
   `username`. Otherwise `target` is `null` and the details are empty, because people sometimes
   type their password into the wrong field.
