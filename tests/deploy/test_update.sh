@@ -332,6 +332,7 @@ test_old_port() {
     expect "it says so" says "The tables were already changed for the new version"
     follow "$(grep '^  ' "$(output)")"
     expect "the commands that it says lead back to the port" old_port_works
+    refuse "Docker has not created the folder of the proxy" test -e "$CHECKOUT/deploy/caddy"
     expect "there is no proxy" proxy_is_gone
     expect "the data is there" test "$(rooms)" = first
     rm "$BACKUPS"/before-update-*
