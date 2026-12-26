@@ -9,6 +9,7 @@ from home_control_room.server.migrate import (
     MigrationError,
     load_migrations,
     migrate,
+    missing_migrations,
     retire_old_role,
     set_up_roles,
 )
@@ -51,12 +52,20 @@ def test_each_file_runs_once(connection):
     assert tables(connection) == {"schema_migrations", "first", "second"}
 
 
-def test_failed_file_changes_nothing_and_keeps_the_ones_before(connection):
-    broken = Migration(2, "0002_broken.sql", SECOND.script + "SELECT broken;")
+def test_an_update_that_fails_changes_nothing(connection):
+    third = Migration(3, "0003_broken.sql", "SELECT broken;")
+    migrate(connection, [FIRST])
     with pytest.raises(psycopg.errors.UndefinedColumn):
-        migrate(connection, [FIRST, broken])
+        migrate(connection, [FIRST, SECOND, third])
     assert tables(connection) == {"schema_migrations", "first"}
     assert migrate(connection, [FIRST, SECOND]) == 1  # the lock is free again
+
+
+def test_asking_what_is_missing_changes_nothing(connection):
+    assert missing_migrations(connection, [FIRST, SECOND]) == [FIRST, SECOND]
+    assert tables(connection) == set()
+    migrate(connection, [FIRST])
+    assert missing_migrations(connection, [FIRST, SECOND]) == [SECOND]
 
 
 def test_changed_file_is_an_error(connection):
@@ -69,7 +78,7 @@ def test_changed_file_is_an_error(connection):
 
 def test_newer_database_is_an_error(connection):
     migrate(connection, [FIRST, SECOND])
-    with pytest.raises(MigrationError, match="the database has version 2"):
+    with pytest.raises(MigrationError, match="the database has tables of version 2"):
         migrate(connection, [FIRST])
 
 
@@ -148,7 +157,7 @@ def test_update_to_two_roles_keeps_the_data_and_takes_all_rights_from_the_old_on
 
 
 def test_command_migrates_with_the_settings_of_the_container(
-    database_url, monkeypatch, tmp_path, caplog
+    database_url, monkeypatch, tmp_path, caplog, capsys
 ):
     info = psycopg.conninfo.conninfo_to_dict(database_url)
     for variable, name in {
@@ -168,12 +177,17 @@ def test_command_migrates_with_the_settings_of_the_container(
     retired = []
     monkeypatch.setattr(migrate_module, "retire_old_role", retired.append)
     monkeypatch.setenv("HCR_DB_PASSWORD_FILE", str(tmp_path / "owner"))
-    assert migrate_module.main() == 0
+    latest = len(load_migrations())
+    assert migrate_module.main(["status"]) == 0
+    assert capsys.readouterr().out == f"0 {latest}\n"
+    assert migrate_module.main([]) == 0
     assert len(retired) == 1
+    assert migrate_module.main(["status"]) == 0
+    assert capsys.readouterr().out == f"{latest} 0\n"
     with psycopg.connect(database_url) as connection:
         assert tables(connection) >= {"rooms", "readings"}
     (tmp_path / "worker").unlink()
-    assert migrate_module.main() == 1
+    assert migrate_module.main([]) == 1
     assert "HCR_DB_WORKER_PASSWORD_FILE" in caplog.text
     # After an error, an older version may have to go on with its role.
     assert len(retired) == 1
