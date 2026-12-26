@@ -10,7 +10,7 @@ The main decisions are in [0002](0002-web-api.md). These came up while building.
 | A login attempt is counted before the password is checked, and removed if it was right | Many requests at the same time get no extra tries | Counting afterwards |
 | The attempt stores a hash of the user name | People type passwords into the wrong field | Plain text |
 | The CSRF token is calculated from the session token | Nothing more to store. It does not reveal the session token | A second random value in the database |
-| Changes by users wait for each other (a lock in the database) and check the session and role again (`sessions.change_by`) | Two admins cannot remove each other at the same time, and nobody saves a change after losing the right | Checking only at the start of a request |
+| Changes by users wait for each other (a lock in the database). `sessions.change_by` first takes all locks and then checks the session and role again | Two admins cannot remove each other at the same time, and nobody saves a change after losing the right | Checking only at the start of a request |
 | `audit.record` works only inside of a transaction | A change and its entry are saved together or not at all | A rule only in the documentation |
 | Normal functions with a small connection pool, no `async` for the database | Simple code, and enough for a home | Asynchronous database access |
 | The files of the web app are read into memory at the start | A request can only choose one of them, so no path leads to another file | Reading files by the path of the request |
@@ -28,13 +28,16 @@ owner of the tables, `hcr_owner`.
 
 | | `hcr_api`: API, `create-admin`, `reset-password` | `hcr_worker`: worker |
 |---|---|---|
-| Rooms | read, change the limits | read, add, note rejections and what is checked |
+| Rooms | read, change the limits | read, add without limits of its own, note rejections and what is checked |
 | Readings | read | read, add, delete, mark as wrong |
 | Users | read, add, change; not rename or delete | read only ID and shown name |
 | Sessions, failed logins | everything that a login needs | nothing |
 | Tickets | read, change | read, add, change; not the priority or the assignee |
-| History of the tickets | read, add | add, read without the comments |
-| Audit log | read, add | only add |
+| History of the tickets | read, add | add as the system, read without the comments |
+| Audit log | read, add | only add, as the system |
+
+"Add" is a right for single columns. All others get their value from the database, for example the time
+of a login or the status of a new ticket. A program that needs one more column needs a migration.
 
 Until version 4 of the database, both used the role `hcr_app`. It stays without a login and without
 rights, because older backups contain rights for it. PostgreSQL would refuse them without the role.
@@ -49,8 +52,8 @@ rights, because older backups contain rights for it. PostgreSQL would refuse the
   anyone lock the login of everyone for up to 15 minutes. Sessions keep working. A later proxy
   for HTTPS must pass on the real address, and only this proxy may be trusted.
 - The worker can delete all readings, open and close tickets, and add wrong entries to the audit log and
-  to the history of the tickets. The API can change all users and sessions, and also add wrong entries.
-  This is their work, so rights cannot prevent it.
+  to the history of the tickets, but not in the name of a person. The API can change all users and
+  sessions, and also add wrong entries. This is their work, so rights cannot prevent it.
 - If the update to two roles is interrupted, the programs of the old version may have no rights until it
   is repeated. Readings wait in the broker.
 - Someone who controls the database itself can remove the protection of the audit log.

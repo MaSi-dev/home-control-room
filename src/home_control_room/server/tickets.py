@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import psycopg
+from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -287,10 +288,16 @@ def _add_entry(
     them can have the same name.
     """
     changes = dict(changes or {})
+    columns = {"ticket_id": ticket["id"], "time": time or ticket["now"], "kind": kind}
+    columns["changes"] = Jsonb(changes)
+    if actor is not None:  # the role of the worker may not even name these columns
+        columns |= {"actor_id": actor, "text": text}
     connection.execute(
-        "INSERT INTO ticket_history (ticket_id, time, actor_id, kind, changes, text) "
-        "VALUES (%s, %s, %s, %s, %s, %s)",
-        [ticket["id"], time or ticket["now"], actor, kind, Jsonb(changes), text],
+        sql.SQL("INSERT INTO ticket_history ({}) VALUES ({})").format(
+            sql.SQL(", ").join(map(sql.Identifier, columns)),
+            sql.SQL(", ").join(map(sql.Placeholder, columns)),
+        ),
+        columns,
     )
     details = {"number": ticket["number"], "room": ticket["room"]}
     if changes:
