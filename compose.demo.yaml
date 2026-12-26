@@ -19,6 +19,21 @@ services:
     healthcheck: !override
       disable: true
 
+  # Invented heating values. This program contains the invented controller too, so it needs no files
+  # and no other network.
+  bosch-simulator:
+    extends:
+      file: compose.yaml
+      service: worker
+    command: [python, -m, home_control_room.collectors.bosch, --simulate]
+    environment: !override
+      HCR_MQTT_HOST: mqtt
+      HCR_MQTT_USERNAME: bosch
+      HCR_MQTT_PASSWORD_FILE: /run/secrets/mqtt_bosch_password
+    secrets: !override [mqtt_bosch_password]
+    depends_on: !override
+      worker: {condition: service_healthy}
+
   # Runs once. The setting HCR_DEMO must never appear in compose.yaml.
   demo-data:
     extends:

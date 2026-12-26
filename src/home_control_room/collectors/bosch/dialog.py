@@ -80,6 +80,9 @@ def pair(
             # Now the controller knows us. If something fails later, this must not be lost.
             save(folder, new)
             print("The controller has accepted us.")
+            if old:  # its key is deleted here, but a stolen copy would still work
+                print("It still knows our old name. Remove it in the Bosch app, under")
+                print(f"Management > Mobile devices: {old.client}")
         rooms = _read_rooms(Client(new, client_files(folder, new.client), port=port, root=root))
         new = replace(new, rooms=_choose_rooms(rooms, new.rooms, known_rooms))
         save(folder, new)

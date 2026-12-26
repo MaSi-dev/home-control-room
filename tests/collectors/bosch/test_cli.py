@@ -1,6 +1,7 @@
 """The real commands, as they run in the containers."""
 
 import json
+import logging
 import os
 import re
 import signal
@@ -15,6 +16,15 @@ from home_control_room.collectors.bosch import cli, dialog, pairing, settings
 from home_control_room.collectors.bosch.settings import Settings
 
 COMMAND = [sys.executable, "-m", "home_control_room.collectors.bosch"]
+
+
+@pytest.fixture(autouse=True)
+def log_level():
+    """The command changes the log level of our whole program, also for the tests after this one."""
+    logger = logging.getLogger("home_control_room")
+    before = logger.level
+    yield
+    logger.setLevel(before)
 
 
 @pytest.fixture

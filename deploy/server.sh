@@ -19,7 +19,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PROJECT=${COMPOSE_PROJECT_NAME:-home-control-room}
 SECRETS_DIR=$ROOT/secrets
 SECRETS=(db_owner_password db_api_password db_worker_password
-    mqtt_collector_password mqtt_worker_password)
+    mqtt_collector_password mqtt_worker_password mqtt_bosch_password)
 OLD_SECRETS=(db_app_password) # of older versions
 # All services that use the database, in the order of their start. The worker is the last one,
 # because the broker forgets each reading that it has stored. Until then, everything can be undone.
@@ -30,6 +30,8 @@ INSTALLED=$ROOT/data/installed
 # shellcheck source=deploy/collector-account.sh
 source "$ROOT/deploy/collector-account.sh"
 BROKER_UID=1883 # the user mosquitto in the container
+# shellcheck source=deploy/bosch.sh
+source "$ROOT/deploy/bosch.sh"
 
 DOCKER=(docker)
 COMPOSE_OPTIONS=() # see use_checkout and use_installed
@@ -43,6 +45,9 @@ Usage: deploy/server.sh COMMAND
   backup [FILE]              save the database, by default in data/backups/
   restore FILE [--yes]       replace the database by a backup, also to go back to an older version
   uninstall [--delete-data]  remove the server; keeps the data by default
+
+  pair-bosch                 read the thermostats of a Bosch controller, or choose its rooms again
+  unpair-bosch               stop this, and delete the key
 
   create-admin               create the first user of the web app
   reset-password USERNAME    give a user a temporary password
@@ -79,7 +84,9 @@ find_docker() {
 }
 
 compose() {
-    "${DOCKER[@]}" compose --progress quiet --project-name "$PROJECT" "${COMPOSE_OPTIONS[@]}" "$@"
+    local options=("${COMPOSE_OPTIONS[@]}")
+    if bosch_is_paired; then options+=(--profile bosch); fi
+    "${DOCKER[@]}" compose --progress quiet --project-name "$PROJECT" "${options[@]}" "$@"
 }
 
 # start_services [OPTION...] SERVICE...   start them and wait until they are healthy
@@ -204,6 +211,7 @@ prepare_version() {
     check_space "$(docker_folder)" 1000000000
     build
     check_port
+    check_bosch
     use_installed
     start_services db
     use_checkout
@@ -214,6 +222,7 @@ start_version() {
     local program
     # Always new, because Docker does not notice changes in deploy/mosquitto.
     start_services --force-recreate mqtt
+    start_bosch
     for program in "${PROGRAMS[@]}"; do
         compose run --rm -T --no-deps "$program" \
             python -m home_control_room.server.self_test "$program" ||
@@ -545,6 +554,7 @@ uninstall() {
     only_one_at_a_time
     find_docker
     use_installed
+    if [[ -n $delete_data ]]; then remove_bosch || true; fi
 
     if sudo test -e "$SERVER_SETTINGS"; then
         sudo rm -f "${SERVER_SETTINGS:?}" "${SERVER_PASSWORD:?}"
@@ -618,12 +628,13 @@ demo() {
     remove_remains
     compose run --rm -T --no-deps demo-data ||
         fail "no invented data. If this demo is from an older version, run demo-stop first."
-    compose up --detach --no-deps simulator
+    compose up --detach --no-deps simulator bosch-simulator
     echo "Waiting for the first readings"
     end=$((SECONDS + 30))
     # The history ends a minute before it was created.
     until [[ $(query --tuples-only --no-align --command="
-        SELECT count(*) FROM hcr.readings WHERE measured_at > now() - interval '20 seconds'") != 0 ]]; do
+        SELECT EXISTS (SELECT FROM hcr.readings WHERE measured_at > now() - interval '20 seconds')
+            AND EXISTS (SELECT FROM hcr.heating_readings)") == t ]]; do
         ((SECONDS < end)) || fail "no readings arrive."
         sleep 1
     done
@@ -654,6 +665,8 @@ status) status ;;
 backup) backup "$@" ;;
 restore) restore "$@" ;;
 uninstall) uninstall "$@" ;;
+pair-bosch) pair_bosch ;;
+unpair-bosch) unpair_bosch ;;
 create-admin) manage_users create-admin ;;
 reset-password)
     [[ $# == 1 ]] || fail "which user? Example: deploy/server.sh reset-password alex"

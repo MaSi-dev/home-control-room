@@ -294,12 +294,13 @@ def test_change_the_rooms_without_a_new_pairing(controller, pair):
     assert len(controller.clients) == 1
 
 
-def test_a_new_pairing_replaces_the_old_key_and_keeps_the_rooms(controller, pair):
+def test_a_new_pairing_replaces_the_old_key_and_keeps_the_rooms(controller, pair, capsys):
     pair(*NEW, "attic", "", "")
     old = settings.load(pair.folder)
     questions = pair("n", *NEW, "", "", "")
     new = settings.load(pair.folder)
     assert new.client != old.client
+    assert f"Mobile devices: {old.client}" in capsys.readouterr().out
     assert files(pair.folder) == [f"{new.client}.crt", f"{new.client}.key", "settings.json"]
     assert questions[-3] == "  Schlafzimmer [attic]: "
 
