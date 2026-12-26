@@ -131,10 +131,12 @@ test_failed_update_with_new_tables() {
     expect "it says so" says "The tables were already changed for the new version"
     refuse "a second attempt also fails" quietly script install
     expect "and also says it" says "The tables were already changed for the new version"
+    cp "$(output)" "$WORK/advice"
+    expect "the new data can still be saved" quietly script backup "$BACKUPS/failed-update.tar.gz"
 
     echo "== Back to the old version"
     local commands
-    commands=$(grep -E '^  (git switch|deploy/server.sh)' "$(output)")
+    commands=$(grep -E '^  (git switch|deploy/server.sh)' "$WORK/advice")
     expect "it says which commands lead back" test "$(wc -l <<<"$commands")" = 2
     repair_worker
     reading test_waiting 1 | publish
@@ -164,7 +166,8 @@ test_update_and_way_back() {
     refuse "it also refuses a backup of the new version" \
         quietly script restore "$BACKUPS/new.tar.gz" --yes
     expect "it says why" says "Install a newer version of the server"
-    expect "the new version runs again" running
+    expect "it noticed this before it changed anything" says "Nothing was changed."
+    expect "the new version still runs" running
     expect "with its data" test "$(rooms)" = "before_update first new_version test_waiting"
     expect "go back" quietly script restore "$(compgen -G "$BACKUPS/before-update-*")" --yes
     expect "the old version runs" running

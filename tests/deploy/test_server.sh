@@ -385,7 +385,9 @@ test_backup() {
     in_docker rm --force "$(container worker)" "$(container api)" "$(container db)" >/dev/null
     in_docker volume rm "${PROJECT}_db-data" >/dev/null
     quietly script install
-    expect "a new database is empty" test "$(query "SELECT count(*) FROM readings")" = 0
+    # The collector may already have sent a new reading.
+    expect "a new database is empty" test \
+        "$(query "SELECT count(*) FROM rooms WHERE name LIKE 'test%'")" = 0
     in_docker stop "$(container worker)" >/dev/null
     reading test_meanwhile 1 | publish
     refuse "without the backup, nobody can log in" log_in "$ADDRESS" alex "$TEMPORARY_PASSWORD"

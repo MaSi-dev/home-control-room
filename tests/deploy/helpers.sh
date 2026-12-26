@@ -17,7 +17,7 @@ CHECKOUT=$WORK/checkout
 DOCKER=(docker)
 docker version >/dev/null 2>&1 || DOCKER=(sudo docker)
 
-passed() { echo "ok: $*"; }
+passed() { echo "ok: $* ($SECONDS s)"; }
 failed() {
     echo "FAILED: $*" >&2
     in_docker logs --tail 15 "$(container worker)" >&2 || true

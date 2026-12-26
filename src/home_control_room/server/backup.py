@@ -311,6 +311,7 @@ class BackupFile:
             if entry.size > MAX_MANIFEST:
                 raise ValueError
             self.manifest = Manifest.from_json(self._archive.extractfile(entry).read())
+        check_history(self.manifest.migrations, load_migrations(), of="the backup")
 
     def _next(self, name: str) -> tarfile.TarInfo:
         entry = self._archive.next()
@@ -347,7 +348,7 @@ class BackupFile:
 
 
 def check(file: io.BufferedReader) -> Manifest:
-    """Read the whole file. This does not know yet whether the tables fit to our version."""
+    """Read the whole file. Only `load` notices whether it has the right tables and columns."""
     backup = BackupFile(file)
     for _, content in backup.tables():
         for _ in content:
@@ -365,7 +366,6 @@ def load(
     backup = BackupFile(file)
     manifest = backup.manifest
     migrations = load_migrations()
-    check_history(manifest.migrations, migrations, of="the backup")
     set_up_roles(connection, passwords)
     migrate(connection, migrations[: len(manifest.migrations)])
 

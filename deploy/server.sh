@@ -154,7 +154,7 @@ rename_databases() {
 undo_replacement() {
     local replaced
     compose up --detach --wait --no-deps db && replaced=$(replaced_databases) || return 1
-    if [[ $replaced != *"$REPLACED"* ]]; then return; fi
+    if [[ $replaced != *"$REPLACED"* ]]; then return 0; fi
     echo "Going back to the data from before"
     compose stop "${PROGRAMS[@]}" || return 1
     admin_query --command="SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
@@ -263,12 +263,12 @@ return_to_installed() {
     local services backup
     if [[ ! -d $INSTALLED ]]; then
         echo "The server is not running. Solve the problem and run: deploy/server.sh install"
-        return
+        return 0
     fi
     use_installed
     if ! compose up --detach --wait --no-deps db; then
         echo "The database does not start. Its data is still there."
-        return
+        return 0
     fi
     if [[ $(tables_version) == $(<"$INSTALLED/tables") ]]; then
         # Without `migrate`, which only runs once.
@@ -279,7 +279,7 @@ return_to_installed() {
         else
             echo "The data is unchanged, but the version from before does not start either."
         fi
-        return
+        return 0
     fi
     backup=$(find "$BACKUPS" -name 'before-update-*.tar.gz' 2>/dev/null | sort | tail -n 1)
     cat <<TEXT
@@ -298,13 +298,14 @@ CHANGING=  # the containers are not those of data/installed/
 RESTORING= # hcr_restore may exist
 REPLACED=  # the name that the real database gets during a restore
 
+# In a trap, a `return` without a number returns the error from before the trap.
 clean_up() {
     trap '' INT TERM HUP
     if [[ -n $UNFINISHED_BACKUP ]]; then rm -f "${UNFINISHED_BACKUP:?}"; fi
     if [[ -n $REPLACED ]] && ! undo_replacement; then
         echo "This failed. The data from before is still there, in the database $REPLACED or hcr."
         echo "Solve the problem and run: deploy/server.sh install"
-        return
+        return 0
     fi
     if [[ -n $RESTORING ]]; then remove_unfinished_restore || true; fi
     if [[ -n $CHANGING ]]; then return_to_installed || true; fi
@@ -484,6 +485,8 @@ backup() {
     find_docker
     use_installed
     start_services db
+    # After a failed update, only the new version can read the tables.
+    if [[ -d $INSTALLED && $(tables_version) != $(<"$INSTALLED/tables") ]]; then use_checkout; fi
     write_backup "${1:-$BACKUPS/$(date +%Y%m%d-%H%M%S).tar.gz}"
 }
 

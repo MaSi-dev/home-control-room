@@ -243,6 +243,7 @@ def test_defaults_that_are_data_are_saved():
 
 
 def refused(connection, data, reason):
+    """Loading fails. `reason` is a part of the message, which this returns."""
     with pytest.raises((BackupError, MigrationError), match=reason) as error:
         backup.load(connection, opened(data), PASSWORDS)
     return str(error.value)
@@ -347,6 +348,8 @@ def test_backups_of_newer_and_of_other_versions_are_refused(filled, empty, monke
         migrate(filled, [*OURS, newer])
         data = saved(filled)
     refused(empty, data, f"the backup has tables of version {len(OURS) + 1}.*newer")
+    with pytest.raises(MigrationError, match="the backup has tables of version"):
+        backup.check(opened(data))
     with pytest.raises(MigrationError, match="the database has tables of version"):
         saved(filled)  # it is not saved in a way that nobody can read either
 

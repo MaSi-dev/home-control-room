@@ -37,7 +37,7 @@ owner of the tables, `hcr_owner`.
 | Audit log | read, add | only add |
 
 Until version 4 of the database, both used the role `hcr_app`. It stays without a login and without
-rights, because older backups contain rights for it. PostgreSQL would refuse them without the role.
+rights, because the first migrations give it rights. PostgreSQL would refuse them without the role.
 
 ## Known limits
 
@@ -51,6 +51,4 @@ rights, because older backups contain rights for it. PostgreSQL would refuse the
 - The worker can delete all readings, open and close tickets, and add wrong entries to the audit log and
   to the history of the tickets. The API can change all users and sessions, and also add wrong entries.
   This is their work, so rights cannot prevent it.
-- If the update to two roles is interrupted, the programs of the old version may have no rights until it
-  is repeated. Readings wait in the broker.
 - Someone who controls the database itself can remove the protection of the audit log.
