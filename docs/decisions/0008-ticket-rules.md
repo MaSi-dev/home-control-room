@@ -22,16 +22,9 @@ This replaces some points of [0006](0006-humidity-tickets.md). The exact rules a
 | The plain average of the readings | Easy to understand and to check. The collector sends one per minute | An average weighted by time |
 | Enough readings: no 10 minutes without one, and one in at least half of the minutes | 10 minutes is also when a sensor counts as silent | A fixed number of readings |
 | The sum of the last `minutes` moves along, with exact decimal numbers | A long backlog stays fast, and an average of exactly 65 % is not above it | Add everything up for each reading |
-| Whether the room was dry since the closing is read from the stored readings. Only a correction of the clock stores the answer | Right after an interruption too, and nothing can contradict it | Always store a mark |
+| Whether the room was dry since the closing is read from the stored readings | Right after an interruption too, and nothing can contradict it | Store a mark |
 | The room remembers when a person last closed or reopened a ticket. A closing by the system deletes this | The order counts. With a wrong clock, an older closing can have a later time | Look for the latest time in the history |
-| The room also remembers the end of the pause. If the clock is set forward, both times move with it. If it is set back, the pause ends 12 hours later at most | The 12 hours neither disappear nor get longer than from then on | Only trust the times |
-| When the clock was set, the worker first looks whether the room was dry since the closing. If it was, the pause is over and stays over | Afterwards, the times of the closing and of the readings do not fit together any more | Look again later. A closing that moved would then be later than the dry readings |
-| If a stored reading has a later time than a closing, it is from before it | This happens after the clock was set back. Dry readings from before the closing must not end the pause | Compare only the times |
-| After the clock was set back, up to about one hour of old readings has the same times as the new ones. They open and close no ticket | Humid readings from before the closing would open a ticket in a dry room | Use the mixed readings |
-| If the clock is set back to before the first reading that counts for a ticket, its highest humidity counts from then on. `opened_at` stays | Otherwise no new value would count until the wrong time comes | Change `opened_at`. It is in the history |
-| Two moments count when the readings with a wrong time are marked, see [0006](0006-humidity-tickets.md). Readings are right from the first moment on in which the clock could be trusted. What a person did is right until the marking itself, which can work much later | A closing or a reopening in between keeps its time, and all readings since the first moment count for the pause, the average and the highest humidity | One moment for everything. Real dry readings or a real closing would be lost |
-| After the clock was set, these times are corrected before the next reading is stored | Afterwards nobody can tell old and new readings with the same times apart | Together with the check of the rooms |
-| The highest humidity from the opening stays, also if its readings are marked as wrong later. Later values count only while their readings are not marked | The humidity was real, only its time was wrong, and it is the reason for the ticket | Set it back |
+| After the clock was set, the check of all rooms begins again: the pause is over, and only new readings count. An open ticket keeps its highest humidity. The same happens to a room with wrong times when they are marked an hour later, see [0006](0006-humidity-tickets.md) | One simple rule. It is rare, and every room still gets its tickets and closes them | Correct each time. This was tried, and had more and more special cases |
 | After the first dry reading, the average begins again with it | Otherwise the humid time before would open a ticket as soon as somebody opens the window | All readings after the closing |
 | Dry means below the current limit for closing | As for all rules, the current limits count | The limits in the ticket |
 | The pause ends when the system closed a later ticket | Then the room was dry for 30 minutes | Always look at the last person |
@@ -69,22 +62,10 @@ time of 60 minutes for the bathroom, the ten minutes with a wide open window do 
 - A sensor that sends only every third minute never opens a ticket, but it can close one.
 - If a person closes or reopens a ticket while the worker is stopped, readings from before that open and
   close nothing any more.
-- The worker must run to notice that the clock was set. If the computer starts with a clock that is
-  behind, a person closes a ticket, and the clock is set forward while the worker does not run, the
-  pause can end too early. The same is true if the computer starts again between the closing and the
-  correction of the clock.
-- If the clock is set back while the worker does not run, it notices this only after an hour, from the
-  times that are then in the future. Until then, the highest humidity of an open ticket can be too low,
-  and old readings of the same times can still count for the average.
-  If a person closed the ticket with the wrong clock, and this time comes before a late marking, only
-  dry readings from after it end the pause.
-- If the times cannot be corrected at once, for example because a room is locked, the worker tries again
-  each minute and stores readings in the meantime. Such a dry reading or high value can be lost.
-- After the clock was set back, a room with old readings of the same times needs new ones for its next
-  ticket. So this can open up to about an hour and a half later.
-- If the clock is set back, the room was more humid before the ticket than since its opening, and these
-  times come again, new values count for the highest humidity only after them. Nobody could tell the
-  two apart. This lasts one hour at most.
+- After the clock was set, a ticket can open too early, because the pause is over, or up to about an hour
+  and a half late. An open ticket can also close that late.
+- After the clock was set back, old and new readings of the next hour have the same times. A high value
+  from this time can be missing in the highest humidity of a ticket.
 - If a ticket stays open for longer than the readings are kept, a high value from the deleted readings
   is lost, except those that opened it.
 - With a longer time after a change of the limits, the average can include a time in which there already

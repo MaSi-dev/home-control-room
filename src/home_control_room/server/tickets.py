@@ -64,16 +64,6 @@ _CLOSING = f"""
     highest_humidity = {_HIGHEST_UNTIL.format("%(time)s")}
 """
 
-# If the clock was set back, a room can have older readings with a later time than a closing. All
-# dry readings after the result are really newer.
-AFTER_OLD_ONES = """
-    greatest({0}, (
-        SELECT max(measured_at) FROM readings
-        WHERE room_id = rooms.id AND measured_at > {0} AND NOT clock_was_wrong
-            AND humidity < humidity_close_below
-    ))
-"""
-
 # In the audit log, an entry of the history has the name `ticket.` and this.
 _ACTIONS = {
     "opened": "opened",
@@ -342,13 +332,12 @@ def _reset_room(
 ) -> None:
     """Note when a person closed or reopened the ticket, or None if the system closed it.
 
-    The room is locked. So the last one who did something counts, also if the clock was wrong.
+    The room is locked. So the last one who did something counts, also if the clock was wrong. The
+    time never moves back, because after a correction of the clock, it can be later than now.
     """
-    reset_at = "%(time)s::timestamptz"
-    if paused_until is not None:  # only then, a dry reading changes something
-        reset_at = AFTER_OLD_ONES.format(reset_at)
     connection.execute(
-        f"UPDATE rooms SET humidity_reset_at = {reset_at}, "  # noqa: S608
+        "UPDATE rooms SET humidity_reset_at = CASE WHEN %(time)s::timestamptz IS NOT NULL "
+        "THEN greatest(%(time)s, humidity_reset_at) END, "
         "humidity_paused_until = %(paused_until)s WHERE id = %(room)s",
         {"time": time, "paused_until": paused_until, "room": ticket["room_id"]},
     )
