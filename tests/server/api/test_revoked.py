@@ -40,6 +40,9 @@ LOST_SESSION = {
     "DELETE FROM sessions": NO_SESSION,
     "UPDATE sessions SET created_at = now() - interval '31 days'": NO_SESSION,
     "UPDATE sessions SET last_used_at = now() - interval '8 days'": NO_SESSION,
+    # It was still valid when the request began to wait, but no longer when it goes on.
+    "UPDATE sessions SET created_at = clock_timestamp() - interval '30 days'": NO_SESSION,
+    "UPDATE sessions SET last_used_at = clock_timestamp() - interval '7 days'": NO_SESSION,
 }
 LOST_RIGHT = {
     "UPDATE users SET active = false": NO_SESSION,

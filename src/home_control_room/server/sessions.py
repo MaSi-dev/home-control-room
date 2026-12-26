@@ -25,7 +25,12 @@ USE_STEP = timedelta(minutes=10)
 # Any fixed number, different from the other locks. See `lock`.
 LOCK = 4_872_115
 
-_ALIVE = "created_at > now() - %(max_age)s AND last_used_at > now() - %(max_idle)s"
+# Not now(), here and in all other queries: that is the begin of the transaction, which can be long
+# ago after waiting for a lock.
+_ALIVE = """
+    created_at > statement_timestamp() - %(max_age)s
+    AND last_used_at > statement_timestamp() - %(max_idle)s
+"""
 _LIFETIME = {"max_age": MAX_AGE, "max_idle": MAX_IDLE}
 
 
@@ -69,8 +74,8 @@ def use(connection: psycopg.Connection, token: str) -> User | None:
     user = find(connection, token)
     if user is not None:
         connection.execute(
-            "UPDATE sessions SET last_used_at = now() "
-            "WHERE token_hash = %(hash)s AND last_used_at < now() - %(step)s",
+            "UPDATE sessions SET last_used_at = statement_timestamp() "
+            "WHERE token_hash = %(hash)s AND last_used_at < statement_timestamp() - %(step)s",
             {"hash": _hash(token), "step": USE_STEP},
         )
     return user
