@@ -410,6 +410,8 @@ remove_remains() {
 # Versions that are not in use, with their images.
 remove_other_versions() {
     local folder name image
+    # Without an answer, nobody knows whether a container still needs one of the folders.
+    "${DOCKER[@]}" version >/dev/null 2>&1 || return 0
     for folder in "$VERSIONS"/*/; do
         name=$(basename "$folder")
         image=$PROJECT-server:$name

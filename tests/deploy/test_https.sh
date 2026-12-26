@@ -349,6 +349,8 @@ test_interrupted_replacement() {
     expect "Docker does not run" test -e "$WORK/stopped"
     refuse "really" quietly in_docker ps
     expect "the old authority is still the right one" test "$(fingerprint)" = "$first"
+    expect "the containers of the new version still have their files" \
+        test "$(find "$CHECKOUT/data/versions" -name mosquitto.conf | wc -l)" = 2
     sudo systemctl start docker.service
     refuse "the web app is closed" trusted_with "$old"
     expect "install repairs it" quietly script install
