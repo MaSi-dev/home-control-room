@@ -15,7 +15,8 @@ for 30 minutes, with limits per room. The exact rules are in
 | After the clock was set back, the check waits. When the clock was not set for an hour, the worker marks all readings from the future as wrong and goes on | At first, nobody can know which time is wrong. After a start without network, it is often the new one, and is soon corrected | A fixed limit in minutes, or deleting the readings |
 | The same happens to readings that are more than 5 minutes ahead, also if the clock was never set back | The worker stores them while it does not trust the clock, see [0001](0001-storage.md). They must not open a ticket when their time really comes | Refusing them, which could lose right readings |
 | All of them are marked in one transaction, before any room is checked. For 50 000 readings, this takes 0.2 seconds on the test machine | After an interruption, the rest could become the past and open a ticket | Small steps |
-| Marked readings are never shown or counted, also not in the charts. A real reading with the same time replaces a marked one | A wrong value must not look like the current one, or hide a real one | Showing them with a mark |
+| "From the future" means later than the first moment in which the clock was not set for an hour. This moment stays the same if the marking fails, or if the database is down then, and works only later. The worker remembers what it has stored since, and does not mark it | Otherwise the time of some wrong readings comes before the next try, and they look real | The time of each try |
+| Marked readings are never shown or counted, also not in the charts. Only a real reading with the same time replaces a marked one: its time must not be in the future, and its values must be different | A wrong value must not look like the current one, or hide a real one. The same values are only the same message again, which the broker may send at any time | Showing them with a mark, or replacing them with every message |
 | A room with old readings that were not checked keeps them | Deleting could remove a series before it opened a ticket | Delete them anyway |
 | The highest humidity is read again once, when the ticket opens and when it closes | It includes older parts of the series and late readings | Read all readings of the ticket each minute |
 | A gap of 10 minutes ends a series, as for a silent sensor | Nobody knows what happened in the gap | Assume that nothing changed |
@@ -48,6 +49,10 @@ for 30 minutes, with limits per room. The exact rules are in
   the worker has run for an hour with a steady clock. If it stops before, and starts again only when
   the time of these readings is over, they look like normal ones. The same is true for readings that
   are less than an hour ahead when the clock is corrected.
+- Wrong messages that were never stored before, for example because the database was down, look real
+  if they arrive only when their time is over.
+- If a real reading has the same time and the same values as a marked one, it counts as the same message
+  and stays marked.
 - After the clock was set back, a warning about a suspicious sensor from the wrong time can hide new
   warnings, for up to an hour.
 - Tickets from a time in which the clock was wrong keep their wrong times. If such a ticket is still

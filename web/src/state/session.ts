@@ -1,5 +1,6 @@
 import { ApiError, createClient, type FailureCode, type SessionChange } from "../api/client.ts";
 import type { Session, SessionUser } from "../api/types.ts";
+import { alone } from "../lib/alone.ts";
 import { breaks, startBreak } from "../lib/breaks.ts";
 import { startPolling } from "../lib/poll.ts";
 import { replaceRoute, scrollPositions } from "../lib/router.ts";
@@ -37,6 +38,7 @@ export function personOf({ id, role }: SessionUser): string {
 
 export const api = createClient({
   fetch: (input, init) => fetch(input, init),
+  alone,
   period: breaks.get,
   onSession(session, expired) {
     if (session) {

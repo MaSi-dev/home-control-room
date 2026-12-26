@@ -178,10 +178,21 @@ export class MockApi {
   /** For tests that do not test the login itself. Returns the value of the cookie. */
   openSession(name: keyof typeof LOGINS): string {
     const user = this.#users.find((one) => one.username === LOGINS[name].username) as Account;
+    return this.#startSession(user).token;
+  }
+
+  #startSession(user: Account) {
     const token = randomUUID();
     const time = this.now();
-    this.#sessions.set(token, { user: user.id, csrf: randomUUID(), created: time, used: time });
-    return token;
+    const session = { user: user.id, csrf: randomUUID(), created: time, used: time };
+    this.#sessions.set(token, session);
+    return {
+      token,
+      answer: {
+        body: sessionBody(user, session),
+        headers: { "Set-Cookie": cookie(token, 30 * DAY) },
+      },
+    };
   }
 
   endAllSessions() {
@@ -222,7 +233,7 @@ export class MockApi {
     if (method !== "GET" && request.headers.get("Origin") !== url.origin) {
       throw new Refusal(403, "csrf");
     }
-    if (route === "POST /session") return this.#login(await readBody(request, LOGIN));
+    if (route === "POST /session") return this.#login(request, await readBody(request, LOGIN));
 
     const { user, session, token } = this.#whoIs(request);
     if (method !== "GET" && request.headers.get("X-CSRF-Token") !== session.csrf) {
@@ -241,10 +252,9 @@ export class MockApi {
       if (body[field] === user.password) throw invalid({ [field]: "invalid" });
       user.password = body.new_password;
       user.must_change_password = false;
-      this.#endSessions(user.id, token);
-      session.csrf = randomUUID();
+      this.#endSessions(user.id);
       this.#log(user, "password.changed", `user:${user.id}`);
-      return { body: sessionBody(user, session) };
+      return this.#startSession(user).answer; // a new cookie, also for the same person
     }
     if (user.must_change_password) throw new Refusal(403, "password_change_required");
 
@@ -294,7 +304,7 @@ export class MockApi {
     throw new Refusal(404, "not_found");
   }
 
-  #login(body: { username: string; password: string }): Answer {
+  #login(request: Request, body: { username: string; password: string }): Answer {
     const time = this.now();
     const name = body.username.toLowerCase();
     const recent = this.#failedLogins.filter(
@@ -312,20 +322,14 @@ export class MockApi {
       else this.#log(null, "login.failed", null);
       throw new Refusal(401, "wrong_login");
     }
-    const token = randomUUID();
-    const session = { user: user.id, csrf: randomUUID(), created: time, used: time };
-    this.#sessions.set(token, session);
+    this.#sessions.delete(tokenOf(request)); // the browser forgets it
     user.last_login_at = iso(time);
     this.#log(user, "login.succeeded", `user:${user.id}`);
-    return {
-      body: sessionBody(user, session),
-      headers: { "Set-Cookie": cookie(token, 30 * DAY) },
-    };
+    return this.#startSession(user).answer;
   }
 
   #whoIs(request: Request) {
-    const cookies = request.headers.get("Cookie") ?? "";
-    const token = new RegExp(`(?:^|; )${COOKIE}=([^;]+)`).exec(cookies)?.[1] ?? "";
+    const token = tokenOf(request);
     const session = this.#sessions.get(token);
     const time = this.now();
     const alive = session && time - session.used < 7 * DAY && time - session.created < 30 * DAY;
@@ -493,9 +497,9 @@ export class MockApi {
     return page(this.#audit, query);
   }
 
-  #endSessions(user: number, except?: string) {
+  #endSessions(user: number) {
     for (const [token, session] of this.#sessions) {
-      if (session.user === user && token !== except) this.#sessions.delete(token);
+      if (session.user === user) this.#sessions.delete(token);
     }
   }
 
@@ -571,6 +575,11 @@ const COMMON_HEADERS = { "Content-Type": "application/json", "Cache-Control": "n
 
 function cookie(value: string, age: number): string {
   return `${COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${age / 1000}`;
+}
+
+function tokenOf(request: Request): string {
+  const cookies = request.headers.get("Cookie") ?? "";
+  return new RegExp(`(?:^|; )${COOKIE}=([^;]+)`).exec(cookies)?.[1] ?? "";
 }
 
 async function readBody<Body>(request: Request, shape: Shape<Body>): Promise<Body>;

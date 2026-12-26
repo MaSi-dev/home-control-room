@@ -280,11 +280,11 @@ than all that were checked before, can open or close a ticket.
 - **Late readings**, from a time that was already checked, do not open or close a ticket. They only
   count as the beginning of a series. Readings in the future wait until it is their time. If the
   clock was not set for an hour and they are still more than 5 minutes ahead, they are marked as
-  wrong. Then no part of the API ever shows or counts them, also when their time comes. Only a new
-  reading with exactly the same time replaces them.
+  wrong. Then no part of the API ever shows or counts them, also when their time comes. Only a
+  reading with exactly the same time and other values replaces them, when that time is there.
 - **A wrong clock:** if somebody sets the clock back, the check waits until the time of the last
   checked reading comes again. If that takes longer, it goes on when the clock was not set for an
-  hour. Readings from later than the time at that moment are then marked as wrong too.
+  hour. Readings from later than the end of that hour are then marked as wrong too.
 - Readings from before this function was installed do not create tickets. This is also true for rooms
   that become known later.
 

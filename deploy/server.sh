@@ -457,6 +457,9 @@ manage_users() {
     compose run --rm --no-deps api python -m home_control_room.server.admin "$@" <&3
 }
 
+# For queries of readings, as in the web app: a clock can be wrong.
+NOT_WRONG="NOT clock_was_wrong AND measured_at <= now() + interval '5 minutes'"
+
 status() {
     require_installation
     find_docker
@@ -465,7 +468,7 @@ status() {
     echo
     query --tuples-only --no-align --command="
         SELECT count(*) || ' readings, the newest one from ' || coalesce(max(measured_at)::text, '-')
-        FROM hcr.readings WHERE NOT clock_was_wrong" || fail "the database does not answer."
+        FROM hcr.readings WHERE $NOT_WRONG" || fail "the database does not answer."
 }
 
 # write_backup FILE   save the database and read the file again
@@ -629,7 +632,8 @@ demo() {
     done
     query --command="
         SELECT DISTINCT ON (name) name AS room, temperature, humidity, measured_at
-        FROM hcr.readings JOIN hcr.rooms ON rooms.id = room_id ORDER BY name, measured_at DESC"
+        FROM hcr.readings JOIN hcr.rooms ON rooms.id = room_id
+        WHERE $NOT_WRONG ORDER BY name, measured_at DESC"
     echo "The demo is running with invented data."
     if [[ -z $quiet ]]; then demo_logins; fi
     echo "Show the logins with: deploy/server.sh demo-logins"
