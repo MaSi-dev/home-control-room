@@ -350,6 +350,21 @@ from home_control_room.server.store import ReadingStore
 with psycopg.connect(**connection_options(os.environ)) as connection:
     ReadingStore(connection).delete_older_than(datetime.now(UTC) - timedelta(days=365))'
     expect "readings older than 365 days are deleted" stored test_old 15
+
+    # Clocks may differ by a few minutes. Everything later comes from a wrong clock.
+    query "INSERT INTO rooms (name) VALUES ('test_clock');
+        INSERT INTO readings SELECT id, date_trunc('minute', now()) + time, 20, 50, 90, -60
+        FROM rooms, unnest(ARRAY[interval '4 minutes', '7 minutes', '1 day']) AS time
+        WHERE name = 'test_clock';
+        UPDATE readings SET clock_was_wrong = true WHERE measured_at > now() + interval '12 hours'"
+    expect "the status shows no reading from tomorrow" newest_in_status_is "$(query "
+        SELECT min(measured_at) FROM readings JOIN rooms ON rooms.id = room_id
+        WHERE name = 'test_clock'")"
+    query "DELETE FROM readings USING rooms WHERE id = room_id AND name = 'test_clock';
+        DELETE FROM rooms WHERE name = 'test_clock'"
+}
+newest_in_status_is() {
+    quietly script status && grep -q " readings, the newest one from $1\$" "$(output)"
 }
 
 test_backup() {

@@ -269,7 +269,9 @@ to choose an assignee.
   arrive late. So it can go up without a new `version`. The closing stores it, and then it stays the
   same. After a reopening, it is calculated again from the first opening on, so also with the time in
   which the ticket was closed. If a ticket stays open for longer than the readings are kept, a high
-  value from the deleted ones is lost, except those that opened it.
+  value from the deleted ones is lost, except those that opened it. If somebody sets the clock back to
+  before the first reading that counted, it counts from then on. Readings that are marked as wrong do
+  not count, except those that opened the ticket.
 - Numbers go up, but some can be missing.
 - `version` starts at 1 and goes up by 1 with each request that changes the ticket, also with a
   comment. A change of several fields is one entry in `history`. A request that changes nothing
@@ -320,15 +322,16 @@ than all that were checked before, can open or close a ticket.
   count for the average and the series of later ones. Readings in the future wait until it is their
   time. If the clock was not set for an hour and they are still more than 5 minutes ahead, they are
   marked as wrong. Then no part of the API ever shows or counts them, also when their time comes. Only
-  a new reading with exactly the same time replaces them.
+  a reading with exactly the same time and other values replaces them, when that time is there.
 - **A wrong clock:** if somebody sets the clock back, the check waits until the time of the last
   checked reading comes again. If that takes longer, it goes on when the clock was not set for an
-  hour. Readings from later than the time at that moment are then marked as wrong too.
-- **A pause and a wrong clock:** if somebody sets the clock forward, the closing by a person moves with
-  it, so the pause stays as long as it was. If somebody sets the clock back and the closing would be
-  in the future, the pause starts again at that moment. So it never disappears, and never lasts longer
-  than 12 hours from then on. The worker must run to notice this. If it did not run when the clock was
-  set forward, the pause can end too early.
+  hour. Readings from later than the end of that hour are then marked as wrong too.
+  While old and new readings have the same times, for one hour at most, they open and close nothing.
+- **A pause and a wrong clock:** if the room was already dry since the closing, the pause is over and
+  stays over. Otherwise, if somebody sets the clock forward, the closing by a person moves with it, so
+  the pause stays as long as it was. If somebody sets the clock back, it lasts 12 hours from that moment
+  at most. So it never disappears, and never lasts longer than 12 hours from then on. The worker must
+  run to notice this. If it did not run when the clock was set forward, the pause can end too early.
 - Readings from before this function was installed do not create tickets. This is also true for rooms
   that become known later.
 
