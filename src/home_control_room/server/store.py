@@ -8,7 +8,13 @@ import psycopg
 
 from home_control_room.server import humidity_check
 from home_control_room.server.humidity import LOOK_BACK
-from home_control_room.server.readings import Reading, Rejection
+from home_control_room.server.readings import (
+    MAX_FUTURE,
+    HeatingReading,
+    Message,
+    Reading,
+    Rejection,
+)
 
 # For each room, so that a long backlog is deleted in short transactions.
 DELETE_BATCH = 1000
@@ -27,6 +33,18 @@ _DELETE_WRONG_READING = """
 _ADD_READING = """
     INSERT INTO readings (room_id, measured_at, temperature, humidity, battery, rssi)
     SELECT id, %(measured_at)s, %(temperature)s, %(humidity)s, %(battery)s, %(rssi)s
+    FROM rooms WHERE name = %(room)s
+    ON CONFLICT DO NOTHING
+"""
+_DELETE_WRONG_HEATING = """
+    DELETE FROM heating_readings USING rooms
+    WHERE rooms.id = room_id AND name = %(room)s AND measured_at = %(measured_at)s
+        AND clock_was_wrong
+"""
+_ADD_HEATING = """
+    INSERT INTO heating_readings
+        (room_id, measured_at, temperature, target_temperature, valve_position)
+    SELECT id, %(measured_at)s, %(temperature)s, %(target_temperature)s, %(valve_position)s
     FROM rooms WHERE name = %(room)s
     ON CONFLICT DO NOTHING
 """
@@ -54,6 +72,24 @@ _DELETE_OLD = f"""
     WHERE readings.room_id = expired.room_id AND readings.measured_at = expired.measured_at
 """  # noqa: S608
 
+# Nothing else needs these, so they never wait for a check.
+_DELETE_OLD_HEATING = """
+    DELETE FROM heating_readings USING (
+        SELECT old.room_id, old.measured_at
+        FROM rooms CROSS JOIN LATERAL (
+            SELECT room_id, measured_at FROM heating_readings
+            WHERE room_id = rooms.id AND measured_at < %(limit)s
+            ORDER BY measured_at LIMIT %(batch)s
+        ) AS old
+    ) AS expired
+    WHERE heating_readings.room_id = expired.room_id
+        AND heating_readings.measured_at = expired.measured_at
+"""
+_MARK_HEATING = """
+    UPDATE heating_readings SET clock_was_wrong = true
+    WHERE room_id IN (SELECT id FROM rooms) AND measured_at > %(limit)s AND NOT clock_was_wrong
+"""
+
 
 class ReadingStore:
     """All database work of the worker, with one connection in autocommit mode."""
@@ -61,24 +97,30 @@ class ReadingStore:
     def __init__(self, connection: psycopg.Connection) -> None:
         self._connection = connection
 
-    def save(self, messages: Sequence[Reading | Rejection]) -> None:
+    def save(self, messages: Sequence[Message]) -> None:
         """Store all messages or none. Readings that are already stored are ignored."""
         rooms = [{"room": message.room} for message in messages]
         readings = [dataclasses.asdict(m) for m in messages if isinstance(m, Reading)]
         rejections = [dataclasses.asdict(m) for m in messages if isinstance(m, Rejection)]
+        heating = [dataclasses.asdict(m) for m in messages if isinstance(m, HeatingReading)]
         with self._connection.transaction(), self._connection.cursor() as cursor:
             cursor.executemany(_ADD_ROOM, rooms)
             cursor.executemany(_DELETE_WRONG_READING, readings)
             cursor.executemany(_ADD_READING, readings)
             cursor.executemany(_NOTE_REJECTION, rejections)
+            cursor.executemany(_DELETE_WRONG_HEATING, heating)
+            cursor.executemany(_ADD_HEATING, heating)
 
     def delete_older_than(self, limit: datetime, *, batch: int = DELETE_BATCH) -> int:
         """Delete some old readings and return their number. Repeat this until it returns 0.
 
-        A room keeps all of them as long as its humidity was not checked.
+        A room keeps all readings of its sensor as long as its humidity was not checked.
         """
         parameters = {"limit": limit, "look_back": LOOK_BACK, "batch": batch}
-        return self._connection.execute(_DELETE_OLD, parameters).rowcount
+        return sum(
+            self._connection.execute(statement, parameters).rowcount
+            for statement in (_DELETE_OLD, _DELETE_OLD_HEATING)
+        )
 
     def rooms_behind(self, limit: datetime) -> int:
         """Return how many rooms still need readings that are older than `limit`."""
@@ -91,7 +133,11 @@ class ReadingStore:
 
     def forget_wrong_times(self, now: datetime) -> int:
         """Never use what is from a later time than now. Return the number of such readings."""
-        return humidity_check.forget_wrong_times(self._connection, now)
+        # All or nothing, as explained there.
+        with self._connection.transaction():
+            marked = humidity_check.forget_wrong_times(self._connection, now)
+            limit = {"limit": now + MAX_FUTURE}
+            return marked + self._connection.execute(_MARK_HEATING, limit).rowcount
 
     def correct_resets(
         self, by: timedelta, *, since: datetime, until: datetime, now: datetime

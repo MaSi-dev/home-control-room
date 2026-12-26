@@ -6,7 +6,8 @@ from home_control_room.server import self_test
 CONTENT = """
     SELECT (SELECT count(*) FROM rooms), (SELECT count(*) FROM readings),
         (SELECT count(*) FROM users), (SELECT count(*) FROM sessions),
-        (SELECT count(*) FROM audit_log), (SELECT count(*) FROM tickets)
+        (SELECT count(*) FROM audit_log), (SELECT count(*) FROM tickets),
+        (SELECT count(*) FROM heating_readings)
 """
 NUMBERS = "SELECT sequencename, last_value FROM pg_sequences WHERE schemaname = 'hcr' ORDER BY 1"
 

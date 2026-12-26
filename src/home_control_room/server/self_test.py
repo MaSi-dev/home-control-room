@@ -47,6 +47,7 @@ PROGRAMS = {
         " SELECT now(), id, 'self.test', username, '{}' FROM users WHERE false",
         "SELECT FROM rooms LIMIT 1",
         "SELECT FROM readings LIMIT 1",
+        "SELECT FROM heating_readings LIMIT 1",
         "SELECT FROM ticket_history LIMIT 1",
         "SELECT FROM audit_log LIMIT 1",
     ),
@@ -60,6 +61,13 @@ PROGRAMS = {
         "UPDATE readings SET clock_was_wrong = true"
         " WHERE room_id = (SELECT min(id) FROM rooms) AND measured_at = '2000-01-01 00:00Z'",
         "DELETE FROM readings"
+        " WHERE room_id = (SELECT min(id) FROM rooms) AND measured_at = '2000-01-01 00:00Z'",
+        "INSERT INTO heating_readings"
+        " (room_id, measured_at, temperature, target_temperature, valve_position)"
+        " SELECT min(id), '2000-01-01 00:00Z', 20, 21, 50 FROM rooms HAVING count(*) > 0",
+        "UPDATE heating_readings SET clock_was_wrong = true"
+        " WHERE room_id = (SELECT min(id) FROM rooms) AND measured_at = '2000-01-01 00:00Z'",
+        "DELETE FROM heating_readings"
         " WHERE room_id = (SELECT min(id) FROM rooms) AND measured_at = '2000-01-01 00:00Z'",
         "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes,"
         " highest_humidity) SELECT id, now(), now(), 65, 60, 30, 70 FROM rooms WHERE false",

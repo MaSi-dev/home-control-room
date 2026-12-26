@@ -36,6 +36,20 @@ class Rejection:
     rejected_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class HeatingReading:
+    """What the thermostats of a room report."""
+
+    room: str
+    measured_at: datetime
+    temperature: float  # °C
+    target_temperature: float  # °C
+    valve_position: int | None  # %
+
+
+Message = Reading | Rejection | HeatingReading
+
+
 def parse(payload: bytes) -> Reading:
     """Return the reading in a message that a collector sent."""
     document = _document(payload)
@@ -55,14 +69,26 @@ def parse_rejection(payload: bytes) -> Rejection:
     return Rejection(room=_room(document), rejected_at=_time(document))
 
 
-def problem_with_time(
-    message: Reading | Rejection, *, now: datetime, max_age: timedelta
-) -> str | None:
+def parse_heating(payload: bytes) -> HeatingReading:
+    document = _document(payload)
+    position = None
+    if document.get("valve_position", "missing") is not None:
+        position = _whole_number(document, "valve_position", 0, 100)
+    return HeatingReading(
+        room=_room(document),
+        measured_at=_time(document),
+        temperature=_number(document, "temperature", -100, 100),
+        target_temperature=_number(document, "target_temperature", -100, 100),
+        valve_position=position,
+    )
+
+
+def problem_with_time(message: Message, *, now: datetime, max_age: timedelta) -> str | None:
     """Return why the time of a message does not fit to `now`, or None.
 
     The message can still be right, because the clock that says `now` can be wrong.
     """
-    time = message.measured_at if isinstance(message, Reading) else message.rejected_at
+    time = message.rejected_at if isinstance(message, Rejection) else message.measured_at
     if time > now + MAX_FUTURE:
         return "its time is in the future"
     if time < now - max_age:

@@ -12,7 +12,7 @@ from support.fake_broker import wait_until
 from home_control_room.mqtt import SettingsError
 from home_control_room.server import humidity_check
 from home_control_room.server import worker as worker_module
-from home_control_room.server.readings import Reading, Rejection
+from home_control_room.server.readings import HeatingReading, Reading, Rejection
 from home_control_room.server.store import ReadingStore
 from home_control_room.server.worker import ClockWatch, Worker, load_retention
 
@@ -724,7 +724,64 @@ def test_somebody_hears_about_readings_that_cannot_be_deleted(start, broker, sto
         assert caplog.messages.count(text) == count
 
 
+def heating_message(second, room="bedroom", *, now=NOW, **changes):
+    time = (now - timedelta(hours=1) + timedelta(seconds=second)).isoformat()
+    values = {"temperature": 19.5, "target_temperature": 21.0, "valve_position": 35}
+    return json.dumps({"time": time, "room": room} | values | changes).encode()
+
+
+HEATING = "hcr/heating/bosch"
+
+
+def test_the_worker_gets_readings_and_heating(start, broker, store):
+    start()
+    wait_until(lambda: broker.subscribed)
+    assert broker.topics == ["hcr/readings/#", "hcr/heating/#"]
+    broker.deliver(heating_message(0), topic=HEATING)
+    broker.deliver(message(0))
+    wait_until(lambda: len(broker.confirmed) == 2)
+    assert [type(saved) for saved in store.saved] == [HeatingReading, Reading]
+
+
+def test_the_topic_decides_what_a_message_is(start, broker, store, caplog):
+    start()
+    wait_until(lambda: broker.subscribed)
+    broker.deliver(message(0), topic=HEATING)
+    broker.deliver(heating_message(0))
+    broker.deliver(heating_message(0, valve_position="secret"), topic=HEATING)
+    wait_until(lambda: len(broker.confirmed) == 3)
+    assert store.saved == []
+    assert sum("skipping an invalid message" in text for text in caplog.messages) == 3
+    assert "secret" not in caplog.text
+
+
+def test_heating_waits_in_the_broker_while_the_database_is_down(start, broker, store):
+    store.available = False
+    start()
+    wait_until(lambda: broker.subscribed)
+    broker.deliver(heating_message(0), topic=HEATING)
+    time.sleep(0.1)
+    assert broker.confirmed == []
+    store.available = True
+    wait_until(lambda: len(broker.confirmed) == 1)
+    assert len(store.saved) == 1
+
+
 # --- With the real database ---
+
+
+def test_heating_opens_no_ticket(start_real, broker, owner, monkeypatch):
+    """Also in a room without a humidity sensor."""
+    monkeypatch.setattr(worker_module, "HUMIDITY_INTERVAL", 0.01)
+    now = datetime.now(UTC)
+    start_real(utc_now=lambda: now)
+    wait_until(lambda: broker.subscribed)
+    broker.deliver(*[heating_message(60 * n, now=now) for n in range(50)], topic=HEATING)
+    rows = "SELECT count(*) FROM heating_readings"
+    wait_until(lambda: owner.execute(rows).fetchone() == (50,))
+    time.sleep(0.1)
+    assert owner.execute("SELECT count(*) FROM tickets").fetchone() == (0,)
+    assert owner.execute("SELECT count(*) FROM readings").fetchone() == (0,)
 
 
 @pytest.fixture

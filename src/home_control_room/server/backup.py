@@ -46,7 +46,10 @@ from home_control_room.server.migrate import (
 
 # Every table must be in one of these two lists. A new table: does somebody miss its content after
 # a restore? Then it belongs into the first list, after all tables that it refers to.
-SAVED = ("rooms", "users", "readings", "tickets", "ticket_history", "audit_log")
+SAVED = (
+    *("rooms", "users", "readings", "heating_readings"),
+    *("tickets", "ticket_history", "audit_log"),
+)
 LEFT_OUT = (
     "sessions",  # an old session must never work again
     "login_attempts",  # contains network addresses, and counts only for minutes
@@ -56,8 +59,9 @@ LEFT_OUT = (
 SAVED_DEFAULTS = (("rooms", "humidity_checked_until"),)
 
 FORMAT = 1
-# The first version with all tables in SAVED. A file that claims to be older would replace the
-# missing ones by empty ones, also the audit log.
+# The first version with users, tickets and the audit log. A file that claims to be older would
+# replace them by empty tables. The heating is only in files from version 7 on. Older ones stay
+# usable, because nothing was stored about it before.
 OLDEST_VERSION = 4
 RESTORE_DATABASE = "hcr_restore"
 MANIFEST = "manifest.json"

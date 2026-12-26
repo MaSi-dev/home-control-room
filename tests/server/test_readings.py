@@ -6,11 +6,14 @@ import pytest
 from home_control_room.server.readings import (
     END_OF_TIME,
     FIRST_TIME,
+    HeatingReading,
     InvalidMessage,
     Reading,
     Rejection,
     parse,
+    parse_heating,
     parse_rejection,
+    problem_with_time,
 )
 
 SECOND = timedelta(seconds=1)
@@ -185,3 +188,76 @@ def test_error_does_not_quote_the_message():
         parse_changed(time="private")
     assert "private" not in str(error.value)
     assert error.value.__suppress_context__
+
+
+HEATING = {
+    "time": "2030-01-01T11:59:58Z",
+    "room": "bedroom",
+    "temperature": 19.5,
+    "target_temperature": 21,
+    "valve_position": 35,
+}
+
+
+def parse_changed_heating(**changes):
+    return parse_heating(json.dumps(HEATING | changes).encode())
+
+
+def test_valid_message_about_heating():
+    time = datetime(2030, 1, 1, 11, 59, 58, tzinfo=UTC)
+    assert parse_changed_heating() == HeatingReading("bedroom", time, 19.5, 21, 35)
+    assert parse_changed_heating(valve_position=None).valve_position is None
+
+
+def test_output_of_the_bosch_collector_is_valid():
+    from home_control_room.collectors.bosch.collector import Reporter, RoomHeating, Snapshot
+
+    lines = []
+    time = datetime(2030, 1, 1, 12, 0, 0, 900_000, tzinfo=UTC)
+    rooms = {"küche": RoomHeating(19.4, 20.5, None), "bad": RoomHeating(-3, 5, 100)}
+    Reporter(lines.append).report(Snapshot(time, rooms), 0)
+    time = time.replace(microsecond=0)
+    assert [parse_heating(line.encode()) for line in lines] == [
+        HeatingReading("küche", time, 19.4, 20.5, None),
+        HeatingReading("bad", time, -3, 5, 100),
+    ]
+
+
+@pytest.mark.parametrize("name", HEATING)
+def test_each_part_of_a_message_about_heating_is_needed(name):
+    document = {key: value for key, value in HEATING.items() if key != name}
+    with pytest.raises(InvalidMessage):
+        parse_heating(json.dumps(document).encode())
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"temperature": None},
+        {"temperature": float("nan")},
+        {"temperature": 101},
+        {"target_temperature": "21"},
+        {"target_temperature": -101},
+        {"valve_position": 35.5},
+        {"valve_position": True},
+        {"valve_position": 101},
+        {"valve_position": -1},
+        {"room": "GVH5075_AB12"},
+        {"room": ""},
+        {"time": "2030-01-01T11:59:58"},
+    ],
+)
+def test_wrong_values_about_heating(changes):
+    with pytest.raises(InvalidMessage):
+        parse_changed_heating(**changes)
+
+
+def test_the_time_of_heating_follows_the_same_rules():
+    message = parse_changed_heating()
+    for offset, problem in (
+        (timedelta(0), None),
+        (timedelta(minutes=-6), "its time is in the future"),
+        (timedelta(days=40), "its time is too long ago"),
+    ):
+        now = message.measured_at + offset
+        assert problem_with_time(message, now=now, max_age=timedelta(days=31)) == problem

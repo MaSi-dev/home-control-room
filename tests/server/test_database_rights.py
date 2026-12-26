@@ -10,6 +10,7 @@ TABLES = {
     "hcr_api": {
         "rooms": {"SELECT"},
         "readings": {"SELECT"},
+        "heating_readings": {"SELECT"},
         "users": {"SELECT"},
         "sessions": {"SELECT", "DELETE"},
         "login_attempts": {"SELECT", "DELETE"},
@@ -20,6 +21,7 @@ TABLES = {
     "hcr_worker": {
         "rooms": {"SELECT"},
         "readings": {"SELECT", "DELETE"},
+        "heating_readings": {"SELECT", "DELETE"},
         "tickets": {"SELECT"},
     },
     "hcr_app": {},  # the only role of the programs in older versions
@@ -86,6 +88,14 @@ COLUMNS = {
             "rssi",
         },
         ("readings", "UPDATE"): {"clock_was_wrong"},
+        ("heating_readings", "INSERT"): {
+            "room_id",
+            "measured_at",
+            "temperature",
+            "target_temperature",
+            "valve_position",
+        },
+        ("heating_readings", "UPDATE"): {"clock_was_wrong"},
         ("tickets", "INSERT"): {
             "room_id",
             "opened_at",
@@ -145,6 +155,7 @@ NOBODY_MAY = [
     "DROP TABLE readings",
     "TRUNCATE readings",
     "UPDATE readings SET temperature = 0",
+    "UPDATE heating_readings SET target_temperature = 30",
     "DELETE FROM rooms",
     "UPDATE rooms SET name = 'other'",
     "UPDATE rooms SET created_at = now()",
@@ -178,6 +189,8 @@ def test_programs_may_not_do_more_than_they_need(request, owner, program, statem
         "INSERT INTO readings VALUES (1, now(), 20, 50, 90, -60)",
         "UPDATE readings SET clock_was_wrong = true",
         "DELETE FROM readings",
+        "INSERT INTO heating_readings VALUES (1, now(), 20, 21, 50)",
+        "DELETE FROM heating_readings",
         "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, "
         "minutes, highest_humidity) VALUES (1, now(), now(), 65, 60, 30, 70)",
     ],
