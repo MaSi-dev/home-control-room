@@ -33,6 +33,23 @@ RULES = {
 UNQUOTED_PASSWORD = r"(?m:^\s*(?:-\s+)?(?i:[\w-]*(?:password|passwd|secret|token|api[_-]?key)):[ \t]+[^\s\"'/$#{\[(<|&*!][^\s,;(){}\[\]]{5,}(?=\s*$|\s+#))"
 SOURCE_CODE = (".py", ".ts", ".tsx", ".js")
 
+# YAML also allows spaces and brackets in a text without quotes, quotes around the key, the value in
+# the next lines, and all of this inside of {...} and [...]. In prose, this would find too much.
+YAML = (".yaml", ".yml")
+PASSWORD_IN_YAML = re.compile(
+    r"""
+    (?: ^[ \t]* (?:-[ \t]+)* | [{\[,][ \t]* ) ["']?     # the start of a line, a list or a group
+    [\w.-]* (?:password|passwd|passphrase|secret|token|api[_-]?key)
+    (?: ["']? [ \t]* : (?=\s) | (?-i:(?<=[A-Z]) = ) )      # KEY=value only with capital letters
+    [ \t]* (?:[!&]\S*[ \t]+)*                           # a type or a name of the value
+    (?: [|>][+-]?\d? [ \t]* (?:\#.*)? \n\s+             # a text in the next lines
+      | (?:\#.*)? \n[ \t]+ (?!["']?[\w.-]+["']?[ \t]*:(?:\s|$) | -[ \t]) )?
+    (?! \s | \$(?-i:[({A-Z_]) | /[\w.-]+/ | [{\[|>*#] | ["'][^"'\n]{0,5}["'] )
+    (?: (?![ \t]\#) [^\n] ){6,}
+    """,
+    re.VERBOSE | re.MULTILINE | re.IGNORECASE,
+)
+
 # Invented on purpose. Addresses that start with 00:00:5E:00:53 are reserved for examples.
 ALLOWED = {
     "Bluetooth or network address": r"00[:_-]00[:_-]5[Ee][:_-]00[:_-]53[:_-][0-9A-Fa-f]{2}",
@@ -58,7 +75,9 @@ def git(*arguments: str, data: bytes | None = None) -> bytes:
 def problems_in(text: str, path: str = "") -> list[tuple[int, str]]:
     """Return the line number and the kind of each problem. `path` is the file with this text."""
     rules = list(RULES.items())
-    if not path.endswith(SOURCE_CODE):
+    if path.endswith(YAML):
+        rules.append(("password", PASSWORD_IN_YAML))
+    elif not path.endswith(SOURCE_CODE):
         rules.append(("password", UNQUOTED_PASSWORD))
     found = []
     for kind, pattern in rules:

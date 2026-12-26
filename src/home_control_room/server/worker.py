@@ -6,6 +6,10 @@ A message is confirmed only after it is in the database. Until then the broker k
 while this program or the database does not run. So nothing has to be kept in memory here:
 after each problem, the worker drops both connections and starts again.
 
+While deploy/server.sh checks a new version or a restored backup, HCR_CLOSED is set. Then the
+worker connects as always, but it confirms and stores nothing. So no reading gets lost if the script
+goes back.
+
 It always connects to the broker first. A new broker keeps messages only after the worker has
 subscribed once, so this must also work without a database.
 """
@@ -139,6 +143,7 @@ class Worker:
         open_store: Callable[[], AbstractContextManager[ReadingStore]],
         *,
         retention: timedelta,
+        closed: bool = False,
         healthy_file: Path = HEALTHY_FILE,
         retry_delay: float = RETRY_DELAY,
         utc_now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -147,6 +152,7 @@ class Worker:
         self._broker = broker
         self._open_store = open_store
         self._retention = retention
+        self._closed = closed
         self._healthy_file = healthy_file
         self._retry_delay = retry_delay
         self._utc_now = utc_now
@@ -202,8 +208,20 @@ class Worker:
                 self._ready = True
                 self._outage = None
                 self._next_check = 0.0
-                logger.info("connected, storing readings")
-                self._store_messages(client, store, messages)
+                if self._closed:
+                    logger.info("connected, but closed: all readings stay in the broker")
+                    self._only_connect(client, store, messages)
+                else:
+                    logger.info("connected, storing readings")
+                    self._store_messages(client, store, messages)
+
+    def _only_connect(
+        self, client: Client, store: ReadingStore, messages: list[MQTTMessage]
+    ) -> None:
+        while not self._stop.is_set():
+            self._receive(client, messages)
+            messages.clear()  # not confirmed, so the broker sends them again to the next worker
+            self._show_health(store, self._monotonic())
 
     def _store_messages(
         self, client: Client, store: ReadingStore, messages: list[MQTTMessage]
@@ -348,6 +366,9 @@ class Worker:
                         "%d rooms keep their old readings, because their humidity was not checked",
                         behind,
                     )
+        self._show_health(store, now)
+
+    def _show_health(self, store: ReadingStore, now: float) -> None:
         if now >= self._next_check:
             store.check()
             self._healthy_file.touch()
@@ -439,7 +460,8 @@ def main() -> int:
         with psycopg.connect(**options) as connection:
             yield ReadingStore(connection)
 
-    worker = Worker(broker, open_store, retention=retention)
+    closed = bool(os.environ.get("HCR_CLOSED"))
+    worker = Worker(broker, open_store, retention=retention, closed=closed)
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: worker.stop())
     try:

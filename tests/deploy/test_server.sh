@@ -214,7 +214,7 @@ import socket; socket.create_connection(('$(hostname -I | cut -d' ' -f1)', 8080)
     local name file=$WORK/traces
     in_docker inspect "$(container mqtt)" "$(container db)" "$(container worker)" \
         "$(container api)" >"$file"
-    in_docker history --no-trunc "$PROJECT-server" >>"$file"
+    in_docker history --no-trunc "$(in_docker inspect -f '{{.Config.Image}}' "$(container api)")" >>"$file"
     for service in mqtt db worker api; do in_docker logs "$(container "$service")" >>"$file" 2>&1; done
     for name in db_owner_password db_api_password db_worker_password mqtt_collector_password \
         mqtt_worker_password; do
@@ -387,6 +387,17 @@ test_backup() {
     head -c "$(($(stat -c %s "$file") * 3 / 4))" "$file" >"$WORK/incomplete.tar.gz"
     refuse "an incomplete backup is refused" quietly script restore "$WORK/incomplete.tar.gz" --yes
     refuse "another file is refused" quietly script restore "$CHECKOUT/README.md" --yes
+    # For a container with 128 MB of memory.
+    python3 -c '
+import sys, zlib
+packer = zlib.compressobj(9, wbits=31)
+with open(sys.argv[1], "rb") as backup, open(sys.argv[2], "wb") as bomb:
+    bomb.write(packer.compress(zlib.decompress(backup.read(), wbits=31)))
+    for _ in range(1000):
+        bomb.write(packer.compress(bytes(1_000_000)))
+    bomb.write(packer.flush())' "$file" "$WORK/zeros.tar.gz"
+    refuse "a file that unpacks to 1 GB is refused" quietly script restore "$WORK/zeros.tar.gz" --yes
+    expect "it says why" grep -q "this is not a complete backup" "$(output)"
     in_docker exec "$(container db)" pg_dump --username=hcr_owner --dbname=hcr --schema=hcr \
         --format=custom >"$WORK/old.dump"
     refuse "a backup in the old format is refused" quietly script restore "$WORK/old.dump" --yes
