@@ -1,3 +1,4 @@
+import { TIMEOUT } from "../lib/alone.ts";
 import type {
   AuditEntry,
   CommentRequest,
@@ -54,6 +55,8 @@ export type SessionChange = "login" | "logout" | "password";
 
 interface Options {
   fetch: typeof fetch;
+  /** Does this while no other tab changes the session, or fails without doing it. */
+  alone: <Result>(work: (signal: AbortSignal) => Promise<Result>) => Promise<Result>;
   /** Counts the breaks. An answer to a question from before the last break never counts. */
   period: () => number;
   /** The server told us who we are, or that nobody is logged in, or not any more: `expired`. */
@@ -64,10 +67,7 @@ interface Options {
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-// The server is in the same home. If it needs longer than this, something is wrong.
-const TIMEOUT = 15_000;
-
-export function createClient({ fetch, period, onSession, onChange }: Options) {
+export function createClient({ fetch, alone, period, onSession, onChange }: Options) {
   // Only in memory: the token must not be readable after the page is closed.
   let session: Session | null = null;
   /** The newest question who we are, or what a login or logout has answered since. */
@@ -87,17 +87,27 @@ export function createClient({ fetch, period, onSession, onChange }: Options) {
 
   /**
    * The only way to the server. So no answer from before a break, good or bad, gets any further,
-   * whatever the request was.
+   * whatever the request was. But it always waits for the answer, see `alone`.
    */
-  async function send<Answer>(method: Method, path: string, body?: unknown): Promise<Answer> {
+  async function send<Answer>(
+    method: Method,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<Answer> {
     const asked = period();
-    const [result] = await Promise.allSettled([exchange<Answer>(method, path, body)]);
+    const [result] = await Promise.allSettled([exchange<Answer>(method, path, body, signal)]);
     if (asked !== period()) throw new ApiError("interrupted");
     if (result.status === "rejected") throw result.reason;
     return result.value;
   }
 
-  async function exchange<Answer>(method: Method, path: string, body?: unknown): Promise<Answer> {
+  async function exchange<Answer>(
+    method: Method,
+    path: string,
+    body?: unknown,
+    signal = AbortSignal.timeout(TIMEOUT),
+  ): Promise<Answer> {
     const headers = new Headers({ Accept: "application/json" });
     if (body !== undefined) headers.set("Content-Type", "application/json");
     if (method !== "GET" && session) headers.set("X-CSRF-Token", session.csrf_token);
@@ -110,7 +120,7 @@ export function createClient({ fetch, period, onSession, onChange }: Options) {
         body: body === undefined ? null : JSON.stringify(body),
         credentials: "same-origin",
         cache: "no-store",
-        signal: AbortSignal.timeout(TIMEOUT),
+        signal,
       });
       text = await response.text();
     } catch {
@@ -128,12 +138,17 @@ export function createClient({ fetch, period, onSession, onChange }: Options) {
   }
 
   /** Reading can simply be repeated after a break. A change could then happen twice. */
-  async function request<Answer>(method: Method, path: string, body?: unknown): Promise<Answer> {
+  function request<Answer>(method: Method, path: string, body?: unknown): Promise<Answer> {
+    const ask = () => requestOnce<Answer>(method, path, body);
+    return method === "GET" ? repeated(ask) : ask();
+  }
+
+  async function repeated<Answer>(ask: () => Promise<Answer>): Promise<Answer> {
     while (true) {
       try {
-        return await requestOnce<Answer>(method, path, body);
+        return await ask();
       } catch (error) {
-        if (method !== "GET" || !isInterrupted(error)) throw error;
+        if (!isInterrupted(error)) throw error;
       }
     }
   }
@@ -144,14 +159,15 @@ export function createClient({ fetch, period, onSession, onChange }: Options) {
     path: string,
     body?: unknown,
   ): Promise<Answer> {
-    const before = session;
+    const [before, question] = [session, newest];
     try {
       return await send<Answer>(method, path, body);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       // A late answer to an old request must not end a session that is newer than the request.
       const current = before === session;
-      if (error.code === "not_logged_in" && current) decide(null, true);
+      // And if there is a newer question who we are, only its answer counts.
+      if (error.code === "not_logged_in" && current && question === newest) decide(null, true);
       // Then the session is not the one we know: another role, or even another person.
       const surprise = error.code === "password_change_required" || error.code === "forbidden";
       if (surprise && current) await loadSession();
@@ -165,8 +181,8 @@ export function createClient({ fetch, period, onSession, onChange }: Options) {
     }
   }
 
-  function loadSession(): Promise<Session | null> {
-    const mine: Promise<Session | null> = askWhoWeAre().then(
+  function loadSession(signal?: AbortSignal): Promise<Session | null> {
+    const mine: Promise<Session | null> = askWhoWeAre(signal).then(
       (answer) => {
         // A late answer must not bring back a person who has logged out in the meantime.
         if (newest !== mine) return newest;
@@ -182,37 +198,67 @@ export function createClient({ fetch, period, onSession, onChange }: Options) {
     return mine;
   }
 
-  async function askWhoWeAre(): Promise<Session | null> {
+  async function askWhoWeAre(signal?: AbortSignal): Promise<Session | null> {
     try {
-      return await send<Session>("GET", "/session");
+      return await send<Session>("GET", "/session", undefined, signal);
     } catch (error) {
       if (error instanceof ApiError && error.code === "not_logged_in") return null;
       throw error;
     }
   }
 
-  /** Changes the session itself. `ask` returns the new one. */
-  async function change(what: SessionChange, ask: () => Promise<Session | null>) {
-    const before = session?.user.id;
+  /** Changes the session itself, and with it the cookie of all tabs. `ask` returns the new one. */
+  async function change(
+    what: SessionChange,
+    ask: (signal: AbortSignal) => Promise<Session | null>,
+  ): Promise<void> {
+    const person = session?.user.id;
+    let step: "waiting" | "checking" | "asking" = "waiting";
     try {
-      const next = await ask();
-      // Without a break, the regular question can also have found another person.
-      if (next && before !== session?.user.id) throw new ApiError("interrupted");
-      decide(next, false);
-      onChange(what);
-    } catch (error) {
-      if (isInterrupted(error)) {
-        // It may have worked, but only after the check that belongs to the break. So ask again.
+      await alone(async (signal) => {
+        step = "checking";
+        // While this waited, another tab can have changed everything. A login says itself who it is
+        // for. The others belong to the person who wanted them, and need the new CSRF token.
+        if (what !== "login") {
+          const now = await repeated(() => loadSession(signal));
+          if (now && now.user.id !== person) throw new ApiError("interrupted");
+        }
+        const before = session?.user.id;
+        step = "asking";
+        const next = await ask(signal);
+        // Without a break, the regular question can also have found another person.
+        if (next && before !== session?.user.id) throw new ApiError("interrupted");
+        decide(next, false);
         onChange(what);
-        await loadSession().catch(() => {});
-      }
+      });
+    } catch (error) {
+      if (step === "waiting") throw new ApiError("network"); // it never got its turn
+      if (step === "asking") await findOut(what, error);
       throw error;
     }
   }
 
-  async function endSession(): Promise<null> {
+  /** A change failed. If it may still have worked, this tab and the others must ask again. */
+  async function findOut(what: SessionChange, error: unknown): Promise<void> {
+    if (isInterrupted(error)) {
+      onChange(what);
+      await loadSession().catch(() => {});
+    } else if (
+      error instanceof ApiError &&
+      (error.code === "network" || error.code === "unexpected")
+    ) {
+      // The browser can have the new cookie already, if only the rest of the answer was lost.
+      const before = session;
+      loadSession().then(
+        (now) => now !== before && onChange(what),
+        () => {},
+      );
+    }
+  }
+
+  async function endSession(signal: AbortSignal): Promise<null> {
     try {
-      await request("DELETE", "/session");
+      await send("DELETE", "/session", undefined, signal);
     } catch (error) {
       // Without a session we already are where we wanted to be.
       if (!(error instanceof ApiError) || error.code !== "not_logged_in") throw error;
@@ -221,11 +267,12 @@ export function createClient({ fetch, period, onSession, onChange }: Options) {
   }
 
   return {
-    loadSession,
-    login: (body: LoginRequest) => change("login", () => send<Session>("POST", "/session", body)),
+    loadSession: () => loadSession(),
+    login: (body: LoginRequest) =>
+      change("login", (signal) => send<Session>("POST", "/session", body, signal)),
     logout: () => change("logout", endSession),
     changePassword: (body: PasswordChangeRequest) =>
-      change("password", () => request<Session>("PUT", "/me/password", body)),
+      change("password", (signal) => send<Session>("PUT", "/me/password", body, signal)),
     rooms: () => request<RoomList>("GET", "/rooms"),
     history: (room: number, range: HistoryRange) =>
       request<History>("GET", `/rooms/${room}/history?range=${range}`),
