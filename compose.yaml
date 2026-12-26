@@ -243,7 +243,13 @@ services:
     # For the health check. The name must also work without the network.
     extra_hosts: ["${HCR_HOSTNAME:-localhost}:127.0.0.1"]
     volumes:
-      - ./deploy/caddy:/etc/caddy:ro
+      # An older version of this project does not have this folder. If this container tries to start
+      # then, Docker must not create it: it would belong to root, and block the next `git switch`.
+      - type: bind
+        source: ./deploy/caddy
+        target: /etc/caddy
+        read_only: true
+        bind: {create_host_path: false}
       - api-socket:/run/api:ro
       - type: bind # the certificate authority with its key, see deploy/authority.sh
         source: /var/lib/home-control-room/caddy
