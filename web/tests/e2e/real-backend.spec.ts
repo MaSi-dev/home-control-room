@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { COOKIE, LOGINS } from "../../mock/api.ts";
+import { LOGINS } from "../../mock/api.ts";
 import { AppServer } from "../../mock/server.ts";
 import { expect, test } from "./fixtures.ts";
 
@@ -27,8 +27,10 @@ test("a failed run against a real backend leaves no secrets behind", async ({
   const handle = server.api.handle.bind(server.api);
   server.api.handle = async (request) => {
     const answer = await handle(request);
-    const cookie = new RegExp(`${COOKIE}=([^;]+)`).exec(answer.headers.get("Set-Cookie") ?? "");
-    if (cookie?.[1]) secrets.push(cookie[1]);
+    for (const cookie of answer.headers.getSetCookie()) {
+      const value = /=([^;]+)/.exec(cookie)?.[1];
+      if (value) secrets.push(value);
+    }
     const token = /"csrf_token":"([^"]+)"/.exec(await answer.clone().text());
     if (token?.[1]) secrets.push(token[1]);
     return answer;
@@ -66,7 +68,7 @@ test("a failed run against a real backend leaves no secrets behind", async ({
 
   expect(output).toContain("1 failed");
   expect(code).toBe(1);
-  expect(secrets.length).toBeGreaterThanOrEqual(3); // the password, a cookie and a token
+  expect(secrets.length).toBeGreaterThanOrEqual(4); // the password, two cookies and a token
   for (const secret of secrets) expect(output.includes(secret)).toBe(false);
   const files = await readdir(folder, { recursive: true }).catch(() => []);
   expect(files.filter((name) => name !== ".last-run.json")).toEqual([]);
