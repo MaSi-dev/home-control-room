@@ -302,13 +302,15 @@ The server stores the readings. It runs in containers:
 |---|---|
 | `mqtt` | the broker: takes the readings from the collector and keeps them until they are stored |
 | `worker` | writes them to the database, opens and closes [tickets](#humidity-tickets), and deletes old readings |
+| `caddy` | takes the connections of the browsers with HTTPS and passes them on to `api` |
 | `api` | logins, the web API and the [web app](#web-app-on-the-server) |
 | `db` | the database, PostgreSQL |
 | `migrate` | brings the tables up to date after an update, then ends |
 
-One port is open, for the web app, and only on the Pi itself. So other computers cannot reach
-it. The collector works without the server and sends what it has kept in memory as soon as the
-server is back.
+Only port 443 is open, for the web app, and it answers only addresses of home networks. The database,
+the broker and the API cannot be reached from other computers. Nothing needs an account, a cloud or a
+change of your router. The collector works without the server and sends what it has kept in memory as
+soon as the server is back.
 
 ### Install
 
@@ -334,6 +336,64 @@ grep -o memory /sys/fs/cgroup/cgroup.controllers
 If not, add `cgroup_enable=memory` to the end of the only line in `/boot/firmware/cmdline.txt`
 and restart the Pi. The server also runs without the limits.
 
+### Open the web app
+
+1. Create the first user, an admin. The command asks for a name and a password of at least 12
+   characters. There is no default password:
+
+   ```sh
+   deploy/server.sh create-admin
+   ```
+
+2. Turn on the [firewall](#firewall).
+3. Install the certificate of your Pi on each phone and computer, once. The guide is for everyone at
+   home: [English](docs/guides/phone.en.md), [Deutsch](docs/guides/phone.de.md).
+4. Open the address that `install` has shown, for example `https://raspberrypi.local`.
+
+The address is the name of the Pi in the home network and works in Safari, Chrome, Edge and Firefox. If
+your devices do not find names with `.local`, enter the name that your router gives the Pi in `.env`, for
+example `HCR_HOSTNAME=raspberrypi.home.arpa`. Then run `deploy/server.sh replace-authority`, because the
+certificate is only valid for one name. An IP address does not work.
+
+### Firewall
+
+The firewall keeps every other device away that is not in your home network, also with IPv6, and
+protects programs outside of the containers. **Work through this in the right order, or you lock
+yourself out.**
+
+1. Find your own home network. It is the first word of this line, and usually ends with `.0/24`:
+
+   ```sh
+   ip -4 route show scope link | grep -E "eth0|wlan0"
+   ```
+
+2. Replace `YOUR_NETWORK` in these commands. SSH comes first:
+
+   ```sh
+   sudo apt install ufw
+   sudo ufw allow from YOUR_NETWORK to any port 22 proto tcp
+   sudo ufw allow from YOUR_NETWORK to any port 443 proto tcp
+   sudo ufw default deny incoming
+   sudo ufw default allow outgoing
+   sudo ufw show added
+   sudo ufw enable
+   ```
+
+   Look at the output of `show added` before the last command: the rule for port 22 must be there, with
+   your network.
+
+3. **Keep this SSH connection open** and try a second one from your computer: `ssh -4 USER@PI`.
+   If it does not work, run `sudo ufw disable` in the first one.
+4. `sudo ufw status verbose` must show `Default: deny (incoming)` and only your two rules.
+
+- The rules are for IPv4. With only `ssh`, your computer may try IPv6 first and wait a while.
+- The name `raspberrypi.local` keeps working, because ufw lets these questions (mDNS) through.
+- If your router gives you **another network** later, SSH stops too. Then use a screen and a keyboard on
+  the Pi, or change the rules before.
+- **Docker opens its ports past ufw.** That is why no container of this server has a port: `caddy` uses the
+  network of the Pi directly, so ufw decides. Do not add `ports:` to `compose.yaml`.
+- Do not forward a port to the Pi in your router. The web app is made for the home network only.
+
 ### Everyday commands
 
 | Task | Command |
@@ -345,12 +405,15 @@ and restart the Pi. The server also runs without the limits.
 | [Update](#update-the-server) | `git pull`, then `deploy/server.sh install` |
 | Use changed settings from `.env` | `deploy/server.sh install` |
 | Give a user a temporary password | `deploy/server.sh reset-password USERNAME` |
+| Get the certificate for a new device | `deploy/server.sh certificate` |
+| [Save, restore or replace](#certificate) the key of the certificate | `deploy/server.sh backup-authority`, `restore-authority FILE`, `replace-authority` |
 
 ### Backup and restore
 
 A **backup** contains all readings, room names, limits, tickets with their comments, users and the
-audit log. Passwords are only in it as hashes. Sessions and network addresses are not in it. Copy it to
-another place, because the SD card can fail. Old backups are not deleted.
+audit log. Passwords are only in it as hashes. Sessions, network addresses and the key of the
+[certificate](#certificate) are not in it. Copy it to another place, because the SD card can fail. Old
+backups are not deleted.
 
 **Keep backups as safe as the Pi itself.** Whoever can read one sees all data. Whoever can change one
 can change the data, for example add an admin, and you would not notice it after a restore. But a backup
@@ -366,6 +429,32 @@ Everyone must log in again. On a new Pi, run `install` first.
 - New readings wait and are stored afterwards.
 - If the Pi loses power during a restore, run `deploy/server.sh install`. It continues with the old data
   or with the complete backup, and deletes nothing before the server runs.
+
+### Certificate
+
+At the first installation, the Pi creates its own certificate authority. Its **certificate** goes to your
+devices and is no secret. Its **key** stays in `/var/lib/home-control-room/caddy`, where only root and the
+container of `caddy` can read it. With this key, somebody in your network could pretend to be your Pi, but
+no other website: the certificate is valid only for the name of the Pi. It ends after 10 years. The
+certificates that `caddy` makes with it last some hours or days, and it renews them by itself.
+
+- **Save the key,** so that your devices do not need a new certificate after a broken SD card. The command
+  asks for a password and encrypts the file with it. Keep the file and the password at two different places:
+
+  ```sh
+  deploy/server.sh backup-authority
+  ```
+
+- **On a new Pi** with the same name, run `install` and then `deploy/server.sh restore-authority FILE`.
+- **Replace it** if somebody else may have the key, or if the Pi gets another name:
+  `deploy/server.sh replace-authority`. Afterwards no device can open the web app until it has the new
+  certificate. **Remove the old one from all devices,** because the stolen key works as long as they trust it.
+- If something fails, the script returns to the certificate authority from before.
+
+Browsers remember for a year that this name needs HTTPS. So a warning cannot be clicked away, and other
+pages of this Pi at `http://raspberrypi.local`, if you have any, open only with HTTPS too. To forget this,
+delete the website data of this name in the browser. The reasons are in
+[decision 0010](docs/decisions/0010-https.md).
 
 ### Update the server
 
@@ -399,45 +488,27 @@ of tickets, users and limits, new passwords, and entries of the audit log. To ke
 `deploy/server.sh backup` first, before `git switch`. Only the newer version can read this copy. Later,
 `git switch BRANCH` and `deploy/server.sh install` update again.
 
+**From a version with the port 8080:** `install` creates the certificate authority and shows the new
+address. The port 8080 and the SSH tunnel are gone. `HCR_HTTP_PORT` in `.env` has no effect any more.
+Continue with the steps 2 to 4 of [Open the web app](#open-the-web-app).
+
 This works with every version since `docs/decisions/0009-backup-and-update.md` exists. Backups from before
 that, which end with `.dump`, need the version that made them. The reasons are in
 [decision 0009](docs/decisions/0009-backup-and-update.md).
 
 ### Web app on the server
 
-Create the first user, an admin. The command asks for a name and a password of at least 12
-characters. There is no default password:
-
-```sh
-deploy/server.sh create-admin
-```
-
 Admins add all other users in the web app. If no admin knows the password any more, use
 `deploy/server.sh reset-password USERNAME`.
 
-The web app is only open on the Pi itself until it is
-[decided](docs/decisions/0002-web-api.md#open-https-in-the-home-network) how to use HTTPS at
-home. From another computer, open a tunnel, an encrypted connection through SSH, and leave it
-open:
+After 5 wrong passwords for the same user from one device, or 20 for all users together from one device,
+logins from this device are refused for up to 15 minutes. After 50 wrong passwords for the same user from
+all devices together, nobody can log in as this user for that time. People who are logged in are not
+affected.
 
-```sh
-ssh -L 8080:127.0.0.1:8080 USER@PI
-```
-
-Then open <http://localhost:8080> on this computer. Use exactly this address, because the server
-refuses other names. If you use another port, set `HCR_HTTP_PORT` in `.env` and use the same
-number at all three places.
-
-The [demo](#try-it-without-a-pi) uses the name `127.0.0.1` instead of `localhost`. Browsers do not
-separate cookies by port, so with the same name the two would log each other out. To open a demo
-that runs on the Pi, use `ssh -L 8081:127.0.0.1:8081 USER@PI` and <http://127.0.0.1:8081>.
-
-Use **Chrome, Edge or Firefox**. They accept secure cookies on `http://localhost`. Safari
-does not accept ours there (checked with version 27.0.1), so you would see the login page again
-and again. This also means that phones cannot use the web app yet.
-
-After 5 wrong passwords for the same user, or 20 for all users together, logins are refused
-for up to 15 minutes. People who are logged in are not affected.
+The [demo](#try-it-without-a-pi) has no HTTPS and is only open on the computer where it runs, at
+<http://127.0.0.1:8081>. Browsers other than Safari accept secure cookies there. To open a demo that runs on
+the Pi, use `ssh -L 8081:127.0.0.1:8081 USER@PI`.
 
 ### Humidity tickets
 
@@ -477,9 +548,12 @@ the worker then says so once a day.
 ### Uninstall
 
 ```sh
-deploy/server.sh uninstall                  # keeps the readings and passwords
+deploy/server.sh uninstall                  # keeps the readings, passwords and the certificate
 deploy/server.sh uninstall --delete-data    # deletes them too, but not your backups
 ```
+
+Afterwards, remove the certificate from your devices, as in the [guide](docs/guides/phone.en.md), and
+the rule of the firewall: `sudo ufw delete allow from YOUR_NETWORK to any port 443 proto tcp`
 
 The collector keeps running and only prints its readings again.
 
@@ -539,8 +613,11 @@ This starts the app with invented rooms, tickets and users. The backend is not n
 | Build to `web/dist` | `npm run build` |
 | Show the build with invented data and the real security policy | `npm run preview` |
 | Browser tests of the build | `npm run test:e2e` |
+| The same with the browser of the iPhone, or with Firefox | `npm run test:webkit`, `npm run test:firefox` |
 | Correct the formatting | `npm run format` |
 | Draw the icons again | `npm run icons` |
+
+The tests with WebKit and Firefox first need `npx playwright install webkit firefox`, about 600 MB on the disk.
 
 The basic browser tests also run against the real backend. They change nothing there, except that
 they log in and out, and leave no files behind, because these would contain the password and the
@@ -591,14 +668,19 @@ uv run python -m home_control_room.server.api.openapi
 
 GitHub Actions runs the same checks for every pull request. It also installs, updates and
 uninstalls the [collector service](tests/deploy/test_service.sh) and the
-[server](tests/deploy/test_server.sh), and lets [updates and restores](tests/deploy/test_update.sh)
-fail, on throwaway Debian 13 systems. Never run these tests directly on your Pi. On another computer
+[server](tests/deploy/test_server.sh), lets [updates and restores](tests/deploy/test_update.sh)
+fail, tries the [firewall and the certificate](tests/deploy/test_https.sh) from invented networks, and
+opens the web app of the real server in the [browsers of the phones](tests/deploy/test_browsers.sh), on
+throwaway Debian 13 systems. Never run these tests directly on your Pi. On another computer
 with Docker, this script creates such a system and removes it again. It needs a privileged container:
 
 ```sh
 tests/deploy/in_throwaway_system.sh test_server.sh
 tests/deploy/in_throwaway_system.sh test_update.sh updates
 tests/deploy/in_throwaway_system.sh test_update.sh restores
+tests/deploy/in_throwaway_system.sh test_update.sh old-port
+tests/deploy/in_throwaway_system.sh test_https.sh
+tests/deploy/in_throwaway_system.sh test_browsers.sh
 ```
 
 A new table in the database needs a decision: is its content part of a backup? Add it to one of the two
