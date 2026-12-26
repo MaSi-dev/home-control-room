@@ -20,9 +20,9 @@ Such a known browser has its own counter. All others share the old ones.
 | A new role keeps the known browsers | The password is the same, and nothing was lost | Forget them |
 | At most 20 for each user, the oldest is forgotten | The table cannot grow for ever | No limit |
 | To change the own password, the session has a counter of its own | Others cannot block it, and deleting the other cookie gives no new tries | The counter of the browser |
-| A forgotten browser stays in the table, marked as forgotten | Otherwise a copy of its cookie would become known again, if another user of the browser keeps the cookie valid | Delete the row |
+| A forgotten browser stays in the table, marked as forgotten, until its cookie is valid for nobody | Otherwise a copy of its cookie would become known again, if another user of the browser keeps the cookie valid | Delete the row |
 | A blocked attempt is refused before it waits for a password check, and is counted after waiting | It takes nobody's place, and many requests at once still get no extra tries | Only one of the two checks |
-| Of the 14 places for password checks (2 at a time, 12 wait, before it was 8), one address gets 6, all unknown browsers 10 and one known browser 2 | A flood always leaves places for known browsers. A family can still log in at the same moment. It is counted in memory, because there is one API process | A queue for each address |
+| Of the 14 places for password checks (2 at a time, 12 wait, before it was 8), one address gets 6, all unknown browsers 10 and one known browser 2 for logins and 2 for changing the password | A flood always leaves places for known browsers. A family can still log in at the same moment. It is counted in memory, because there is one API process | A queue for each address |
 | Unknown users and all kinds of cookies cause the same questions to the database and one password check | The answer and its time say nothing about them | Stop early |
 
 ## Known limits

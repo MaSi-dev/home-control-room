@@ -126,8 +126,8 @@ def test_two_users_of_one_browser_are_both_known(api, admin, add_user, owner):
     assert known_devices.find(owner, token, 2)
 
 
-@pytest.mark.parametrize("change", ["new password", "reset", "inactive"])
-def test_a_forgotten_token_never_comes_back(api, admin, add_user, app, change):
+@pytest.mark.parametrize("change", ["new password", "reset", "inactive", "too many"])
+def test_a_forgotten_token_never_comes_back(api, admin, add_user, app, owner, change):
     """Also not if it is still valid for another user of the same browser."""
     add_user("sam")
     tablet = Browser(api).log_in("sam").log_in("alex")
@@ -140,8 +140,17 @@ def test_a_forgotten_token_never_comes_back(api, admin, add_user, app, change):
         accounts.reset_password_by_command(
             app, 1, app.execute("SELECT password_hash FROM users WHERE id = 1").fetchone()[0]
         )
+    elif change == "inactive":
+        known_devices.forget_all(app, 1)
     else:
-        known_devices.forget_all(app, 1)  # what happens when a user becomes inactive
+        for _ in range(20):
+            known_devices.remember(app, 1, None)
+    # The other user was here later, so only the row of this one gets too old.
+    owner.execute(
+        "UPDATE known_devices SET last_login_at = now() - interval '181 days' "
+        "WHERE user_id = 1 AND forgotten"
+    )
+    known_devices.delete_expired(app)
     assert tablet.try_login("alex", password).status_code == 200
     assert token_of(tablet) != copy
     # The other user joins the new token with the next login, and then both are known again.
@@ -152,6 +161,21 @@ def test_a_forgotten_token_never_comes_back(api, admin, add_user, app, change):
     assert not helps(api, copy, "alex")
     assert helps(api, copy, "sam")  # nothing changed for the other user
     assert helps(api, token_of(tablet), "alex")
+
+
+def test_forgotten_rows_are_deleted_when_nobody_can_use_the_token(app, admin, add_user, owner):
+    add_user("sam")
+    shared = token_of(admin.log_in("sam"))
+    known_devices.remember(app, 1, None)
+    known_devices.forget_all(app, 1)
+    known_devices.delete_expired(app)
+    assert owner.execute("SELECT user_id FROM known_devices ORDER BY 1").fetchall() == [(1,), (2,)]
+    owner.execute(
+        "UPDATE known_devices SET last_login_at = now() - interval '181 days' WHERE user_id = 2"
+    )
+    known_devices.delete_expired(app)
+    assert owner.execute("SELECT count(*) FROM known_devices").fetchone() == (0,)
+    assert known_devices.remember(app, 1, shared) != shared
 
 
 def test_nobody_can_choose_a_token(api, admin):
@@ -407,6 +431,30 @@ def test_a_known_device_cannot_take_all_places(api, admin, resident, passwords):
         go_on.set()
         assert login.result().status_code == 200
         assert sorted(one.result().status_code for one in flood) == [200] * 2 + [503] * 8
+
+
+def test_logins_and_password_changes_of_a_browser_have_two_places_each(api, admin, passwords):
+    body = {"current_password": "invented but wrong", "new_password": NEW}
+    token, session = token_of(admin), admin.client.cookies.get(COOKIE)
+
+    def change(_):
+        browser = with_token(api, token)
+        browser.client.cookies.set(COOKIE, session, domain="home.example")
+        browser.csrf_token = admin.csrf_token
+        return problem(browser.put("/api/me/password", body))
+
+    with ThreadPoolExecutor(8) as threads, slow_checks(passwords) as (go_on, _):
+        logins = [threads.submit(guess_once, api, token) for _ in range(4)]
+        changes = [threads.submit(change, number) for number in range(4)]
+        wait_until(lambda: sum(one.done() for one in logins) == 2)
+        wait_until(lambda: sum(one.done() for one in changes) == 2)
+        go_on.set()
+        for answers in (logins, changes):
+            assert sorted(one.result() for one in answers) == [WRONG] * 2 + [NO_PLACE] * 2
+
+
+def guess_once(api, token):
+    return problem(with_token(api, token).try_login("alex", "invented but wrong"))
 
 
 def test_a_blocked_attempt_does_not_wait(api, admin, passwords):

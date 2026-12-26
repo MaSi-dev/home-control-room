@@ -26,7 +26,7 @@ PER_USERNAME = 50
 # How many requests may check a password or wait for it. All of them together have 14 places, see
 # `passwords`. So some are always left for known devices, also if many addresses attack. An address
 # has enough for a family that logs in at the same moment.
-PLACES_PER_KNOWN_DEVICE = 2
+PLACES_PER_KNOWN_DEVICE = 2  # and 2 for changing the password in it
 PLACES_PER_ADDRESS = 6
 PLACES_FOR_UNKNOWN_DEVICES = 10
 

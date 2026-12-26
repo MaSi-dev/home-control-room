@@ -119,11 +119,13 @@ until `Retry-After`.
   of the logins counts, not the clock.
 - A new own password keeps only this browser known, with a new token. A reset by an admin or on the
   command line, and becoming inactive, forget all browsers of the user. A forgotten cookie never becomes
-  known again for this user, also not in a browser that others still use.
+  known again for this user, also not in a browser that others still use. That browser gets a new
+  cookie at the next login of this user.
 - `PUT /api/me/password` always needs a session, which has its own counter there: 10 wrong passwords in
   15 minutes, with or without the other cookie.
 - Only a few passwords are checked at the same time, and the others wait. One known browser has 2
-  places, an address 6, and all unknown browsers together 10 of 14. More are refused at once with 503.
+  places for logins and 2 for changing the password, an address 6, and all unknown browsers together 10
+  of 14. More are refused at once with 503.
 - The addresses are deleted when they no longer count.
 
 The reasons are in [decision 0007](decisions/0007-login-limit.md).

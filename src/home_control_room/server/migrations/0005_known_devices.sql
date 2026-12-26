@@ -7,8 +7,8 @@ CREATE TABLE known_devices (
     last_login_at timestamptz NOT NULL,
     -- The order of the logins. The time is no help after the clock was set back.
     login_number bigint GENERATED ALWAYS AS IDENTITY,
-    -- After a new password. The row stays, so that this user never becomes known again by a copy of
-    -- the token, which can still be valid for another user of the browser.
+    -- After a new password, or if there are too many. The row stays as long as the token is valid for
+    -- another user of the browser, so that this user never becomes known again by a copy of it.
     forgotten boolean NOT NULL DEFAULT false,
     PRIMARY KEY (token_hash, user_id)
 );

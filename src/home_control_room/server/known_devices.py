@@ -44,7 +44,7 @@ def remember(connection: psycopg.Connection, user_id: int, token: str | None) ->
         [token_hash, user_id],
     )
     connection.execute(
-        "DELETE FROM known_devices WHERE user_id = %(user)s AND token_hash IN ("
+        "UPDATE known_devices SET forgotten = true WHERE user_id = %(user)s AND token_hash IN ("
         "SELECT token_hash FROM known_devices WHERE user_id = %(user)s AND NOT forgotten "
         "ORDER BY login_number DESC OFFSET %(limit)s)",
         {"user": user_id, "limit": MAX_PER_USER},
@@ -57,7 +57,17 @@ def forget_all(connection: psycopg.Connection, user_id: int) -> None:
 
 
 def delete_expired(connection: psycopg.Connection) -> None:
-    connection.execute("DELETE FROM known_devices WHERE last_login_at <= now() - %s", [MAX_AGE])
+    """Delete what is no longer needed.
+
+    A forgotten row must stay as long as the token is valid for another user of the browser. When
+    it is valid for nobody, `remember` never takes it again.
+    """
+    connection.execute(
+        "DELETE FROM known_devices AS one WHERE NOT forgotten AND last_login_at <= now() - %(age)s "
+        "OR forgotten AND NOT EXISTS (SELECT FROM known_devices WHERE token_hash = one.token_hash "
+        "AND NOT forgotten AND last_login_at > now() - %(age)s)",
+        {"age": MAX_AGE},
+    )
 
 
 def _may_keep(connection: psycopg.Connection, user_id: int, token: str) -> bool:
