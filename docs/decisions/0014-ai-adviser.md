@@ -31,7 +31,7 @@ one shared role as in [0004](0004-backend.md).
 | Context builder and checker | the data listed below, released devices, limits | requests and proposals, audit log | none |
 | Adviser | only the prepared context | only its answer | the key of the AI service, and only this one address |
 | Backend | proposals and results | approvals, emergency stop, audit log | none |
-| Action service | proposals, approvals, limits, the stop, latest readings and room status, whether the approver is still active and has the role | executions and results, audit log, a comment or a ticket through one fixed function | device keys, only the addresses of the devices |
+| Action service | proposals, approvals, limits, the stop, latest readings and room status, status and `version` of the ticket, whether the approver is still active and has the role | executions and results, audit log, through one fixed function in the database: a comment, a new ticket, or a new priority and assignee | device keys, only the addresses of the devices |
 
 No program can change a proposal or an approval after it was saved. Database rights and triggers
 enforce this, as for the audit log.
@@ -100,7 +100,7 @@ proposal is shown, and again by the action service with the current state of the
 
 | Action | Fixed limits | Risk | Who approves | Expires after |
 |---|---|---|---|---|
-| Change the target temperature of a room | 16 to 23 °C, at most 2 °C at once, for 1 to 12 hours, one change per room and hour | medium | admin | 15 minutes |
+| Change the target temperature of a room | 16 to 23 °C, at most 2 °C at once, for 1 to 12 hours, one change per room and hour. **Only if the device itself ends the change** at that time | medium | admin | 15 minutes |
 | Switch a light on or off | only lights that an admin has released, 10 changes an hour | low | admin or resident | 5 minutes |
 | Change a ticket | only priority and assignee of an open ticket, who must be an active user; only if the ticket still has the `version` of the proposal | low | admin or resident | 24 hours |
 | Everything else: locks, alarm, camera, sockets, cooker, boiler | **not possible**, the program has no code for it | | | |
@@ -126,16 +126,19 @@ The action service takes these steps:
    used.
 2. **Compare.** It reads the device. If it does not have the old value of the proposal, somebody else
    changed it: stop, nothing is sent.
-3. **Send once,** and never send again by itself.
+3. **Send once.** Directly before sending, it takes the lock of the emergency stop, reads the stop and the
+   expiry again, saves "sending", sends with a short time limit, and only then gives the lock back. It
+   never sends again by itself.
 4. **Check.** It reads the device again and saves the result: done, failed, or **unknown**, for
    example after a power failure in between. Unknown is never repeated. It is shown to people, and new
    actions for this device wait until a person has looked at it.
 
-**Going back** to the old value, after an error or when the time is over, is an action under the same
-rules: only if the device still has exactly the value that we set, the stop is off, and the old value
-is within the limits. If a person changed the thermostat in the meantime, their setting stays. If
-going back is not possible, people get a notice. If the device can end a change by itself, we use this
-instead.
+**Going back** is first of all the job of the device: a temporary change of the heating is only offered
+if the device ends it by itself, also when our server is off or the stop is on. If the simulator and
+the real device cannot do this, the action is not built. Going back early, or after an error, is an
+action under the same rules: only if the device still has exactly the value that we set, the stop is
+off, and the old value is within the limits. If a person changed the thermostat in the meantime, their
+setting stays. If going back is not possible, people get a notice.
 
 A failure becomes a comment on the open ticket of the room, or a ticket of a new kind "device" if
 there is none. The rule "one open ticket per room" of [0006](0006-humidity-tickets.md) is then one
@@ -144,10 +147,11 @@ per room and kind.
 ## Emergency stop
 
 - A button for **every** user in the web app, and `deploy/server.sh stop-actions` on the Pi.
-- The stop and the claim of an action use the same lock. So after the stop is confirmed, no new action
-  can begin. The page says honestly if one command was already on its way, and shows its result.
-- All open approvals become invalid, also for later. Going back is stopped too. The stop does not
-  change devices, and their normal controls always keep working without us.
+- Sending needs the lock of the stop. So pressing the button waits for a command that is being sent at
+  this moment, a few seconds at most, and after the confirmation nothing is sent any more, also not for
+  approvals that were already claimed. The page shows the result of that last command.
+- All open approvals become invalid, also for later. Going back is stopped too, except
+  what the device does by itself. The stop does not change devices, and their normal controls always keep working without us.
 - Only an admin can end it, with a password and a reason.
 - It is on after the installation, **after each restore of a backup**, and if its state cannot be
   read. A restore also makes all proposals and approvals invalid, so an old one never comes back.
@@ -165,10 +169,9 @@ not contain this table, so it really ends after this time. The audit log keeps o
 
 | ITIL practice | Here |
 |---|---|
-| Incident management | The ticket. The adviser may explain it and suggest a next step. Closing stays with rules and people |
+| Incident management | The ticket. The adviser may explain it and suggest a next step, a priority or an assignee. These are normal work on an incident, not a change, but they still need a click because the AI suggested them. Closing stays with rules and people |
 | Problem management | A later step: "the third ticket in this bathroom this month" as a fixed rule, with a text by the AI |
 | Change enablement | A proposal for a device is a request for change, with risk, approval, time and result. All of them are **normal changes**: each one is assessed and approved. ITIL also has **standard changes**, which are approved in advance. We do not use them, because AGENTS.md asks for a human approval each time. An **emergency change** is done by hand at the device and written down afterwards |
-| Service request management, ticket work | Priority and assignee of a ticket are normal work on an incident, not a change. They still need a click, because the AI suggested them |
 | Risk management | The risk class of each action, fixed limits, and a review of the list twice a year. The table below is the beginning of a risk register |
 | Service configuration management | The released devices with their limits, seen as configuration items |
 | Continual improvement | A monthly count: suggestions, approved, rejected, went back, wrong |
