@@ -18,6 +18,7 @@ below 60 % for 30 minutes, with limits per room. The exact rules are in
 | All of them are marked in one transaction, before any room is checked. For 50 000 readings, this takes 0.2 seconds on the test machine | After an interruption, the rest could become the past and open a ticket | Small steps |
 | "From the future" means later than the first moment in which the clock was not set for an hour. This moment stays the same if the marking fails, or if the database is down then, and works only later. The worker remembers what it has stored since, and does not mark it | Otherwise the time of some wrong readings comes before the next try, and they look real | The time of each try |
 | The pause, the reopening and the start of an open ticket are corrected together with the marking, see [0008](0008-ticket-rules.md) | They are compared with the readings, so both must fit together at any time | Two steps |
+| They are marked in the first round in which the clock can be trusted, before new messages are stored. If this fails, the worker tries again after a second, and stores readings in the meantime | Until then, the app shows such a reading as the current one when its time comes | With the next check, up to a minute later |
 | Marked readings are never shown or counted, also not in the charts. Only a real reading with the same time replaces a marked one: its time must not be in the future, and its values must be different | A wrong value must not look like the current one, or hide a real one. The same values are only the same message again, which the broker may send at any time | Showing them with a mark, or replacing them with every message |
 | A room with old readings that were not checked keeps them | Deleting could remove a series before it opened a ticket | Delete them anyway |
 | (replaced) The highest humidity is read again once, when the ticket opens and when it closes | It includes older parts of the series and late readings | Read all readings of the ticket each minute |
@@ -51,6 +52,9 @@ below 60 % for 30 minutes, with limits per room. The exact rules are in
   the worker has run for an hour with a steady clock. If it stops before, and starts again only when
   the time of these readings is over, they look like normal ones. The same is true for readings that
   are less than an hour ahead when the clock is corrected.
+- A wrong reading can be shown as the current one for a moment. This can only happen if its time falls
+  exactly between the end of the hour and the marking. Normally this is about a second, and longer only
+  if the database is locked or the worker does not run at that moment.
 - Wrong messages that were never stored before, for example because the database was down, look real
   if they arrive only when their time is over.
 - If a real reading has the same time and the same values as a marked one, it counts as the same message

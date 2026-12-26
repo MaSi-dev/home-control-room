@@ -28,21 +28,21 @@ def assert_safe(answer):
     assert "x-powered-by" not in answer.headers
 
 
-def test_all_kinds_of_answers_have_the_headers(admin, owner):
+def test_all_kinds_of_answers_have_the_headers(admin, browser, owner):
     answers = {
         200: admin.get("/api/users"),
         404: admin.get("/nothing"),
         400: admin.get("/", headers={"Host": "other.example"}),
         403: admin.delete("/api/session", headers={"Origin": None}),
-        422: admin.post("/api/session", {}),
-        401: admin.try_login("nobody"),
+        422: browser.post("/api/session", {}),
+        401: browser.try_login("nobody"),
     }
     for path in ("/", "/sw.js", "/assets/index-abc123.js"):
         assert_safe(admin.get(path))
     etag = admin.get("/").headers["etag"]
     answers[304] = admin.get("/", headers={"If-None-Match": etag})
     for _ in range(5):
-        answers[429] = admin.try_login("nobody")
+        answers[429] = browser.try_login("nobody")
     answers[204] = admin.put("/api/users/1/password", {"password": "invented reset word"})
     admin.log_in("alex", "invented reset word")
     owner.execute("DROP TABLE users CASCADE")
@@ -170,7 +170,7 @@ def test_unexpected_errors_tell_nothing(admin, owner, caplog):
     assert secret not in caplog.text
 
 
-def test_logs_and_answers_contain_no_secrets(api, admin, resident, owner, caplog):
+def test_logs_and_answers_contain_no_secrets(browser, admin, resident, owner, caplog):
     caplog.set_level(logging.DEBUG)
     caplog.set_level(logging.WARNING, "httpx2")  # the client, which is not part of us
     texts = []
@@ -179,9 +179,11 @@ def test_logs_and_answers_contain_no_secrets(api, admin, resident, owner, caplog
         texts.append(answer.text)
 
     secrets = [password_of("alex"), "invented typed wrong", "invented first word", "query-secret"]
-    remember(admin.try_login("alex", "invented typed wrong"))
-    remember(admin.request("POST", "/api/session", content=b'{"password": "invented first word'))
-    remember(admin.post("/api/session", {"username": "alex", "password": ["invented first word"]}))
+    remember(browser.try_login("alex", "invented typed wrong"))
+    remember(browser.request("POST", "/api/session", content=b'{"password": "invented first word'))
+    remember(
+        browser.post("/api/session", {"username": "alex", "password": ["invented first word"]})
+    )
     remember(admin.get("/api/audit-log?before=query-secret"))
     remember(admin.get("/api/users?token=query-secret"))
     remember(admin.get("/api/audit-log"))
