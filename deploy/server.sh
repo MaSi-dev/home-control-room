@@ -291,6 +291,9 @@ prepare_version() {
     use_version "$NEW" closed
     check_space "$(docker_folder)" 1000000000
     build
+    # Otherwise the server would be closed during the download, or stay closed if it fails.
+    compose pull --quiet --policy missing db mqtt ||
+        fail "the images of the other programs could not be downloaded. $NOTHING_CHANGED"
     check_port
 }
 
@@ -376,6 +379,8 @@ remove_remains() {
 # Versions that are not in use, with their images.
 remove_other_versions() {
     local folder name image
+    # Without an answer, nobody knows whether a container still needs one of the folders.
+    "${DOCKER[@]}" version >/dev/null 2>&1 || return 0
     for folder in "$VERSIONS"/*/; do
         name=$(basename "$folder")
         image=$PROJECT-server:$name

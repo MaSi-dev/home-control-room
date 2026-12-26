@@ -33,7 +33,13 @@ services:
     user: "1883:1883"
     mem_limit: 96m
     volumes:
-      - ./deploy/mosquitto:/config:ro
+      # Docker must never create the folders of this project. They would belong to root, and block the
+      # next update.
+      - type: bind
+        source: ./deploy/mosquitto
+        target: /config
+        read_only: true
+        bind: {create_host_path: false}
       - mqtt-data:/mosquitto/data
       # The collector on the Pi has no network. It uses the Unix socket in this folder.
       - ${MQTT_SOCKET_DIR:-mqtt-socket}:/run/mqtt
