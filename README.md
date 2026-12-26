@@ -386,7 +386,8 @@ If the Pi loses power during an update, run `deploy/server.sh install` again. Un
 can stay stopped.
 
 To **go back to an older version**, also some time after an update, restore the backup from before the
-update with the older version. After a failed update, the script prints both commands with the right names:
+update with the older version. After a failed update, the script prints these commands with the right names. If `.env` has
+changed since the last version that ran, it also prints how to get the old settings back:
 
 ```sh
 git switch --detach OLD_VERSION

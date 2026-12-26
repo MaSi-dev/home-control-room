@@ -248,6 +248,7 @@ finish_version() {
         echo "SECRETS_DIR='$SECRETS_DIR'"
         echo "HCR_IMAGE_TAG=installed"
     } >"$new/.env"
+    cp "$ROOT/.env" "$new/settings"
     tables_version >"$new/tables"
     git -C "$ROOT" rev-parse --short HEAD >"$new/commit" 2>/dev/null || echo "?" >"$new/commit"
     "${DOCKER[@]}" tag "$PROJECT-server:latest" "$PROJECT-server:installed"
@@ -260,7 +261,7 @@ finish_version() {
 
 # After a failed or interrupted update or restore. It must also work if the new version is broken.
 return_to_installed() {
-    local services backup
+    local services backup settings=
     if [[ ! -d $INSTALLED ]]; then
         echo "The server is not running. Solve the problem and run: deploy/server.sh install"
         return 0
@@ -282,12 +283,16 @@ return_to_installed() {
         return 0
     fi
     backup=$(find "$BACKUPS" -name 'before-update-*.tar.gz' 2>/dev/null | sort | tail -n 1)
+    # The new settings can be the reason for the failure, or unknown to the old version.
+    if ! cmp --silent "$ROOT/.env" "$INSTALLED/settings"; then
+        settings=$'\n  cp data/installed/settings .env'
+    fi
     cat <<TEXT
 The tables were already changed for the new version, so the version from before cannot use them.
 Nothing is lost: new readings wait. Solve the problem and run "deploy/server.sh install" again.
 Or go back to the version and the data from before the update. This loses everything after it:
 
-  git switch --detach $(<"$INSTALLED/commit")
+  git switch --detach $(<"$INSTALLED/commit")$settings
   deploy/server.sh restore ${backup:-data/backups/FILE}
 TEXT
 }

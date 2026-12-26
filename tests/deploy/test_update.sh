@@ -135,15 +135,19 @@ test_failed_update_with_new_tables() {
     expect "the new data can still be saved" quietly script backup "$BACKUPS/failed-update.tar.gz"
 
     echo "== Back to the old version"
-    local commands
-    commands=$(grep -E '^  (git switch|deploy/server.sh)' "$WORK/advice")
-    expect "it says which commands lead back" test "$(wc -l <<<"$commands")" = 2
-    repair_worker
+    local commands mode
+    mode=$(stat -c %a "$CHECKOUT/.env")
+    commands=$(grep '^  ' "$WORK/advice")
+    expect "it says which commands lead back" test "$(wc -l <<<"$commands")" = 3
+    expect "also to the old settings" grep -q "cp data/installed/settings .env" <<<"$commands"
     reading test_waiting 1 | publish
     (cd "$CHECKOUT" && bash -euc "${commands/%.tar.gz/.tar.gz --yes}") >"$(output)" 2>&1 ||
         { cat "$(output)" && failed "the way back"; }
     expect "the old version runs" running
     expect "with the old tables" test "$(version)" = "$OLD_TABLES"
+    refuse "the setting that broke the worker is gone" \
+        grep -q "^READINGS_RETENTION_DAYS=5$" "$CHECKOUT/.env"
+    expect "the settings are still private" test "$(stat -c %a "$CHECKOUT/.env")" = "$mode"
     expect "it is the old commit" test "$(git -C "$CHECKOUT" rev-parse --short HEAD)" = "$OLD"
     expect "readings that waited are stored" wait_for 20 stored test_waiting 1
     expect "what came after the backup is gone" test "$(rooms)" = "before_update first test_waiting"

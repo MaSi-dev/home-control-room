@@ -194,7 +194,7 @@ def test_a_full_disk_ends_the_backup_at_once(filled):
     assert filled.execute("SELECT 1").fetchone() == (1,)
 
 
-@pytest.mark.parametrize("version", range(1, len(OURS) + 1))
+@pytest.mark.parametrize("version", range(backup.OLDEST_VERSION, len(OURS) + 1))
 def test_a_backup_of_an_older_version_is_brought_up_to_date(database_url, empty, version):
     with connect(database_url) as connection:
         set_up_roles(connection, PASSWORDS)
@@ -333,6 +333,32 @@ def test_other_columns_and_names_are_refused(filled, empty):
 def test_a_strange_manifest_is_refused(owner, change):
     with pytest.raises(BackupError, match="not a complete backup"):
         backup.check(opened(with_manifest(saved(owner), change)))
+
+
+def test_the_oldest_version_is_the_first_with_all_tables(database_url):
+    with connect(database_url) as connection:
+        set_up_roles(connection, PASSWORDS)
+        for version in range(1, backup.OLDEST_VERSION + 1):
+            migrate(connection, OURS[:version])
+            tables = {
+                name
+                for (name,) in connection.execute(
+                    "SELECT tablename FROM pg_tables WHERE schemaname = 'hcr'"
+                )
+            }
+            assert (tables >= set(backup.SAVED)) == (version == backup.OLDEST_VERSION)
+
+
+@pytest.mark.parametrize("version", range(backup.OLDEST_VERSION))
+def test_a_backup_without_the_newer_tables_is_refused(owner, version):
+    """Loading it would work, and replace all tickets, users and the audit log by nothing."""
+
+    def older(manifest):
+        manifest["migrations"] = manifest["migrations"][:version]
+        manifest["tables"] = manifest["tables"][:version]
+
+    with pytest.raises(BackupError, match="not a complete backup"):
+        backup.check(opened(with_manifest(saved(owner), older)))
 
 
 def test_another_format_is_refused(owner):

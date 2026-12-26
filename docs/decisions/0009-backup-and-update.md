@@ -56,7 +56,8 @@ A Pi with an SD card is slower.
 - After an update that changed the tables, going back loses everything since the backup.
 - If a restore fails only after the worker has started, the readings that it stored in these seconds are
   lost, because they are only in the database that is thrown away. The log of the collector still has them.
-- A failed update returns to the old settings, but `.env` keeps the new ones, so that you can correct them.
+- A failed update returns to the old settings, but `.env` keeps the new ones, so that you can correct
+  them. If you must go back to the old version, the script also prints how to get the old ones.
 - An update or restore needs some seconds to a few minutes without the web app. Readings wait.
 - An interrupted restore can leave a database with a name like `hcr_replaced_20300101_120000`. It has the
   data from before, and the next successful `install` or `restore` deletes it.

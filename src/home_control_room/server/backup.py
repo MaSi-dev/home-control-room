@@ -56,6 +56,9 @@ LEFT_OUT = (
 SAVED_DEFAULTS = (("rooms", "humidity_checked_until"),)
 
 FORMAT = 1
+# The first version with all tables in SAVED. A file that claims to be older would replace the
+# missing ones by empty ones, also the audit log.
+OLDEST_VERSION = 4
 RESTORE_DATABASE = "hcr_restore"
 MANIFEST = "manifest.json"
 MAX_MANIFEST = 1_000_000  # bytes
@@ -311,6 +314,8 @@ class BackupFile:
             if entry.size > MAX_MANIFEST:
                 raise ValueError
             self.manifest = Manifest.from_json(self._archive.extractfile(entry).read())
+            if len(self.manifest.migrations) < OLDEST_VERSION:
+                raise ValueError
         check_history(self.manifest.migrations, load_migrations(), of="the backup")
 
     def _next(self, name: str) -> tarfile.TarInfo:
