@@ -1,4 +1,4 @@
-"""Read rooms, their latest reading and the history for the charts."""
+"""Read rooms, their latest values and the history for the charts."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -30,7 +30,8 @@ _ROOMS = """
         CASE WHEN last_rejected_at <= statement_timestamp() + interval '5 minutes'
             THEN last_rejected_at END AS last_rejected_at, statement_timestamp() AS server_time,
         humidity_open_above::float8 AS open_above, humidity_close_below::float8 AS close_below,
-        humidity_minutes AS minutes, ticket_id, ticket_number, hourly_temperature, hourly_humidity
+        humidity_minutes AS minutes, ticket_id, ticket_number, hourly_temperature, hourly_humidity,
+        heating_at, heating_temperature, target_temperature, valve_position
     FROM rooms LEFT JOIN LATERAL (
         SELECT * FROM readings
         WHERE room_id = rooms.id AND NOT clock_was_wrong
@@ -53,6 +54,14 @@ _ROOMS = """
         SELECT room_id AS ticket_room, id AS ticket_id, number AS ticket_number
         FROM tickets WHERE status <> 'closed'
     ) AS open_ticket ON ticket_room = rooms.id
+    LEFT JOIN LATERAL (
+        SELECT measured_at AS heating_at, temperature::float8 AS heating_temperature,
+            target_temperature::float8 AS target_temperature, valve_position
+        FROM heating_readings
+        WHERE room_id = rooms.id AND NOT clock_was_wrong
+            AND measured_at <= statement_timestamp() + interval '5 minutes'
+        ORDER BY measured_at DESC LIMIT 1
+    ) AS latest_heating ON true
     ORDER BY name
 """
 

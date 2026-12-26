@@ -65,6 +65,7 @@ def test_the_types_of_the_web_app_fit():
         "Role": schemas["User"]["properties"]["role"],
         "RoomStatus": schemas["Room"]["properties"]["status"],
         "MouldRisk": schemas["Climate"]["properties"]["mould_risk"]["anyOf"][0],
+        "HeatingStatus": schemas["Heating"]["properties"]["status"],
         "HistoryRange": schemas["History"]["properties"]["range"],
         "TicketState": state,
         "TicketStatus": schemas["Ticket"]["properties"]["status"],

@@ -1215,6 +1215,51 @@
         ],
         "title": "Health"
       },
+      "Heating": {
+        "properties": {
+          "measured_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Measured At"
+          },
+          "temperature": {
+            "type": "number",
+            "title": "Temperature"
+          },
+          "target_temperature": {
+            "type": "number",
+            "title": "Target Temperature"
+          },
+          "valve_position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valve Position"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "silent"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "measured_at",
+          "temperature",
+          "target_temperature",
+          "valve_position",
+          "status"
+        ],
+        "title": "Heating"
+      },
       "History": {
         "properties": {
           "range": {
@@ -1554,6 +1599,16 @@
           "climate": {
             "$ref": "#/components/schemas/Climate"
           },
+          "heating": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Heating"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "limits": {
             "$ref": "#/components/schemas/HumidityLimits"
           },
@@ -1575,6 +1630,7 @@
           "status",
           "latest",
           "climate",
+          "heating",
           "limits",
           "open_ticket"
         ],
