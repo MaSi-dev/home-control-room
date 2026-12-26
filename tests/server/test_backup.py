@@ -6,6 +6,7 @@ import json
 import secrets
 import sys
 import tarfile
+import tracemalloc
 import types
 
 import psycopg
@@ -98,7 +99,7 @@ def members(data):
 
 def packed(entries):
     file = io.BytesIO()
-    with tarfile.open(fileobj=file, mode="w:gz") as archive:
+    with tarfile.open(fileobj=file, mode="w:gz", compresslevel=1) as archive:
         for entry, data in entries:
             entry.size = len(data)
             archive.addfile(entry, io.BytesIO(data))
@@ -215,7 +216,7 @@ def test_a_backup_of_an_older_version_is_brought_up_to_date(database_url, empty,
 
 def test_somebody_must_decide_about_each_new_table(owner):
     saved(owner)  # fails with the name of the table if one of our own tables is in neither list
-    assert not set(backup.SAVED) & set(backup.LEFT_OUT)
+    assert not backup.SAVED.keys() & backup.LEFT_OUT.keys()
     owner.execute("CREATE TABLE forgotten (id integer)")
     with pytest.raises(BackupError, match=r"forgotten.*SAVED or LEFT_OUT in server/backup\.py"):
         saved(owner)
@@ -236,7 +237,7 @@ def test_defaults_that_are_data_are_saved():
             )
 
     different = {(table, column) for table, column, _ in defaults() ^ defaults()}
-    assert different == set(backup.SAVED_DEFAULTS)
+    assert {f"{table}.{column}" for table, column in different} == backup.SAVED_DEFAULTS.keys()
 
 
 # --- Everything else is refused ---
@@ -295,8 +296,105 @@ def test_a_missing_table_is_refused(filled, empty, table):
     manifest = json.loads(entries[0][1])
     manifest["tables"] = [one for one in manifest["tables"] if one["name"] != table]
     entries[0] = (entries[0][0], json.dumps(manifest).encode())
-    entries = [(entry, data) for entry, data in entries if entry.name != f"{table}.copy"]
-    refused(empty, packed(entries), "does not have the tables of its version")
+    data = packed([(entry, text) for entry, text in entries if entry.name != f"{table}.copy"])
+    reason = "does not have the tables of its version"
+    with pytest.raises(BackupError, match=reason):
+        backup.check(opened(data))
+    refused(empty, data, reason)
+
+
+@pytest.mark.parametrize("table", [*backup.SAVED, *backup.LEFT_OUT])
+def test_a_damaged_database_is_not_saved(filled, table):
+    """Otherwise it would look like a backup, and nobody could restore it."""
+    filled.execute(sql.SQL("DROP TABLE {} CASCADE").format(sql.Identifier(table)))
+    with pytest.raises((BackupError, psycopg.errors.UndefinedTable), match=table):
+        saved(filled)
+
+
+def test_a_database_without_a_saved_default_is_not_saved(filled):
+    filled.execute("ALTER TABLE rooms ALTER COLUMN humidity_checked_until DROP DEFAULT")
+    with pytest.raises(BackupError, match=r"rooms\.humidity_checked_until does not have"):
+        saved(filled)
+
+
+# --- A file that somebody has built to cause trouble. The container has only 128 MB of memory. ---
+
+
+def refused_with_little_memory(data):
+    tracemalloc.start()
+    try:
+        with pytest.raises(BackupError, match="not a complete backup"):
+            backup.check(opened(data))
+        assert tracemalloc.get_traced_memory()[1] < 10_000_000
+    finally:
+        tracemalloc.stop()
+
+
+def repacked(data, change):
+    """The same backup after `change(tar)`, as one compressed file again."""
+    return gzip.compress(change(gzip.decompress(data)), 1)
+
+
+def test_two_backups_in_one_file_are_refused(owner):
+    data = saved(owner)
+    refused_with_little_memory(data + data)
+    refused_with_little_memory(data + gzip.compress(b""))
+    refused_with_little_memory(data + b"more")
+    refused_with_little_memory(data + bytes(1000))
+    refused_with_little_memory(repacked(data, lambda tar: tar + tar))
+
+
+def test_a_file_that_unpacks_to_a_lot_of_zeros_is_refused(owner):
+    zeros = bytes(40_000_000)
+    data = repacked(saved(owner), lambda tar: tar + zeros)
+    assert len(data) < 1_000_000
+    refused_with_little_memory(data)
+    refused_with_little_memory(gzip.compress(zeros, 1))
+
+
+@pytest.mark.parametrize("place", [0, 1])
+@pytest.mark.parametrize("kind", [tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME])
+def test_extended_headers_are_refused(owner, kind, place):
+    entries = members(saved(owner))
+    header = tarfile.TarInfo("extended")
+    header.type = kind
+    entries.insert(place, (header, bytes(40_000_000)))
+    refused_with_little_memory(packed(entries))
+
+
+def test_other_kinds_of_tar_are_refused(owner):
+    data = saved(owner)
+
+    def with_something_after_a_file(tar):
+        end = tar.index(b"rooms.copy") - 1  # the padding of the manifest
+        return tar[:end] + b"x" + tar[end + 1 :]
+
+    refused_with_little_memory(repacked(data, with_something_after_a_file))
+    refused_with_little_memory(repacked(data, lambda tar: tar.rstrip(b"\0")))
+    entries = members(data)
+    entries[1][0].type = tarfile.CONTTYPE
+    refused_with_little_memory(packed(entries))
+    refused_with_little_memory(gzip.compress(b"[" * 100_000))
+
+
+def test_the_format_needs_no_extended_headers(filled):
+    """So a tar of any size is read by the few lines that check all of it."""
+    tar = gzip.decompress(saved(filled))
+    names = [name for name in (b"manifest.json", b"rooms.copy") if tar.count(name) > 0]
+    assert len(names) == 2
+    with tarfile.open(fileobj=io.BytesIO(tar)) as archive:
+        assert archive.pax_headers == {}
+        assert {entry.type for entry in archive} == {tarfile.REGTYPE}
+    large = tarfile.TarInfo("readings.copy")
+    large.size = 10**11
+    assert len(large.tobuf(tarfile.GNU_FORMAT)) == tarfile.BLOCKSIZE
+
+
+def test_files_from_before_can_be_read(filled, empty):
+    """They were written with the other format of tarfile, and with more zeros at the end."""
+    data = packed(members(saved(filled)))
+    backup.load(empty, opened(data), PASSWORDS)
+    assert content(empty) == content(filled)
 
 
 def test_other_columns_and_names_are_refused(filled, empty):
@@ -311,9 +409,9 @@ def test_other_columns_and_names_are_refused(filled, empty):
     def without_default(manifest):
         manifest["defaults"] = {}
 
-    refused(empty, with_manifest(data, without_column), "tables of its version")
+    refused(empty, with_manifest(data, without_column), "columns of its version")
     empty.execute("DROP SCHEMA hcr CASCADE")
-    refused(empty, with_manifest(data, with_sql), "tables of its version")
+    refused(empty, with_manifest(data, with_sql), "columns of its version")
     empty.execute("DROP SCHEMA hcr CASCADE")
     refused(empty, with_manifest(data, without_default), "settings of its version")
 
@@ -327,7 +425,13 @@ def test_other_columns_and_names_are_refused(filled, empty):
         lambda manifest: manifest.update(created_at="yesterday"),
         lambda manifest: manifest.update(created_at="2030-01-01"),
         lambda manifest: manifest["tables"][0].update(rows=None),
-        lambda manifest: manifest["tables"][0].update(name=[]),
+        lambda manifest: manifest["tables"][0].update(rows=True),
+        lambda manifest: manifest["tables"][0].update(rows=-1),
+        lambda manifest: manifest["tables"][0].update(rows=1, size=0),
+        lambda manifest: manifest["tables"][0].update(size=-512),
+        lambda manifest: manifest["tables"][0].update(size=10**13),
+        lambda manifest: manifest["tables"][0].update(size=1.5),
+        lambda manifest: manifest.update(more="x" * backup.MAX_MANIFEST),
     ],
 )
 def test_a_strange_manifest_is_refused(owner, change):
@@ -335,10 +439,10 @@ def test_a_strange_manifest_is_refused(owner, change):
         backup.check(opened(with_manifest(saved(owner), change)))
 
 
-def test_the_oldest_version_is_the_first_with_all_tables(database_url):
+def test_the_lists_say_since_when_each_table_exists(database_url):
     with connect(database_url) as connection:
         set_up_roles(connection, PASSWORDS)
-        for version in range(1, backup.OLDEST_VERSION + 1):
+        for version in range(1, len(OURS) + 1):
             migrate(connection, OURS[:version])
             tables = {
                 name
@@ -346,7 +450,8 @@ def test_the_oldest_version_is_the_first_with_all_tables(database_url):
                     "SELECT tablename FROM pg_tables WHERE schemaname = 'hcr'"
                 )
             }
-            assert (tables >= set(backup.SAVED)) == (version == backup.OLDEST_VERSION)
+            lists = backup.SAVED | backup.LEFT_OUT
+            assert tables == {name for name, since in lists.items() if since <= version}
 
 
 @pytest.mark.parametrize("version", range(backup.OLDEST_VERSION))

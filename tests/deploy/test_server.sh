@@ -207,7 +207,7 @@ ${PROJECT}_internal true 5m "
     local name file=$WORK/traces
     in_docker inspect "$(container mqtt)" "$(container db)" "$(container worker)" \
         "$(container api)" >"$file"
-    in_docker history --no-trunc "$PROJECT-server" >>"$file"
+    in_docker history --no-trunc "$(in_docker inspect -f '{{.Config.Image}}' "$(container api)")" >>"$file"
     for service in mqtt db worker api; do in_docker logs "$(container "$service")" >>"$file" 2>&1; done
     for name in db_owner_password db_api_password db_worker_password mqtt_collector_password \
         mqtt_worker_password; do
@@ -341,6 +341,21 @@ from home_control_room.server.store import ReadingStore
 with psycopg.connect(**connection_options(os.environ)) as connection:
     ReadingStore(connection).delete_older_than(datetime.now(UTC) - timedelta(days=365))'
     expect "readings older than 365 days are deleted" stored test_old 15
+
+    # Clocks may differ by a few minutes. Everything later comes from a wrong clock.
+    query "INSERT INTO rooms (name) VALUES ('test_clock');
+        INSERT INTO readings SELECT id, date_trunc('minute', now()) + time, 20, 50, 90, -60
+        FROM rooms, unnest(ARRAY[interval '4 minutes', '7 minutes', '1 day']) AS time
+        WHERE name = 'test_clock';
+        UPDATE readings SET clock_was_wrong = true WHERE measured_at > now() + interval '12 hours'"
+    expect "the status shows no reading from tomorrow" newest_in_status_is "$(query "
+        SELECT min(measured_at) FROM readings JOIN rooms ON rooms.id = room_id
+        WHERE name = 'test_clock'")"
+    query "DELETE FROM readings USING rooms WHERE id = room_id AND name = 'test_clock';
+        DELETE FROM rooms WHERE name = 'test_clock'"
+}
+newest_in_status_is() {
+    quietly script status && grep -q " readings, the newest one from $1\$" "$(output)"
 }
 
 test_backup() {
@@ -363,6 +378,17 @@ test_backup() {
     head -c "$(($(stat -c %s "$file") * 3 / 4))" "$file" >"$WORK/incomplete.tar.gz"
     refuse "an incomplete backup is refused" quietly script restore "$WORK/incomplete.tar.gz" --yes
     refuse "another file is refused" quietly script restore "$CHECKOUT/README.md" --yes
+    # For a container with 128 MB of memory.
+    python3 -c '
+import sys, zlib
+packer = zlib.compressobj(9, wbits=31)
+with open(sys.argv[1], "rb") as backup, open(sys.argv[2], "wb") as bomb:
+    bomb.write(packer.compress(zlib.decompress(backup.read(), wbits=31)))
+    for _ in range(1000):
+        bomb.write(packer.compress(bytes(1_000_000)))
+    bomb.write(packer.flush())' "$file" "$WORK/zeros.tar.gz"
+    refuse "a file that unpacks to 1 GB is refused" quietly script restore "$WORK/zeros.tar.gz" --yes
+    expect "it says why" grep -q "this is not a complete backup" "$(output)"
     in_docker exec "$(container db)" pg_dump --username=hcr_owner --dbname=hcr --schema=hcr \
         --format=custom >"$WORK/old.dump"
     refuse "a backup in the old format is refused" quietly script restore "$WORK/old.dump" --yes

@@ -48,6 +48,10 @@ The codes in `fields` are `required`, `too_short`, `too_long` and `invalid`. An 
 - Every request that changes something needs the header `X-CSRF-Token` with the value from the
   session, and its `Origin` must be our own. `POST /api/session` has no token yet and needs
   only the right `Origin`. Both problems are 403 `csrf`.
+- Every `POST /api/session` with the right `Origin` first ends the session of the cookie that came with
+  it, whatever the answer is. If the login is refused, the answer also deletes the cookie. So after a
+  failed login, nobody is logged in in this browser. Only without a database, the old session stays in
+  it, but the browser forgets the cookie.
 - Every request must use one of our own names in `Host`. This stops other websites that point
   their name to this server.
 - Every change checks the session and the role again when it is saved, in one transaction with the
@@ -82,7 +86,7 @@ a temporary one. Both are in the audit log with `actor: null`.
 
 | Request | Body | Answer |
 |---|---|---|
-| `POST /api/session` | `{"username", "password"}` | 200 Session, sets the cookie |
+| `POST /api/session` | `{"username", "password"}` | 200 Session, sets the cookie. A refusal deletes it |
 | `GET /api/session` | | 200 Session, or 401 |
 | `DELETE /api/session` | | 204, deletes the cookie |
 | `PUT /api/me/password` | `{"current_password", "new_password"}` | 200 Session with a new cookie and a new CSRF token. All other sessions of the user end |
@@ -282,11 +286,11 @@ than all that were checked before, can open or close a ticket.
 - **Late readings**, from a time that was already checked, do not open or close a ticket. They only
   count as the beginning of a series. Readings in the future wait until it is their time. If the
   clock was not set for an hour and they are still more than 5 minutes ahead, they are marked as
-  wrong. Then no part of the API ever shows or counts them, also when their time comes. Only a new
-  reading with exactly the same time replaces them.
+  wrong. Then no part of the API ever shows or counts them, also when their time comes. Only a
+  reading with exactly the same time and other values replaces them, when that time is there.
 - **A wrong clock:** if somebody sets the clock back, the check waits until the time of the last
   checked reading comes again. If that takes longer, it goes on when the clock was not set for an
-  hour. Readings from later than the time at that moment are then marked as wrong too.
+  hour. Readings from later than the end of that hour are then marked as wrong too.
 - Readings from before this function was installed do not create tickets. This is also true for rooms
   that become known later.
 
@@ -307,6 +311,8 @@ Details never contain passwords, tokens, network addresses or the text of commen
 - `user.created` has `username` and `role`.
 - `user.changed` has `username` and `changes`, with the old and the new value of each field that
   is different: `{"username": "sam", "changes": {"role": ["resident", "admin"]}}`.
+- `logout` is also the entry if a login ends the session that this browser had, so it comes before
+  `login.succeeded` or `login.failed`.
 - `login.failed` has `actor: null`. If the user exists, `target` is the user and the details have
   `username`. Otherwise `target` is `null` and the details are empty, because people sometimes
   type their password into the wrong field.

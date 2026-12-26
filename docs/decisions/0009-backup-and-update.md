@@ -6,20 +6,43 @@ A review found that a restore could lose data: `pg_restore` ran any SQL that was
 without the audit log or without the rights of the programs was accepted, and the old data was deleted
 before the programs ran with the new one. An update that failed left half an installation.
 
+A second review found cases in which the web app was open too early, a message was wrong, or a
+strange file was accepted.
+
 The commands are in the [README](../../README.md#backup-and-restore).
+
+## An update or restore is one transaction
+
+1. **Prepare:** copy the backup into a private file, build the new version, and check space and port.
+2. **Start closed:** the web app has no port, and the worker connects but leaves all readings in the
+   broker. So nothing that somebody enters or measures can get lost.
+3. **Check:** each program tries its rights. At the end, all containers must still be the ones that were
+   started, without a restart in between, and healthy.
+4. **Commit:** the link `data/installed` changes to the new version, which is one step. Before it, every
+   error and interruption leads back. After it, nothing is undone. The exception is an update that
+   already changed the tables: then the server stays stopped until the user decides.
+5. **Open** the web app and let the worker store readings.
+6. **Clean up:** delete the replaced database and the old version.
+
+After an interruption, the next `install` or `restore` compares the link with the file
+`data/restoring`, which says what the restore was doing. So it knows which data is right, and says it.
+
+## Decisions
 
 | Decision | Why | Not chosen |
 |---|---|---|
-| A format of our own: a compressed tar file with a manifest and the data of each table as text | It contains no SQL, so a file cannot run commands. About 400 lines with the standard library | `pg_dump` and `pg_restore`, whose files are programs |
+| A format of our own: a compressed tar file with a manifest and the data of each table as text | It contains no SQL, so a file cannot run commands. It needs only the standard library | `pg_dump` and `pg_restore`, whose files are programs |
 | The tables come from our migrations. All names come from there too, never from the file | A backup cannot leave out a table, a right or a trigger | Trusting the file |
+| We read the few tar headers ourselves, and accept only the files that must be there | `tarfile` follows headers of any size, and ignores a second backup behind the first one | Trusting `tarfile` |
 | All tables are read from one snapshot, and the manifest has the number of rows and a SHA-256 for each | The programs go on working during a backup. Damaged files are noticed | Stopping the programs |
-| Two lists in `backup.py` say which tables are saved. A table in neither list is an error | A new table cannot be forgotten silently | Saving everything, or a list of exceptions |
-| A restore fills a second database. The old one gets another name and is deleted only after all programs run | Every error and interruption leaves at least one complete copy | Replacing it at once |
+| Two lists in `backup.py` say which tables are saved, and since which version they exist. Another table or a missing one is an error | A new table cannot be forgotten silently, and a damaged database does not look saved | Saving everything, or a list of exceptions |
+| A restore fills a second database. The old one gets another name and is deleted only after the commit | Every error and interruption leaves at least one complete copy | Replacing it at once |
 | Before the programs start, each one tries its real statements with its own login, and leaves nothing behind | "The database answers" does not show a missing right | Only the health check |
-| The worker starts last | The broker forgets a reading as soon as the worker has stored it, also if we then return to the old data | All at the same time |
+| The worker has a closed mode | The broker forgets a reading as soon as the worker has confirmed it, also if we then return to the old data | Starting the worker without a check, or losing the readings |
 | All missing migrations run in one transaction | A failed update changes nothing | One transaction for each |
 | An update that changes tables makes a backup first, while the programs are stopped | This is the way back, and nothing is missing in it | Asking the user to think of it |
-| `data/installed/` keeps the settings of the last version that ran, and its image keeps the tag `installed` | A failed update can return to it without Git and without a build | Building the old version again |
+| Each version has a folder in `data/versions/` with its settings, and an image with the same name | A failed update can return to it without Git and without a build, and one link says which version is right | Building the old version again, or one folder that is replaced in several steps |
+| The folder of the installed version says which backup leads back to it | After two failed updates, the newest backup belongs to neither of the versions that ran | The newest backup |
 | The way back to older tables is a restore with the older version | One way for everything, which the tests cover | Migrations backwards, which nobody tests |
 | No signature | The key would be on the same Pi. Whoever can change files there can also use the key | A signature that only looks safe |
 
@@ -54,11 +77,11 @@ A Pi with an SD card is slower.
 - Whoever can change a backup can change the data, for example add an admin. Backups must be kept as safe
   as the Pi.
 - After an update that changed the tables, going back loses everything since the backup.
-- If a restore fails only after the worker has started, the readings that it stored in these seconds are
-  lost, because they are only in the database that is thrown away. The log of the collector still has them.
 - A failed update returns to the old settings, but `.env` keeps the new ones, so that you can correct
   them. If you must go back to the old version, the script also prints how to get the old ones.
 - An update or restore needs some seconds to a few minutes without the web app. Readings wait.
-- An interrupted restore can leave a database with a name like `hcr_replaced_20300101_120000`. It has the
-  data from before, and the next successful `install` or `restore` deletes it.
+- An interrupted restore can leave a database with a name like `hcr_replaced_20300101_120000`. The next
+  `install` either makes it the active data again, or says that it is old and deletes it at the end.
+- While the server is closed, users of the Pi itself can still reach the API through the network of
+  Docker, if they know its address there and a login. A change that they make can get lost.
 - Only versions since this decision can be restored this way.

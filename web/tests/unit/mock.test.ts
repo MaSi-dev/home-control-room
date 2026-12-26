@@ -66,6 +66,63 @@ describe("login", () => {
     expect(answer.headers.get("Cache-Control")).toBe("no-store");
   });
 
+  it("replaces the session that this browser had, as a new password does", async () => {
+    const { cookie } = await openAs("resident");
+    const other = await openAs("admin");
+    const login = await call("POST", "/session", LOGINS.admin, { cookie });
+    const value = (answer: { headers: Headers }) =>
+      /=([\w-]+);.*Max-Age=2592000$/.exec(answer.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
+    const works = async (one: string) =>
+      (await call("GET", "/session", undefined, { cookie: one })).status === 200;
+    expect([await works(cookie), await works(value(login))]).toEqual([false, true]);
+
+    const words = {
+      current_password: LOGINS.admin.password,
+      new_password: "invented-better-word",
+    };
+    const changed = await call("PUT", "/me/password", words, other);
+    expect(changed.status).toBe(200);
+    const all = [other.cookie, value(login), value(changed)];
+    expect(await Promise.all(all.map(works))).toEqual([false, false, true]);
+    const next = await call("GET", "/session", undefined, { cookie: value(changed) });
+    expect(next.body).toEqual(changed.body);
+  });
+
+  it("ends the session that this browser had, also if it fails", async () => {
+    const wrong = { username: "sam", password: "wrong" };
+    const bodies = [wrong, {}, wrong, wrong, wrong, wrong, LOGINS.resident];
+    const watcher = await openAs("admin");
+    const statuses: number[] = [];
+    for (const body of bodies) {
+      const { cookie } = await openAs("temporary");
+      const answer = await call("POST", "/session", body, { cookie });
+      statuses.push(answer.status);
+      expect(answer.headers.get("Set-Cookie")).toMatch(/^__Host-hcr_session=;.*Max-Age=0$/);
+      expect((await call("GET", "/session", undefined, { cookie })).status).toBe(401);
+      const { items } = (await call("GET", "/audit-log?limit=2", undefined, watcher)).body;
+      expect(items).toContainEqual(expect.objectContaining({ action: "logout", target: "user:3" }));
+    }
+    expect(statuses).toEqual([401, 422, 401, 401, 401, 401, 429]);
+    expect((await call("POST", "/session", wrong)).headers.get("Set-Cookie")).toBeNull();
+  });
+
+  it("removes at least the cookie if there is no database", async () => {
+    const { cookie } = await openAs("admin");
+    api.failure = "unavailable";
+    const answer = await call("POST", "/session", LOGINS.admin, { cookie });
+    expect(answer).toMatchObject(refused(503, "unavailable"));
+    expect(answer.headers.get("Set-Cookie")).toMatch(/^__Host-hcr_session=;/);
+  });
+
+  it("of another website changes nothing", async () => {
+    const { cookie } = await openAs("admin");
+    const options = { cookie, origin: "https://invented.example" };
+    const answer = await call("POST", "/session", LOGINS.resident, options);
+    expect(answer).toMatchObject(refused(403, "csrf"));
+    expect(answer.headers.get("Set-Cookie")).toBeNull();
+    expect((await call("GET", "/session", undefined, { cookie })).status).toBe(200);
+  });
+
   it("gives the same answer for unknown, wrong and inactive", async () => {
     for (const login of [
       { username: "nobody", password: "wrong" },
@@ -124,8 +181,10 @@ describe("protection", () => {
       refused(403, "password_change_required"),
     );
     const next = { current_password: LOGINS.temporary.password, new_password: "invented-new-word" };
-    expect((await call("PUT", "/me/password", next, access)).status).toBe(200);
-    expect((await call("GET", "/rooms", undefined, access)).status).toBe(200);
+    const changed = await call("PUT", "/me/password", next, access);
+    expect(changed.status).toBe(200);
+    const cookie = /=([\w-]+);/.exec(changed.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
+    expect((await call("GET", "/rooms", undefined, { cookie })).status).toBe(200);
   });
 });
 

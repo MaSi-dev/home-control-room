@@ -7,14 +7,16 @@ reading is checked twice.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime
 from decimal import Decimal
 
 import psycopg
 from psycopg.rows import dict_row
 
-from home_control_room.server import readings, tickets
+from home_control_room.server import tickets
 from home_control_room.server.humidity import MAX_GAP, Limits, evaluate
+from home_control_room.server.readings import WrongTimes
 
 # New readings of one room in one transaction: a week, with one reading per minute.
 BATCH = 10_000
@@ -43,18 +45,32 @@ _READINGS_BACKWARDS = """
     SELECT measured_at, humidity FROM readings
     WHERE room_id = %s AND measured_at <= %s AND NOT clock_was_wrong ORDER BY measured_at DESC
 """
-_LOCK_ROOMS = """
-    SELECT id, humidity_checked_until > %(now)s FROM rooms ORDER BY id FOR NO KEY UPDATE
+_LOCK_ROOMS = "SELECT id, name FROM rooms ORDER BY id FOR NO KEY UPDATE"
+# Readings of a room from later than this are wrong. The clock of a sender may be a little ahead.
+# But if the room was already checked until later than now, it has seen the wrong time.
+FIRST_WRONG_TIME = """
+    CASE WHEN humidity_checked_until > %(now)s::timestamptz THEN %(now)s::timestamptz
+        ELSE %(limit)s::timestamptz END
 """
 # One search per room, because the primary key starts with the room.
-_MARK_READINGS = """
+_MARK_READINGS = f"""
     UPDATE readings SET clock_was_wrong = true
-    WHERE room_id = %(room)s AND measured_at > %(limit)s AND NOT clock_was_wrong
+    WHERE room_id = %(room)s AND NOT clock_was_wrong
+        AND measured_at > (SELECT {FIRST_WRONG_TIME} FROM rooms WHERE id = %(room)s)
+"""  # noqa: S608
+_KEEP_READING = """
+    UPDATE readings SET clock_was_wrong = false FROM rooms
+    WHERE rooms.id = room_id AND name = %(room)s AND measured_at = %(measured_at)s
+        AND clock_was_wrong AND (temperature, humidity, battery, rssi) = (
+            %(temperature)s::numeric(4, 1), %(humidity)s::numeric(4, 1), %(battery)s, %(rssi)s)
 """
 _FORGET_CHECKED = """
     UPDATE rooms SET humidity_checked_until = %(now)s WHERE humidity_checked_until > %(now)s
 """
-_FORGET_REJECTIONS = "UPDATE rooms SET last_rejected_at = NULL WHERE last_rejected_at > %(limit)s"
+_FORGET_REJECTION = """
+    UPDATE rooms SET last_rejected_at = %(real)s
+    WHERE id = %(room)s AND last_rejected_at > %(limit)s
+"""
 
 
 @contextmanager
@@ -76,23 +92,25 @@ def check_all(connection: psycopg.Connection) -> None:
             pass
 
 
-def forget_wrong_times(connection: psycopg.Connection, now: datetime) -> int:
-    """Mark all readings from the future as wrong. They never count, also when their time comes.
+def forget_wrong_times(connection: psycopg.Connection, wrong_times: WrongTimes) -> int:
+    """Mark all readings with a wrong time. They never count, also when their time comes.
 
-    They were stored while the clock was wrong. The caller is sure that `now` is right. This is one
-    transaction for all rooms: if only a part was marked, the rest could become the past while
-    nothing runs, and open a ticket. So it has no time limit. It returns the number of readings.
+    This is one transaction for all rooms: if only a part was marked, the rest could become the
+    past while nothing runs, and open a ticket. So it has no time limit. It returns the number of
+    readings.
     """
+    times = {"now": wrong_times.now, "limit": wrong_times.limit}
     marked = 0
-    limit = now + readings.MAX_FUTURE  # the clock of a sender may be a little ahead
-    with connection.transaction():
-        connection.execute("SET LOCAL lock_timeout = '200ms'")
-        for room_id, is_ahead in connection.execute(_LOCK_ROOMS, {"now": now}).fetchall():
-            # If the room was already checked until later than now, it has seen the wrong time.
-            parameters = {"room": room_id, "limit": now if is_ahead else limit}
-            marked += connection.execute(_MARK_READINGS, parameters).rowcount
-        connection.execute(_FORGET_CHECKED, {"now": now})
-        connection.execute(_FORGET_REJECTIONS, {"limit": limit})
+    with connection.transaction(), connection.cursor() as cursor:
+        cursor.execute("SET LOCAL lock_timeout = '200ms'")
+        for room_id, name in cursor.execute(_LOCK_ROOMS).fetchall():
+            parameters = times | {"room": room_id, "real": wrong_times.rejections.get(name)}
+            marked += cursor.execute(_MARK_READINGS, parameters).rowcount
+            cursor.execute(_FORGET_REJECTION, parameters)
+        if wrong_times.readings:
+            cursor.executemany(_KEEP_READING, map(asdict, wrong_times.readings.values()))
+            marked -= cursor.rowcount
+        cursor.execute(_FORGET_CHECKED, times)
     return marked
 
 

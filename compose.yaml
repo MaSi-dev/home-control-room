@@ -20,7 +20,7 @@ x-service: &service
 x-program: &program
   <<: *service
   networks: [internal]
-  # "latest" is what was built last, "installed" the last version that ran without problems.
+  # Each installed version has a tag of its own, see deploy/server.sh. The demo uses "latest".
   image: ${COMPOSE_PROJECT_NAME}-server:${HCR_IMAGE_TAG:-latest}
   pull_policy: never # it exists only here
   tmpfs: ["/tmp:mode=1777,size=16m"]
@@ -100,7 +100,7 @@ services:
   # Brings the tables up to date, then ends.
   migrate:
     <<: *program
-    build: . # only here, because all programs use the same image
+    build: ${HCR_SOURCE:-.} # only here, because all programs use the same image
     command: [python, -m, home_control_room.server.migrate]
     restart: "no"
     mem_limit: 128m
@@ -199,8 +199,7 @@ services:
         bind: {create_host_path: false}
     tmpfs: ["/config:size=1m"] # not used, but Caddy looks for it
     healthcheck:
-      # Like a phone: the right name, a certificate from our authority, and the web app behind it.
-      test: [CMD-SHELL, "SSL_CERT_FILE=/data/root.crt wget -q -T 5 -O /dev/null https://$$HCR_HOSTNAME/manifest.webmanifest"]
+      test: [CMD, sh, /etc/caddy/healthcheck.sh]
       interval: 60s
       timeout: 10s
       start_period: 60s

@@ -9,6 +9,7 @@ The main decisions are in [0002](0002-web-api.md). These came up while building.
 | Argon2id with 64 MiB and 3 rounds, 2 at a time, 8 may wait | More than OWASP asks for, and many logins at once cannot fill the memory | Unlimited, or a weaker hash |
 | A login attempt is counted before the password is checked, and removed if it was right | Many requests at the same time get no extra tries | Counting afterwards |
 | The attempt stores a hash of the user name | People type passwords into the wrong field | Plain text |
+| Every login first ends the session of the browser, in a transaction of its own, before the body is read. So it also ends if the login is refused. Requests from other websites are refused before this | Someone else may want to log in. After a wrong password, they must not be in the session of the person before | Ending it only after a successful login |
 | The CSRF token is calculated from the session token | Nothing more to store. It does not reveal the session token | A second random value in the database |
 | Changes by users wait for each other (a lock in the database). `sessions.change_by` first takes all locks and then checks the session and role again | Two admins cannot remove each other at the same time, and nobody saves a change after losing the right | Checking only at the start of a request |
 | `audit.record` works only inside of a transaction | A change and its entry are saved together or not at all | A rule only in the documentation |

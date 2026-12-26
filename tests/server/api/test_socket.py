@@ -34,6 +34,7 @@ def requests(socket_path):
     thread = threading.Thread(target=server.run)
     thread.start()
     while not server.started:
+        assert thread.is_alive(), "the server did not start, maybe the path is too long"
         time.sleep(0.01)
     yield received
     server.should_exit = True

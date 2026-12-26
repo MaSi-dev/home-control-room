@@ -68,7 +68,7 @@ def test_the_clock_is_set_back(open_pool, add_user, passwords, owner):
     def log_in(password):
         return login.log_in(
             open_pool, passwords, username="alex", password=password,
-            address="192.0.2.1", old_token=None,
+            address="192.0.2.1",
         )  # fmt: skip
 
     def guess(count):
@@ -139,7 +139,7 @@ def test_many_attempts_at_the_same_time_get_no_more_tries(open_pool, add_user, p
         with pytest.raises(Refused) as error:
             login.log_in(
                 open_pool, passwords, username="alex", password=f"invented {number}",
-                address="192.0.2.1", old_token=None,
+                address="192.0.2.1",
             )  # fmt: skip
         return error.value.code
 
@@ -172,7 +172,7 @@ def test_right_logins_never_count(open_pool, add_user, passwords, owner):
     def log_in(_):
         login.log_in(
             open_pool, passwords, username="alex", password="invented alex word",
-            address="192.0.2.1", old_token=None,
+            address="192.0.2.1",
         )  # fmt: skip
 
     with ThreadPoolExecutor(8) as threads:
@@ -185,7 +185,7 @@ def test_login_renews_a_hash_with_old_parameters(open_pool, add_user, passwords,
     add_user("alex", "admin")
     before = owner.execute("SELECT password_hash, password_changed_at FROM users").fetchone()
     stronger = Passwords(argon2.PasswordHasher(time_cost=2, memory_cost=8, parallelism=1))
-    options = {"username": "alex", "address": "192.0.2.1", "old_token": None}
+    options = {"username": "alex", "address": "192.0.2.1"}
     with pytest.raises(Refused):
         login.log_in(open_pool, stronger, password="invented wrong", **options)
     after = owner.execute("SELECT password_hash, password_changed_at FROM users").fetchone()
