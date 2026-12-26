@@ -14,15 +14,17 @@ The commands are in the [README](../../README.md#backup-and-restore).
 ## An update or restore is one transaction
 
 1. **Prepare:** copy the backup into a private file, build the new version, and check space and port.
-2. **Start closed:** the web app has no port, and the worker connects but leaves all readings in the
-   broker. So nothing that somebody enters or measures can get lost.
+2. **Start closed:** the proxy stops before anything changes, and nobody else can reach the API. The
+   worker connects but leaves all readings in the broker. So nothing that somebody enters or measures can
+   get lost.
 3. **Check:** each program tries its rights. At the end, all containers must still be the ones that were
-   started, without a restart in between, and healthy.
+   started, without a restart in between, and healthy. The proxy starts for a moment in a container without
+   a network, with its real settings and certificate, and opens the web app from inside.
 4. **Commit:** the link `data/installed` changes to the new version, which is one step. Before it, every
    error and interruption leads back. After it, nothing is undone. The exception is an update that
    already changed the tables: then the server stays stopped until the user decides.
-5. **Open** the web app and let the worker store readings.
-6. **Clean up:** delete the replaced database and the old version.
+5. **Open:** start the proxy and let the worker store readings.
+6. **Clean up:** delete the replaced database, the old version and a replaced certificate authority.
 
 After an interruption, the next `install` or `restore` compares the link with the file
 `data/restoring`, which says what the restore was doing. So it knows which data is right, and says it.
@@ -39,6 +41,8 @@ After an interruption, the next `install` or `restore` compares the link with th
 | A restore fills a second database. The old one gets another name and is deleted only after the commit | Every error and interruption leaves at least one complete copy | Replacing it at once |
 | Before the programs start, each one tries its real statements with its own login, and leaves nothing behind | "The database answers" does not show a missing right | Only the health check |
 | The worker has a closed mode | The broker forgets a reading as soon as the worker has confirmed it, also if we then return to the old data | Starting the worker without a check, or losing the readings |
+| The proxy is tried before the commit | An error after it is not undone, and the web app would stay closed. `caddy validate` would not notice a certificate that cannot be used, or a socket without access | Only `caddy validate` |
+| Each version names its certificate authority, so both become final in the same step | Nothing must be brought back, also if Docker fails or the power is lost. See [0010](0010-https.md) | Exchanging two folders, and back after an error |
 | All missing migrations run in one transaction | A failed update changes nothing | One transaction for each |
 | An update that changes tables makes a backup first, while the programs are stopped | This is the way back, and nothing is missing in it | Asking the user to think of it |
 | Each version has a folder in `data/versions/` with its settings, and an image with the same name | A failed update can return to it without Git and without a build, and one link says which version is right | Building the old version again, or one folder that is replaced in several steps |
@@ -82,6 +86,6 @@ A Pi with an SD card is slower.
 - An update or restore needs some seconds to a few minutes without the web app. Readings wait.
 - An interrupted restore can leave a database with a name like `hcr_replaced_20300101_120000`. The next
   `install` either makes it the active data again, or says that it is old and deletes it at the end.
-- While the server is closed, users of the Pi itself can still reach the API through the network of
-  Docker, if they know its address there and a login. A change that they make can get lost.
+- The check cannot open port 443, because the devices could already come in there. If another program
+  takes this port in the last seconds, the web app stays closed until the next `install`.
 - Only versions since this decision can be restored this way.
