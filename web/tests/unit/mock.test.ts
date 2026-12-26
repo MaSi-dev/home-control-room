@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { COOKIE, LOGINS, MockApi } from "../../mock/api.ts";
+import { climateOf } from "../../mock/simulation.ts";
 import type {
   AuditEntry,
   ErrorBody,
@@ -187,6 +188,30 @@ describe("rooms", () => {
       new Set(["ok", "silent", "suspicious", "no_data"]),
     );
     expect(items.find((room) => room.status === "no_data")?.latest).toBeNull();
+    // The risk of mould has every level, and is missing without trustworthy readings.
+    for (const { status, climate, latest } of items) {
+      expect(climate.mould_risk !== null, status).toBe(status === "ok");
+      expect(climate.surface_humidity !== null, status).toBe(status === "ok");
+      expect(climate.dew_point !== null, status).toBe(latest !== null);
+    }
+    expect(new Set(items.map((room) => room.climate.mould_risk))).toEqual(
+      new Set(["low", "medium", "high", null]),
+    );
+  });
+
+  it.each([
+    // The same examples as in tests/server/api/test_mould_risk.py
+    [45, "low", 60, 7.7],
+    [55, "medium", 73, 10.7],
+    [65, "high", 86, 13.2],
+  ])("have the same climate as in the server: 20 °C and %s %%", (humidity, risk, surface, dew) => {
+    const reading = { temperature: 20, humidity };
+    expect(climateOf(reading, Array(12).fill(reading))).toMatchObject({
+      mould_risk: risk,
+      surface_humidity: surface,
+      dew_point: dew,
+    });
+    expect(climateOf(reading, Array(11).fill(reading)).mould_risk).toBeNull();
   });
 
   it.each([

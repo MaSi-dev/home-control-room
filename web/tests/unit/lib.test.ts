@@ -8,7 +8,14 @@ import { createFormat } from "../../src/lib/format.ts";
 import { createNewest } from "../../src/lib/newest.ts";
 import { generatePassword } from "../../src/lib/password.ts";
 import { startPolling } from "../../src/lib/poll.ts";
-import { isFresh, issuesOf, isTooHumid, roomName, statusOf } from "../../src/lib/rooms.ts";
+import {
+  isFresh,
+  issuesOf,
+  isTooHumid,
+  mouldRiskOf,
+  roomName,
+  statusOf,
+} from "../../src/lib/rooms.ts";
 import { href, parseRoute } from "../../src/lib/router.ts";
 import { chooseAppearance, chooseLanguage } from "../../src/lib/settings.ts";
 import { createStore } from "../../src/lib/store.ts";
@@ -96,6 +103,12 @@ describe("issues", () => {
     name: "bathroom",
     status: "ok",
     latest: { measured_at: "2030-01-01T12:00:00Z", temperature: 21, humidity, battery, rssi: -60 },
+    climate: {
+      dew_point: 10.2,
+      absolute_humidity: 9.1,
+      surface_humidity: 85,
+      mould_risk: "high",
+    },
     limits: { open_above: 65, close_below: 60, minutes: 30 },
     open_ticket: null,
     ...change,
@@ -121,6 +134,14 @@ describe("issues", () => {
     expect(statusOf(room({}), OLD - 1)).toBe("ok");
     expect(statusOf(room({}), OLD)).toBe("silent");
     expect(statusOf(room({ status: "suspicious" }), OLD)).toBe("suspicious");
+  });
+
+  it("shows the risk of mould only with current and trustworthy readings", () => {
+    expect(mouldRiskOf(room({}), OLD - 1)).toBe("high");
+    expect(mouldRiskOf(room({}), OLD)).toBeNull(); // silent, also without a new answer
+    expect(mouldRiskOf(room({ status: "suspicious" }), NOW)).toBeNull();
+    // It is an estimate, and not a problem that someone must handle.
+    expect(issuesOf(room({}), NOW)).toEqual([]);
   });
 
   it("puts the most important first", () => {

@@ -4,9 +4,10 @@ from decimal import Decimal
 
 from fastapi import APIRouter
 
-from home_control_room.server import readings, rooms, tickets
+from home_control_room.server import climate, readings, rooms, tickets
 from home_control_room.server.api.access import Admin, Database, Resident
 from home_control_room.server.api.models import (
+    Climate,
     History,
     HistoryPoint,
     HistoryRange,
@@ -19,7 +20,7 @@ from home_control_room.server.api.models import (
 )
 from home_control_room.server.errors import Refused
 from home_control_room.server.humidity import Limits
-from home_control_room.server.room_status import room_status
+from home_control_room.server.room_status import RoomStatus, room_status
 
 router = APIRouter()
 
@@ -33,19 +34,38 @@ def get_rooms(current: Resident, pool: Database) -> RoomList:
 
 
 def _room(row: dict) -> Room:
+    status = room_status(
+        latest_at=row["measured_at"],
+        last_rejected_at=row["last_rejected_at"],
+        now=row["server_time"],
+    )
     return Room(
         id=row["id"],
         name=row["name"],
-        status=room_status(
-            latest_at=row["measured_at"],
-            last_rejected_at=row["last_rejected_at"],
-            now=row["server_time"],
-        ),
+        status=status,
         latest=None if row["measured_at"] is None else Reading.model_validate(row),
+        climate=_climate(row, status),
         limits=HumidityLimits.model_validate(row),
         open_ticket=None
         if row["ticket_id"] is None
         else OpenTicket(id=row["ticket_id"], number=row["ticket_number"]),
+    )
+
+
+def _climate(row: dict, status: RoomStatus) -> Climate:
+    dew_point = absolute = surface = None
+    if row["measured_at"] is not None:
+        latest = row["temperature"], row["humidity"]
+        dew_point, absolute = climate.dew_point(*latest), climate.absolute_humidity(*latest)
+    # Without current and trustworthy readings, a risk would look as if it were from now.
+    if status == RoomStatus.OK:
+        hours = zip(row["hourly_temperature"], row["hourly_humidity"], strict=True)
+        surface = climate.surface_humidity(list(hours))
+    return Climate(
+        dew_point=None if dew_point is None else round(dew_point, 1),
+        absolute_humidity=None if absolute is None else round(absolute, 1),
+        surface_humidity=surface,
+        mould_risk=None if surface is None else climate.mould_risk(surface),
     )
 
 
