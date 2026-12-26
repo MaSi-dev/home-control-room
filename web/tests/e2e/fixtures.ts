@@ -144,6 +144,12 @@ export async function logIn(page: Page, { username, password } = LOGIN) {
   await page.getByRole("button", { name: "Log in" }).click();
 }
 
+/** From now on, the page gets no new answer about the rooms, also none that is still on its way. */
+export async function silenceRooms(page: Page, mock: MockApi) {
+  await page.waitForLoadState("networkidle");
+  mock.silentPath = "/api/rooms";
+}
+
 /** As if the person changed to another app, or came back. */
 export async function setVisible(page: Page, visible: boolean) {
   await page.evaluate((hidden) => {
