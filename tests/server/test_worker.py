@@ -12,7 +12,7 @@ from support.fake_broker import wait_until
 from home_control_room.mqtt import SettingsError
 from home_control_room.server import humidity_check
 from home_control_room.server import worker as worker_module
-from home_control_room.server.readings import HeatingReading, Reading, Rejection
+from home_control_room.server.readings import HeatingReading, LightReading, Reading, Rejection
 from home_control_room.server.store import ReadingStore
 from home_control_room.server.worker import ClockWatch, Worker, load_retention
 
@@ -733,14 +733,24 @@ def heating_message(second, room="bedroom", *, now=NOW, **changes):
 HEATING = "hcr/heating/bosch"
 
 
-def test_the_worker_gets_readings_and_heating(start, broker, store):
+def light_message(second, *, now=NOW, **changes):
+    time = (now - timedelta(hours=1) + timedelta(seconds=second)).isoformat()
+    values = {"room": "bedroom", "light": "Ceiling", "on": True, "brightness": 60}
+    return json.dumps({"time": time} | values | {"reachable": True} | changes).encode()
+
+
+LIGHTS = "hcr/lights/ikea"
+
+
+def test_the_worker_gets_readings_heating_and_lights(start, broker, store):
     start()
     wait_until(lambda: broker.subscribed)
-    assert broker.topics == ["hcr/readings/#", "hcr/heating/#"]
+    assert broker.topics == ["hcr/readings/#", "hcr/heating/#", "hcr/lights/#"]
     broker.deliver(heating_message(0), topic=HEATING)
+    broker.deliver(light_message(0), topic=LIGHTS)
     broker.deliver(message(0))
-    wait_until(lambda: len(broker.confirmed) == 2)
-    assert [type(saved) for saved in store.saved] == [HeatingReading, Reading]
+    wait_until(lambda: len(broker.confirmed) == 3)
+    assert [type(saved) for saved in store.saved] == [HeatingReading, LightReading, Reading]
 
 
 def test_the_topic_decides_what_a_message_is(start, broker, store, caplog):
@@ -749,9 +759,12 @@ def test_the_topic_decides_what_a_message_is(start, broker, store, caplog):
     broker.deliver(message(0), topic=HEATING)
     broker.deliver(heating_message(0))
     broker.deliver(heating_message(0, valve_position="secret"), topic=HEATING)
-    wait_until(lambda: len(broker.confirmed) == 3)
+    broker.deliver(light_message(0), topic=HEATING)
+    broker.deliver(heating_message(0), topic=LIGHTS)
+    broker.deliver(light_message(0, light="secret\n"), topic=LIGHTS)
+    wait_until(lambda: len(broker.confirmed) == 6)
     assert store.saved == []
-    assert sum("skipping an invalid message" in text for text in caplog.messages) == 3
+    assert sum("skipping an invalid message" in text for text in caplog.messages) == 6
     assert "secret" not in caplog.text
 
 
@@ -782,6 +795,20 @@ def test_heating_opens_no_ticket(start_real, broker, owner, monkeypatch):
     time.sleep(0.1)
     assert owner.execute("SELECT count(*) FROM tickets").fetchone() == (0,)
     assert owner.execute("SELECT count(*) FROM readings").fetchone() == (0,)
+
+
+def test_the_log_says_nothing_about_lights(start_real, broker, owner, caplog):
+    """It would show habits."""
+    now = datetime.now(UTC)
+    caplog.set_level("DEBUG")
+    start_real(utc_now=lambda: now)
+    wait_until(lambda: broker.subscribed)
+    states = [light_message(60 * n, now=now, on=n % 2 == 0, brightness=None) for n in range(6)]
+    broker.deliver(*states, light_message(400, now=now, light="x" * 101), topic=LIGHTS)
+    wait_until(lambda: len(broker.confirmed) == 7)
+    assert owner.execute("SELECT count(*) FROM light_states").fetchone() == (6,)
+    assert "Ceiling" not in caplog.text
+    assert "bedroom" not in caplog.text
 
 
 @pytest.fixture

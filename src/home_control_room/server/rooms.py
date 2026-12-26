@@ -25,13 +25,32 @@ RANGES = {
 # One search per room, because the primary key of the readings starts with the room.
 # The averages of each hour are for the risk of mould. The app asks every 30 seconds, and this way
 # 24 numbers leave the database and not 1440.
+# A light can have thousands of rows. So `known_lights` jumps from one light to the next in the
+# primary key, with one search each. One that was missing for a day while others reported was
+# removed or has a new name.
 _ROOMS = """
+    WITH RECURSIVE known_lights AS (
+        (SELECT room_id, light FROM light_states ORDER BY room_id, light LIMIT 1)
+        UNION ALL
+        SELECT following.* FROM known_lights CROSS JOIN LATERAL (
+            SELECT room_id, light FROM light_states
+            WHERE (room_id, light) > (known_lights.room_id, known_lights.light)
+            ORDER BY room_id, light LIMIT 1
+        ) AS following
+    ), latest_lights AS (
+        SELECT latest_state.* FROM known_lights CROSS JOIN LATERAL (
+            SELECT * FROM light_states
+            WHERE room_id = known_lights.room_id AND light = known_lights.light
+                AND changed_at <= statement_timestamp() + interval '5 minutes'
+            ORDER BY changed_at DESC LIMIT 1
+        ) AS latest_state
+    )
     SELECT id, name, measured_at, temperature::float8, humidity::float8, battery, rssi,
         CASE WHEN last_rejected_at <= statement_timestamp() + interval '5 minutes'
             THEN last_rejected_at END AS last_rejected_at, statement_timestamp() AS server_time,
         humidity_open_above::float8 AS open_above, humidity_close_below::float8 AS close_below,
         humidity_minutes AS minutes, ticket_id, ticket_number, hourly_temperature, hourly_humidity,
-        heating_at, heating_temperature, target_temperature, valve_position
+        heating_at, heating_temperature, target_temperature, valve_position, lights
     FROM rooms LEFT JOIN LATERAL (
         SELECT * FROM readings
         WHERE room_id = rooms.id AND NOT clock_was_wrong
@@ -62,6 +81,14 @@ _ROOMS = """
             AND measured_at <= statement_timestamp() + interval '5 minutes'
         ORDER BY measured_at DESC LIMIT 1
     ) AS latest_heating ON true
+    CROSS JOIN LATERAL (
+        SELECT coalesce(json_agg(json_build_object('name', light, 'measured_at', confirmed_at,
+            'reachable', is_reachable, 'on', is_on, 'brightness', brightness) ORDER BY light), '[]')
+            AS lights
+        FROM latest_lights
+        WHERE room_id = rooms.id
+            AND confirmed_at > (SELECT max(confirmed_at) FROM latest_lights) - interval '1 day'
+    ) AS lights_of_room
     ORDER BY name
 """
 

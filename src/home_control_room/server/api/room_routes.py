@@ -1,5 +1,6 @@
 """/api/rooms"""
 
+from datetime import datetime
 from decimal import Decimal
 
 from fastapi import APIRouter
@@ -14,6 +15,7 @@ from home_control_room.server.api.models import (
     HistoryRange,
     HumidityLimits,
     HumidityLimitsRequest,
+    Light,
     OpenTicket,
     Reading,
     Room,
@@ -47,6 +49,7 @@ def _room(row: dict) -> Room:
         latest=None if row["measured_at"] is None else Reading.model_validate(row),
         climate=_climate(row, status),
         heating=_heating(row),
+        lights=[_light(light, row["server_time"]) for light in row["lights"]],
         limits=HumidityLimits.model_validate(row),
         open_ticket=None
         if row["ticket_id"] is None
@@ -57,14 +60,25 @@ def _room(row: dict) -> Room:
 def _heating(row: dict) -> Heating | None:
     if row["heating_at"] is None:
         return None
-    is_silent = row["server_time"] - row["heating_at"] >= SILENCE_LIMIT
     return Heating(
         measured_at=row["heating_at"],
         temperature=row["heating_temperature"],
         target_temperature=row["target_temperature"],
         valve_position=row["valve_position"],
-        status="silent" if is_silent else "ok",
+        status=_silent_or_ok(row["heating_at"], row["server_time"]),
     )
+
+
+def _light(light: dict, now: datetime) -> Light:
+    # The database puts all lights of a room into one JSON value, which has no type for times.
+    measured_at = datetime.fromisoformat(light["measured_at"])
+    return Light.model_validate(
+        {**light, "measured_at": measured_at, "status": _silent_or_ok(measured_at, now)}
+    )
+
+
+def _silent_or_ok(measured_at: datetime, now: datetime) -> str:
+    return "silent" if now - measured_at >= SILENCE_LIMIT else "ok"
 
 
 def _climate(row: dict, status: RoomStatus) -> Climate:

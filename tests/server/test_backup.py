@@ -54,6 +54,15 @@ def filled(owner, add_user):
         "SELECT 2, '2030-01-01'::timestamptz + n * interval '1 minute', "
         "-0.5 + n % 7, 21, NULLIF(n % 101, 0), n % 5 = 0 FROM generate_series(1, 300) AS n"
     )
+    owner.execute(
+        "INSERT INTO light_states "
+        "SELECT 2, %s, day, day + interval '1 hour', on_or_not IS NOT NULL, on_or_not, "
+        "CASE WHEN on_or_not THEN 60 END "
+        "FROM generate_series('2030-01-01'::timestamptz, '2030-02-01', '1 day') AS day, "
+        "LATERAL (SELECT (ARRAY[true, false, NULL])[1 + extract(day FROM day)::int %% 3]) "
+        "AS state (on_or_not)",
+        [DIFFICULT_TEXT],
+    )
     alex = add_user("alex", "admin")
     owner.execute(
         "INSERT INTO tickets (room_id, assignee_id, opened_at, counts_from, open_above, "
@@ -217,6 +226,9 @@ def test_a_backup_of_an_older_version_is_brought_up_to_date(database_url, empty,
     names = [table.name for table in backup.check(opened(data)).tables]
     assert ("heating_readings" in names) == (version >= 7)
     assert empty.execute("SELECT count(*) FROM heating_readings").fetchone() == (0,)
+    # The same for the lights and version 8.
+    assert ("light_states" in names) == (version >= 8)
+    assert empty.execute("SELECT count(*) FROM light_states").fetchone() == (0,)
     for program, statements in self_test.PROGRAMS.items():
         empty.execute(f"SET ROLE hcr_{program}")
         with empty.transaction(force_rollback=True):
@@ -225,15 +237,15 @@ def test_a_backup_of_an_older_version_is_brought_up_to_date(database_url, empty,
         empty.execute("RESET ROLE")
 
 
-def test_a_backup_that_lost_its_heating_is_refused(filled, empty):
+@pytest.mark.parametrize("lost", ["heating_readings", "light_states"])
+def test_a_backup_that_lost_a_newer_table_is_refused(filled, empty, lost):
     """Only an older version may have none."""
-    entries = [e for e in members(saved(filled)) if e[0].name != "heating_readings.copy"]
+    entries = [e for e in members(saved(filled)) if e[0].name != f"{lost}.copy"]
 
-    def without_heating(manifest):
-        tables = manifest["tables"]
-        manifest["tables"] = [table for table in tables if table["name"] != "heating_readings"]
+    def without_it(manifest):
+        manifest["tables"] = [table for table in manifest["tables"] if table["name"] != lost]
 
-    data = with_manifest(packed(entries), without_heating)
+    data = with_manifest(packed(entries), without_it)
     with pytest.raises(BackupError, match="does not have the tables of its version"):
         backup.load(empty, opened(data), PASSWORDS)
 
@@ -374,7 +386,7 @@ def test_the_oldest_version_is_the_first_with_what_nobody_may_lose(database_url)
                     "SELECT tablename FROM pg_tables WHERE schemaname = 'hcr'"
                 )
             }
-            needed = set(backup.SAVED) - {"heating_readings"}
+            needed = set(backup.SAVED) - {"heating_readings", "light_states"}
             assert (tables >= needed) == (version == backup.OLDEST_VERSION)
 
 

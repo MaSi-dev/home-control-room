@@ -28,8 +28,10 @@ from paho.mqtt.client import Client, MQTTMessage, error_string
 
 from home_control_room.mqtt import (
     ALL_HEATING,
+    ALL_LIGHTS,
     ALL_READINGS,
     HEATING,
+    LIGHTS,
     REJECTED,
     BrokerSettings,
     SettingsError,
@@ -44,6 +46,7 @@ from home_control_room.server.readings import (
     Rejection,
     parse,
     parse_heating,
+    parse_light,
     parse_rejection,
     problem_with_time,
 )
@@ -237,7 +240,7 @@ class Worker:
             if reason.is_failure:
                 self._refusal = reason
             else:
-                client.subscribe([(ALL_READINGS, 1), (ALL_HEATING, 1)])
+                client.subscribe([(ALL_READINGS, 1), (ALL_HEATING, 1), (ALL_LIGHTS, 1)])
 
         def on_subscribe(client, userdata, message_id, reasons, properties) -> None:
             if any(reason.is_failure for reason in reasons):
@@ -390,6 +393,8 @@ class Worker:
 def _parser(topic: str) -> Callable[[bytes], Message]:
     if topic.startswith(HEATING):
         return parse_heating
+    if topic.startswith(LIGHTS):
+        return parse_light
     return parse_rejection if topic.endswith(REJECTED) else parse
 
 

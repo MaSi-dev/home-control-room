@@ -47,7 +47,19 @@ class HeatingReading:
     valve_position: int | None  # %
 
 
-Message = Reading | Rejection | HeatingReading
+@dataclass(frozen=True, slots=True)
+class LightReading:
+    """What a light reports."""
+
+    room: str
+    light: str
+    measured_at: datetime
+    is_reachable: bool
+    is_on: bool | None  # None: unknown, because it is not reachable
+    brightness: int | None  # %, only of a light that is on and can be dimmed
+
+
+Message = Reading | Rejection | HeatingReading | LightReading
 
 
 def parse(payload: bytes) -> Reading:
@@ -83,6 +95,28 @@ def parse_heating(payload: bytes) -> HeatingReading:
     )
 
 
+def parse_light(payload: bytes) -> LightReading:
+    document = _document(payload)
+    is_reachable = _yes_or_no(document, "reachable")
+    is_on = brightness = None
+    if is_reachable:
+        is_on = _yes_or_no(document, "on")
+    elif document.get("on", "missing") is not None:
+        raise InvalidMessage("on must be null for a light that is not reachable")
+    if document.get("brightness", "missing") is not None:
+        brightness = _whole_number(document, "brightness", 1, 100)
+        if not is_on:
+            raise InvalidMessage("only a light that is on has a brightness")
+    return LightReading(
+        room=_room(document),
+        light=_name(document, "light"),
+        measured_at=_time(document),
+        is_reachable=is_reachable,
+        is_on=is_on,
+        brightness=brightness,
+    )
+
+
 def problem_with_time(message: Message, *, now: datetime, max_age: timedelta) -> str | None:
     """Return why the time of a message does not fit to `now`, or None.
 
@@ -107,14 +141,26 @@ def _document(payload: bytes) -> dict:
 
 
 def _room(document: dict) -> str:
-    room = document.get("room")
-    if not isinstance(room, str) or not room.strip() or not room.isprintable():
-        raise InvalidMessage("room is not a name")
-    if len(room) > MAX_ROOM_LENGTH:
-        raise InvalidMessage("room is too long")
-    if names_a_device(room):
-        raise InvalidMessage("room contains an address or the name of a sensor")
-    return room
+    return _name(document, "room")
+
+
+def _name(document: dict, field: str) -> str:
+    """Return the name of a room or light. Both follow the same rules."""
+    name = document.get(field)
+    if not isinstance(name, str) or not name.strip() or not name.isprintable():
+        raise InvalidMessage(f"{field} is not a name")
+    if len(name) > MAX_ROOM_LENGTH:
+        raise InvalidMessage(f"{field} is too long")
+    if names_a_device(name):
+        raise InvalidMessage(f"{field} contains an address or the name of a sensor")
+    return name
+
+
+def _yes_or_no(document: dict, name: str) -> bool:
+    value = document.get(name)
+    if not isinstance(value, bool):
+        raise InvalidMessage(f"{name} is not true or false")
+    return value
 
 
 def _time(document: dict) -> datetime:

@@ -51,6 +51,7 @@ def test_rooms_follow_the_contract(resident, owner):
             "mould_risk": None,
         },
         "heating": None,
+        "lights": [],
         "limits": {"open_above": 65.0, "close_below": 60.0, "minutes": 30},
         "open_ticket": None,
     }

@@ -48,6 +48,7 @@ PROGRAMS = {
         "SELECT FROM rooms LIMIT 1",
         "SELECT FROM readings LIMIT 1",
         "SELECT FROM heating_readings LIMIT 1",
+        "SELECT FROM light_states LIMIT 1",
         "SELECT FROM ticket_history LIMIT 1",
         "SELECT FROM audit_log LIMIT 1",
     ),
@@ -69,6 +70,14 @@ PROGRAMS = {
         " WHERE room_id = (SELECT min(id) FROM rooms) AND measured_at = '2000-01-01 00:00Z'",
         "DELETE FROM heating_readings"
         " WHERE room_id = (SELECT min(id) FROM rooms) AND measured_at = '2000-01-01 00:00Z'",
+        "INSERT INTO light_states"
+        " (room_id, light, changed_at, confirmed_at, is_reachable, is_on, brightness)"
+        " SELECT min(id), 'Self test', '2000-01-01 00:00Z', '2000-01-01 00:00Z', true, true, 50"
+        " FROM rooms HAVING count(*) > 0",
+        "UPDATE light_states SET confirmed_at = '2000-01-01 00:01Z'"
+        " WHERE room_id = (SELECT min(id) FROM rooms) AND changed_at = '2000-01-01 00:00Z'",
+        "DELETE FROM light_states"
+        " WHERE room_id = (SELECT min(id) FROM rooms) AND changed_at = '2000-01-01 00:00Z'",
         "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes,"
         " highest_humidity) SELECT id, now(), now(), 65, 60, 30, 70 FROM rooms WHERE false",
         "UPDATE tickets SET highest_humidity = 71, status = 'closed', closed_at = now(),"

@@ -1400,6 +1400,63 @@
         ],
         "title": "HumidityLimitsRequest"
       },
+      "Light": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "measured_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Measured At"
+          },
+          "reachable": {
+            "type": "boolean",
+            "title": "Reachable"
+          },
+          "on": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "On"
+          },
+          "brightness": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brightness"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "silent"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "measured_at",
+          "reachable",
+          "on",
+          "brightness",
+          "status"
+        ],
+        "title": "Light"
+      },
       "LoginRequest": {
         "properties": {
           "username": {
@@ -1609,6 +1666,13 @@
               }
             ]
           },
+          "lights": {
+            "items": {
+              "$ref": "#/components/schemas/Light"
+            },
+            "type": "array",
+            "title": "Lights"
+          },
           "limits": {
             "$ref": "#/components/schemas/HumidityLimits"
           },
@@ -1631,6 +1695,7 @@
           "latest",
           "climate",
           "heating",
+          "lights",
           "limits",
           "open_ticket"
         ],
