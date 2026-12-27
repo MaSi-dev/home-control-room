@@ -130,13 +130,13 @@ if cookie:
     headers["Cookie"] = cookie
 connection.request(method, path, body or None, headers)
 answer = connection.getresponse()
-print(answer.status, (answer.getheader("Set-Cookie") or "").split(";")[0])
+print(answer.status, "; ".join(one.split(";")[0] for one in answer.headers.get_all("Set-Cookie", [])))
 PYTHON
 }
-# log_in ADDRESS USERNAME PASSWORD   prints the cookie
+# log_in ADDRESS USERNAME PASSWORD [COOKIES]   prints the new cookies, as a browser sends them back
 log_in() {
     local answer
-    answer=$(api "$1" POST /api/session "" "{\"username\": \"$2\", \"password\": \"$3\"}")
+    answer=$(api "$1" POST /api/session "${4:-}" "{\"username\": \"$2\", \"password\": \"$3\"}")
     [[ $answer == "200 __Host-hcr_session="* ]] && echo "${answer#* }"
 }
 # answers STATUS ADDRESS METHOD PATH [COOKIE]

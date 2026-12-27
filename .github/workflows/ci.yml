@@ -90,6 +90,7 @@ jobs:
   server:
     name: Test the server on Debian 13 (${{ matrix.test }})
     strategy:
+      fail-fast: false # one failure must not hide the others
       matrix:
         test:
           - test_server.sh

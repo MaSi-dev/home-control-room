@@ -60,6 +60,7 @@ SAVED = {
 LEFT_OUT = {
     "sessions": 2,  # an old session must never work again
     "login_attempts": 2,  # contains network addresses, and counts only for minutes
+    "known_devices": 9,  # after a restore, every browser must show again that it knows the password
     "schema_migrations": 1,  # the manifest has the version, and the migrations write it again
 }
 # The columns of the saved tables and their types, with the number of the migration that adds them,

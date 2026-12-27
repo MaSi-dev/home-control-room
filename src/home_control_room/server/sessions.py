@@ -43,7 +43,7 @@ class Login:
     token: str = field(repr=False)
 
 
-def _hash(token: str) -> bytes:
+def hash_of(token: str) -> bytes:
     return hashlib.sha256(token.encode()).digest()
 
 
@@ -55,7 +55,7 @@ def csrf_token(token: str) -> str:
 def create(connection: psycopg.Connection, user_id: int) -> str:
     token = secrets.token_urlsafe(32)  # 256 bits
     connection.execute(
-        "INSERT INTO sessions (token_hash, user_id) VALUES (%s, %s)", [_hash(token), user_id]
+        "INSERT INTO sessions (token_hash, user_id) VALUES (%s, %s)", [hash_of(token), user_id]
     )
     return token
 
@@ -66,7 +66,7 @@ def find(connection: psycopg.Connection, token: str) -> User | None:
         return cursor.execute(
             f"SELECT {USER_COLUMNS} FROM users WHERE active AND id = ("  # noqa: S608
             f"SELECT user_id FROM sessions WHERE token_hash = %(hash)s AND {_ALIVE})",
-            {"hash": _hash(token), **_LIFETIME},
+            {"hash": hash_of(token), **_LIFETIME},
         ).fetchone()
 
 
@@ -77,7 +77,7 @@ def use(connection: psycopg.Connection, token: str) -> User | None:
         connection.execute(
             "UPDATE sessions SET last_used_at = statement_timestamp() "
             "WHERE token_hash = %(hash)s AND last_used_at < statement_timestamp() - %(step)s",
-            {"hash": _hash(token), "step": USE_STEP},
+            {"hash": hash_of(token), "step": USE_STEP},
         )
     return user
 
@@ -131,7 +131,7 @@ def not_logged_in() -> Refused:
 
 
 def end(connection: psycopg.Connection, token: str) -> None:
-    connection.execute("DELETE FROM sessions WHERE token_hash = %s", [_hash(token)])
+    connection.execute("DELETE FROM sessions WHERE token_hash = %s", [hash_of(token)])
 
 
 def end_all(connection: psycopg.Connection, user_id: int) -> None:
