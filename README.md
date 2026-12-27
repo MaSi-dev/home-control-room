@@ -589,8 +589,9 @@ the web app does not show it as if it were true.
 
 The gateway is said to forget a key that was not used for about 6 weeks. If the web app shows only old states,
 look at the messages of the program. If they say so, run `pair-ikea` again and do not keep the pairing.
-After a new pairing, no light is shown until you have chosen all of them again. The names from before are only
-suggestions. Check each one, because a gateway that was reset can give its numbers to other lights.
+After a new pairing, no new states arrive until you have chosen all lights again. Until then, the web app shows the
+last states, with their time. The names from before are only suggestions. Check each one, because a gateway that
+was reset can give its numbers to other lights.
 
 `unpair-ikea` deletes our key, but **our name stays in the gateway.** Nobody can use it without the key. We know
 no way to remove only this name. If somebody else may have the key, only a reset of the gateway helps for sure, and
