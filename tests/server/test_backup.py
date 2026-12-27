@@ -363,6 +363,9 @@ def test_a_damaged_database_is_not_saved(filled, table):
         ("ALTER TABLE readings DROP COLUMN rssi", "columns of its version in readings"),
         ("ALTER TABLE rooms ADD COLUMN note text", "columns of its version in rooms"),
         ("ALTER TABLE users RENAME COLUMN role TO kind", "columns of its version in users"),
+        # With these, a restore would round values, or fail.
+        ("ALTER TABLE readings ALTER temperature TYPE numeric(5, 2)", "its version in readings"),
+        ("ALTER TABLE readings ALTER rssi TYPE integer", "columns of its version in readings"),
         ("CREATE TABLE without_columns ()", "whether a backup contains without_columns"),
     ],
 )
