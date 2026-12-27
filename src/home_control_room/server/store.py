@@ -1,7 +1,7 @@
 """Write readings to the database and delete old ones."""
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 import psycopg
@@ -120,9 +120,10 @@ class ReadingStore:
         """Never use what has a wrong time. Return the number of such readings."""
         return humidity_check.forget_wrong_times(self._connection, wrong_times)
 
-    def correct_times(self, until: datetime) -> None:
-        """Begin the check of all rooms again after the clock was set. Before, it said `until`."""
-        humidity_check.correct_times(self._connection, until)
+    def correct_times(self, until: datetime, meanwhile: Mapping[str, float]) -> None:
+        """Begin the check of all rooms again after the clock was set. Before, it said `until`.
+        `meanwhile` has the highest humidity of each room that was stored since then."""
+        humidity_check.correct_times(self._connection, until, meanwhile)
 
     def check_humidity(self, room_id: int) -> bool:
         """Open and close tickets of one room. Return whether there are more readings to check."""

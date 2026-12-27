@@ -67,7 +67,7 @@ class Day:
             self.set_clock()
             self.steady_since, self.wrong_times = self.minute, None
             if self.worker_notices:
-                self.store.correct_times(before)
+                self.store.correct_times(before, {})
         elif step == "close":
             self._change(lambda one: tickets.change(
                 self.app, self.by, one["id"], {"version": one["version"], "status": "closed"}
@@ -240,11 +240,11 @@ def test_the_same_correction_twice_or_late_does_no_harm(day, by):
     go(day, by)
     ticket, room = day.newest(), day.room()
     assert ticket["highest_humidity"] == 93
-    day.store.correct_times(old_now)
+    day.store.correct_times(old_now, {})
     assert (day.newest(), day.room()) == (ticket, room)
     day.worker_notices = False
     go(day, 70.0)
-    day.store.correct_times(old_now)
+    day.store.correct_times(old_now, {})
     assert day.highest == 93
     go(day, [HUMID] * 60, [DRY] * (LATEST - 60))
     assert [kind for _, kind in day.changes] == ["opened", "closed"]
@@ -355,6 +355,39 @@ def test_a_short_wrong_time_adds_nothing_from_before_the_ticket(day):
     before = [[DRY] * 200, [95.0], [DRY] * 100, [70.0] * 40]
     go(day, *before, hours(-6), 70.0, hours(6), [70.0] * 2)
     assert day.highest == 70
+
+
+def test_c12_the_last_old_reading_never_counts(day):
+    """It is from before the ticket, and exactly at the time at which the room begins again."""
+    go(day, [95.0], minutes(10), [DRY] * 75, [70.0] * 40, hours(-3), [70.0] * 66)
+    assert day.highest == 70
+    go(day, [DRY] * 35)
+    assert day.newest_status() == "closed"
+    assert (day.highest, day.logged_highest()) == (70, 70)
+
+
+@pytest.mark.parametrize("by", [hours(2), hours(-2)])
+def test_c13_a_peak_counts_if_the_correction_works_only_later(day, by):
+    go(day, [70.0] * 30)
+    old_now = day.clock
+    day.worker_notices = False
+    go(day, by, PEAK, 70.0)
+    day.store.correct_times(old_now, {"bathroom": 93.0, "attic": 99.0})
+    day.store.correct_times(old_now, {})  # nobody knew whether it worked
+    go(day, [70.0] * 70)
+    assert day.highest == 93
+    go(day, "close")
+    assert (day.highest, day.logged_highest()) == (93, 93)
+
+
+@pytest.mark.parametrize("by", [hours(2), hours(-2)])
+def test_c14_the_correction_changes_nothing_that_the_audit_log_has_to_say(day, by):
+    stored = "SELECT highest_humidity, version, status FROM tickets"
+    go(day, [70.0] * 30, PEAK)
+    before = day.owner.execute(stored).fetchone()
+    go(day, by, [70.0] * 70)
+    assert day.owner.execute(stored).fetchone() == before
+    assert day.highest == 93
 
 
 def test_the_highest_humidity_after_a_reopening(day):

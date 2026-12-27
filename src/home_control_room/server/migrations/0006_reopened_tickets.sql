@@ -4,6 +4,9 @@ ALTER TABLE tickets
     -- The first reading that counted when the ticket was opened. The highest humidity is from the
     -- time since then. After the clock was set, this begins again.
     ADD COLUMN counts_from timestamptz,
+    -- The highest humidity from before the clock was set, or null. Together with the readings, it
+    -- gives the highest humidity of an open ticket.
+    ADD COLUMN highest_before numeric(4, 1) CHECK (highest_before BETWEEN 0 AND 100),
     ADD CHECK (closed_at >= reopened_at);
 UPDATE tickets SET counts_from = opened_at - minutes * interval '1 minute';
 ALTER TABLE tickets ALTER COLUMN counts_from SET NOT NULL;
@@ -35,7 +38,7 @@ WHERE room_id = rooms.id AND actor_id IS NOT NULL;
 
 GRANT UPDATE (reopened_at) ON tickets TO hcr_api;
 GRANT INSERT (counts_from) ON tickets TO hcr_worker;
-GRANT UPDATE (counts_from) ON tickets TO hcr_worker; -- after the clock was corrected
+GRANT UPDATE (counts_from, highest_before) ON tickets TO hcr_worker; -- after the clock was set
 GRANT UPDATE (humidity_reset_at, humidity_paused_until) ON rooms TO hcr_api, hcr_worker;
 
 -- The worker found the last closing there. Now it is in the room.

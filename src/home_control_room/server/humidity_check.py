@@ -6,13 +6,14 @@ reading is checked twice.
 """
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from home_control_room.server import tickets
 from home_control_room.server.humidity import MAX_GAP, PAUSE, Limits, Opening, evaluate
@@ -76,18 +77,21 @@ _BEGIN_AGAIN = """
             AND measured_at <= %(now)s + interval '1 hour' + %(max_future)s
     ))
 """
-# An open ticket keeps its highest humidity: from the readings before the clock was set, and, if it
-# was opened with a clock that was ahead, from those with that clock.
+# An open ticket keeps its highest humidity: from the readings before the clock was set, if it was
+# opened with a clock that was ahead, from those with that clock, and from `meanwhile`. This never
+# changes `highest_humidity`, because the audit log has no entry for it. The old readings end at
+# `humidity_reset_at`, so the ticket counts from directly after it.
 _BEGIN_TICKETS_AGAIN = """
-    UPDATE tickets SET counts_from = humidity_reset_at,
-        highest_humidity = CASE WHEN status = 'closed' THEN highest_humidity
-            ELSE greatest(highest_humidity, (
-                SELECT max(humidity) FROM readings
+    UPDATE tickets SET counts_from = humidity_reset_at + interval '1 microsecond',
+        highest_before = CASE WHEN status <> 'closed' THEN greatest(
+            highest_before,
+            (%(meanwhile)s::jsonb ->> name)::numeric(4, 1),
+            (SELECT max(humidity) FROM readings
                 WHERE readings.room_id = tickets.room_id AND NOT clock_was_wrong
                     AND measured_at >= counts_from
                     AND (measured_at <= least(%(now)s, %(until)s) OR measured_at BETWEEN opened_at
-                        AND greatest(humidity_checked_until, %(until)s))
-            )) END
+                        AND greatest(humidity_checked_until, %(until)s)))
+        ) END
     FROM rooms WHERE rooms.id = room_id AND (status <> 'closed' OR counts_from > %(now)s)
 """
 # The same after the marking, if something of the room was wrong. All readings since `right_since`
@@ -179,9 +183,11 @@ def _all_rows(cursor: psycopg.Cursor) -> Iterator[tuple]:
         yield from cursor.fetchall()
 
 
-def correct_times(connection: psycopg.Connection, until: datetime) -> None:
+def correct_times(
+    connection: psycopg.Connection, until: datetime, meanwhile: Mapping[str, float]
+) -> None:
     """Begin the check of all rooms again, because somebody has set the clock. Before, it said
-    `until`.
+    `until`. `meanwhile` has the highest humidity of each room that was stored since then.
 
     Nobody can know how the old and the new times fit together. So a ticket can open too early or
     late, but every room gets its tickets, and they close. It does no harm to do this twice.
@@ -190,7 +196,8 @@ def correct_times(connection: psycopg.Connection, until: datetime) -> None:
         connection.execute(_LOCK_ROOMS)
         (now,) = connection.execute(_NOW).fetchone()
         connection.execute(_BEGIN_AGAIN, {"now": now, "max_future": MAX_FUTURE})
-        connection.execute(_BEGIN_TICKETS_AGAIN, {"now": now, "until": until})
+        parameters = {"now": now, "until": until, "meanwhile": Jsonb(dict(meanwhile))}
+        connection.execute(_BEGIN_TICKETS_AGAIN, parameters)
 
 
 def check_room(connection: psycopg.Connection, room_id: int, *, batch: int = BATCH) -> bool:
