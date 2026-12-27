@@ -213,6 +213,42 @@ for (const [what, login, text] of failures) {
   });
 }
 
+/**
+ * Otherwise the next tab can log in before it gets the message, and then forgets why its login
+ * failed. The test above failed for this reason, but only rarely.
+ */
+test("the message about an interrupted change comes before the next turn", async ({
+  page,
+  context,
+  become,
+  holdHeaders,
+}) => {
+  await become("admin");
+  await page.addInitScript(() => {
+    const notes: string[] = [];
+    Object.assign(window, { notes });
+    const { postMessage } = BroadcastChannel.prototype;
+    BroadcastChannel.prototype.postMessage = function (message) {
+      notes.push(message);
+      postMessage.call(this, message);
+    };
+    const { request } = navigator.locks;
+    navigator.locks.request = ((...options: unknown[]) => {
+      const work = options.pop() as () => Promise<unknown>;
+      const noted = () => work().finally(() => notes.push("end of the turn"));
+      return Reflect.apply(request, navigator.locks, [...options, noted]);
+    }) as typeof request;
+  });
+  const held = holdHeaders(...REQUEST.password);
+  await start.password(page);
+  await held.arrived;
+  await setVisible(page, false);
+  held.release();
+  const notes = () => page.evaluate(() => (window as unknown as { notes: string[] }).notes);
+  await expect.poll(notes).toEqual(["password", "end of the turn"]);
+  expect(await whoIsLoggedIn(context)).toBe("Alex");
+});
+
 for (const [what, disturb] of [
   ["", async () => {}],
   [
