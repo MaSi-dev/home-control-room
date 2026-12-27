@@ -51,6 +51,16 @@ test("a state gets old without a new answer of the server", async ({ page, mock,
   await expect(panel(page)).toContainText("Some lights have reported nothing");
 });
 
+test("not all rooms are fine while a light is silent", async ({ page, mock, openAs }) => {
+  mock.rooms = mock.rooms.filter(({ name }) => name === "living_room");
+  const title = page.getByRole("heading", { level: 1 });
+  await openAs("resident");
+  await expect(title).toHaveText("All rooms are fine");
+  for (const one of mock.room("living_room").lights ?? []) one.silentFor = 2 * 60 * 60_000;
+  await page.reload();
+  await expect(title).toHaveText("Nothing urgent");
+});
+
 test("without the server, no state looks current", async ({ page, openAs, expectProblem }) => {
   expectProblem(/api\/rooms/);
   await page.clock.install();

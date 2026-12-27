@@ -1251,7 +1251,14 @@
             "title": "Temperature"
           },
           "target_temperature": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Target Temperature"
           },
           "valve_position": {

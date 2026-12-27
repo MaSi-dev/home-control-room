@@ -131,8 +131,12 @@ class Connection:
         *,
         headers: Mapping[str, str] | None = None,
         timeout: float,
+        repeat: bool = True,
     ) -> object:
-        """Send one request and return the JSON document in the answer."""
+        """Send one request and return the JSON document in the answer.
+
+        `repeat` must be False if the other side gives each answer only once.
+        """
         if (method, path) not in self._allowed:
             raise ValueError("this request is not in the list of allowed ones")
         # The controller may close the connection after an answer, or later when nothing happens.
@@ -143,7 +147,7 @@ class Connection:
         try:
             return self._send(method, path, body, headers, timeout)
         except _Dropped:
-            if not is_open:
+            if not is_open or not repeat:
                 raise
         self.connect()
         return self._send(method, path, body, headers, timeout)

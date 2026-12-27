@@ -20,6 +20,19 @@ RANGES = {
     "30d": Range(timedelta(days=30), timedelta(hours=2)),
 }
 
+# A room without a sensor is gone if its other devices have reported nothing for 7 days, for example
+# after it got another name or was left out in the pairing. Until then it is shown as silent, so
+# that somebody notices a broken device. If a device reports again, the room is back.
+# Whoever adds another kind of device puts the time of its last value into `greatest`.
+# The readings and values are deleted by age. So a room had a sensor if its humidity was checked
+# since it exists, and without any value, its own age counts. Only a sensor can cause a ticket.
+_IS_GONE = """
+    measured_at IS NULL AND last_rejected_at IS NULL AND humidity_checked_until <= created_at
+    AND ticket_id IS NULL
+    AND coalesce(greatest(heating_at, lights_at), created_at)
+        < statement_timestamp() - interval '7 days'
+"""
+
 # Readings with `clock_was_wrong` are never shown. This is only noted after the clock was right for
 # an hour. Until then, readings from more than 5 minutes in the future would hide everything new.
 # One search per room, because the primary key of the readings starts with the room.
@@ -32,7 +45,7 @@ RANGES = {
 # removed or has a new name. A row that is confirmed in the future is from a wrong clock.
 # After a correction of the clock, the rows of a light can overlap. So the latest state is the one
 # that was confirmed last, and of two, the one that began later.
-_ROOMS = """
+_ROOMS = f"""
     WITH RECURSIVE known_lights AS (
         (SELECT room_id, light FROM light_states ORDER BY room_id, light LIMIT 1)
         UNION ALL
@@ -54,7 +67,8 @@ _ROOMS = """
             THEN last_rejected_at END AS last_rejected_at, statement_timestamp() AS server_time,
         humidity_open_above::float8 AS open_above, humidity_close_below::float8 AS close_below,
         humidity_minutes AS minutes, ticket_id, ticket_number, hourly_temperature, hourly_humidity,
-        newest_of_day, heating_at, heating_temperature, target_temperature, valve_position, lights
+        newest_of_day, heating_at, heating_temperature, target_temperature, valve_position, lights,
+        {_IS_GONE} AS is_gone
     FROM rooms LEFT JOIN LATERAL (
         SELECT * FROM readings
         WHERE room_id = rooms.id AND NOT clock_was_wrong
@@ -88,14 +102,15 @@ _ROOMS = """
     ) AS latest_heating ON true
     CROSS JOIN LATERAL (
         SELECT coalesce(json_agg(json_build_object('name', light, 'measured_at', confirmed_at,
-            'reachable', is_reachable, 'on', is_on, 'brightness', brightness) ORDER BY light), '[]')
-            AS lights
+            'reachable', is_reachable, 'on', is_on, 'brightness', brightness) ORDER BY light)
+            FILTER (WHERE confirmed_at >
+                (SELECT max(confirmed_at) FROM latest_lights) - interval '1 day'), '[]') AS lights,
+            max(confirmed_at) AS lights_at
         FROM latest_lights
         WHERE room_id = rooms.id
-            AND confirmed_at > (SELECT max(confirmed_at) FROM latest_lights) - interval '1 day'
     ) AS lights_of_room
     ORDER BY name
-"""
+"""  # noqa: S608
 
 _HISTORY = """
     SELECT date_bin(%(step)s, measured_at, 'epoch') AS time,
@@ -113,13 +128,18 @@ _HISTORY = """
 
 
 def latest(connection: psycopg.Connection) -> Iterator[dict]:
-    """Return all rooms. Without any reading, the values of a room are None."""
-    with connection.cursor(row_factory=dict_row) as cursor:
-        yield from cursor.execute(_ROOMS)
+    """Return all rooms that are not gone. Without any reading, the values of a room are None."""
+    return (row for row in _all(connection) if not row["is_gone"])
 
 
 def get(connection: psycopg.Connection, room_id: int) -> dict:
-    return next(row for row in latest(connection) if row["id"] == room_id)
+    """Return a room, also one that is gone."""
+    return next(row for row in _all(connection) if row["id"] == room_id)
+
+
+def _all(connection: psycopg.Connection) -> Iterator[dict]:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        yield from cursor.execute(_ROOMS)
 
 
 def exists(connection: psycopg.Connection, room_id: int) -> bool:

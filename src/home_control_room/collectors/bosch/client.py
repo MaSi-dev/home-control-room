@@ -25,6 +25,7 @@ ALLOWED = frozenset({("GET", ROOMS), ("GET", DEVICES), ("GET", SERVICES), ("POST
 SUBSCRIBE, POLL, UNSUBSCRIBE = "RE/subscribe", "RE/longPoll", "RE/unsubscribe"
 ALLOWED_CALLS = frozenset({SUBSCRIBE, POLL, UNSUBSCRIBE})
 
+# Not the newest version, because an older controller could refuse it, see decision 0012.
 HEADERS = {"api-version": "3.2"}
 TIMEOUT = 20.0  # seconds
 POLL_TIME = 30  # seconds; the controller then answers without news
@@ -63,7 +64,11 @@ class Client:
         return subscription
 
     def poll(self, subscription: str) -> list[dict]:
-        """Wait for news. Return them, or nothing if nothing happened for a while."""
+        """Wait for news. Return them, or nothing if nothing happened for a while.
+
+        The controller gives each news only once. After an error, some may be lost for ever, so the
+        caller must read everything again.
+        """
         news = self._call(POLL, [subscription, POLL_TIME], POLL_TIME + TIMEOUT)
         return [] if news is None else _objects(news)
 
@@ -75,7 +80,7 @@ class Client:
             raise ValueError("this call is not in the list of allowed ones")
         call = [{"jsonrpc": "2.0", "method": method, "params": parameters}]
         answer = self._connection.request(
-            "POST", LONG_POLLING, call, headers=HEADERS, timeout=timeout
+            "POST", LONG_POLLING, call, headers=HEADERS, timeout=timeout, repeat=method != POLL
         )
         # A list with one answer, because the question was a list too.
         if isinstance(answer, list) and len(answer) == 1:

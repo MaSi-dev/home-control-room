@@ -170,13 +170,17 @@ those of the example. `open_ticket` is `null` without an open ticket.
 them.
 
 - `temperature` and `target_temperature` are in °C. The first one is measured at the thermostat, so it can be
-  different from the one in `latest`. It never replaces it.
+  different from the one in `latest`. It never replaces it. The target is from 5 to 30, or `null` if it is
+  not known.
 - `valve_position` is from 0 (closed) to 100 % (open). With several thermostats, it is the highest one. It is
   `null` if no thermostat has reported it.
 - `status` is `silent` if `measured_at` is 10 minutes old or older. Otherwise it is `ok`.
 - Values with a time in the future, from a clock that was wrong, are never here.
-- A room can have only heating. Then it has the `status` `no_data` and `latest` is `null`.
 - The heating never opens a ticket and does not change `climate`.
+- A room can have only heating or lights. Then it has the `status` `no_data` and `latest` is `null`. When its
+  last heating value and the last message about its lights are older than 7 days, `GET /api/rooms` no longer
+  returns this room, until there is a new one. All other paths still know it. A room that ever had a sensor
+  always stays.
 
 `lights` is the latest state of each light in the room, sorted by name, or an empty list. This API cannot change
 them, and it has no path for the older states.

@@ -294,15 +294,41 @@ def test_change_the_rooms_without_a_new_pairing(controller, pair):
     assert len(controller.clients) == 1
 
 
-def test_a_new_pairing_replaces_the_old_key_and_keeps_the_rooms(controller, pair, capsys):
+@pytest.mark.parametrize("answer", ["", KeyboardInterrupt])
+def test_whoever_stops_with_the_old_pairing_keeps_the_rooms(pair, answer):
     pair(*NEW, "attic", "", "")
-    old = settings.load(pair.folder)
+    before = settings.load(pair.folder)
+    with pytest.raises(dialog.Cancelled):
+        pair("y", "", answer, KeyboardInterrupt, passwords=[])
+    assert settings.load(pair.folder) == before
+
+
+def test_a_new_pairing_without_a_choice_has_no_rooms(controller, pair):
+    """After a reset, the controller gives its numbers again, here to other rooms."""
+    pair(*NEW, "", "", "")
+    rooms = controller.rooms
+    rooms[0].name, rooms[1].name = rooms[1].name, rooms[0].name
+    with pytest.raises(dialog.Cancelled):
+        pair("n", *NEW, KeyboardInterrupt)
+    assert settings.load(pair.folder).rooms == {}
+    questions = pair("y", "", "", "", "", passwords=[])
+    assert questions[2:4] == ["  Wohnzimmer [living_room]: ", "  Schlafzimmer [bedroom]: "]
+
+
+def test_a_new_pairing_suggests_only_old_names_that_fit(controller, pair):
+    pair(*NEW, "attic", "Living Room", "")
     questions = pair("n", *NEW, "", "", "")
+    assert questions[-3:-1] == ["  Schlafzimmer [bedroom]: ", "  Wohnzimmer [Living Room]: "]
+
+
+def test_a_new_pairing_replaces_the_old_key(controller, pair, capsys):
+    pair(*NEW, "", "", "")
+    old = settings.load(pair.folder)
+    pair("n", *NEW, "", "", "")
     new = settings.load(pair.folder)
     assert new.client != old.client
     assert f"Mobile devices: {old.client}" in capsys.readouterr().out
     assert files(pair.folder) == [f"{new.client}.crt", f"{new.client}.key", "settings.json"]
-    assert questions[-3] == "  Schlafzimmer [attic]: "
 
 
 def test_a_new_pairing_that_fails_keeps_the_old_one(controller, pair):

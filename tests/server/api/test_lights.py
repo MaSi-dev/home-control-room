@@ -100,6 +100,27 @@ def test_a_light_that_was_removed_disappears_after_a_day(resident, add):
     assert names(resident) == []
 
 
+def test_a_room_with_only_lights_is_gone_after_a_week_without_messages(resident, add, owner):
+    """The same as for the heating. Until then, somebody notices that something is missing."""
+    day = 24 * 60
+    add(0)
+    add(7 * day - 1, room="attic")
+    add(7 * day + 1, room="old name")
+    add(7 * day + 1, room="heated")
+    owner.execute(
+        "INSERT INTO heating_readings SELECT id, now() - interval '1 minute', 20, 20, 0 "
+        "FROM rooms WHERE name = 'heated'"
+    )
+
+    def shown():
+        return [room["name"] for room in resident.get("/api/rooms").json()["items"]]
+
+    assert shown() == ["attic", "bedroom", "heated"]
+    assert names(resident, "attic") == []
+    add(0, "Bed", room="old name")
+    assert shown() == ["attic", "bedroom", "heated", "old name"]
+
+
 def test_states_from_a_wrong_clock_are_not_shown(resident, add):
     """Not even from the next minutes, because the collector has the clock of this computer."""
     add(5, on=False)

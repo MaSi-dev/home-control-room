@@ -220,6 +220,7 @@ interface HeatingProps {
 /** Only text: this app cannot change the heating, so nothing here may look like a control. */
 function HeatingPanel({ heating, status, old, now }: HeatingProps) {
   const { t, format } = useLanguage();
+  const target = heating.target_temperature;
   const valve = heating.valve_position;
   return (
     <section class="panel heating-panel">
@@ -232,13 +233,13 @@ function HeatingPanel({ heating, status, old, now }: HeatingProps) {
         </div>
         <div>
           <dt>{t.heating.target}</dt>
-          <dd>{format.temperature(heating.target_temperature).text}</dd>
+          <dd>{target === null ? t.heating.unknown : format.temperature(target).text}</dd>
         </div>
         <div>
           <dt>{t.heating.valve}</dt>
           <dd>
             {valve === null
-              ? t.heating.valveUnknown
+              ? t.heating.unknown
               : valve === 0
                 ? t.heating.valveClosed
                 : t.heating.valveOpen(format.percent(valve))}

@@ -143,7 +143,7 @@ export const en = {
     valve: "Valve",
     valveOpen: (position: string) => `${position} open`,
     valveClosed: "closed",
-    valveUnknown: "not known",
+    unknown: "not known",
     lastMessage: "Last message",
     silent: "The heating has reported nothing for 10 minutes or more. These values are old.",
     note: "The app only shows these values and cannot change them. For this, use the thermostat or the app of its manufacturer. A thermostat is often close to the radiator, so it can show another temperature than the sensor.",

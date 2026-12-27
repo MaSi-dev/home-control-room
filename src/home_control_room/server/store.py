@@ -9,13 +9,13 @@ import psycopg
 from home_control_room.server import humidity_check
 from home_control_room.server.humidity import LOOK_BACK
 from home_control_room.server.readings import (
-    MAX_FUTURE,
     HeatingReading,
     LightReading,
     Message,
     Reading,
     Rejection,
     WrongTimes,
+    max_future,
 )
 
 # For each room, so that a long backlog is deleted in short transactions.
@@ -45,8 +45,7 @@ _ADD_READING = """
     FROM rooms WHERE name = %(room)s
     ON CONFLICT DO NOTHING
 """
-# The same for the heating. But its collector runs on the same computer, so its clock is never ahead
-# of ours. That is why the 5 minutes do not count here, and everything later than `now` is wrong.
+# The same for the heating, but everything later than `now` is wrong, see `max_future`.
 _DELETE_WRONG_HEATING = """
     DELETE FROM heating_readings USING rooms
     WHERE rooms.id = room_id AND name = %(room)s AND measured_at = %(measured_at)s
@@ -103,7 +102,7 @@ _MARK_HEATING = """
     UPDATE heating_readings SET clock_was_wrong = true
     WHERE room_id IN (SELECT id FROM rooms) AND measured_at > %s AND NOT clock_was_wrong
 """
-# The position of the valve can be unknown, and `=` is never true then.
+# The target and the position of the valve can be unknown, and `=` is never true then.
 _KEEP_HEATING = """
     UPDATE heating_readings SET clock_was_wrong = false FROM rooms
     WHERE rooms.id = room_id AND name = %(room)s AND measured_at = %(measured_at)s
@@ -188,7 +187,7 @@ class ReadingStore:
                     continue
                 else:
                     # A reading that cannot be real yet never replaces another one.
-                    if message.measured_at <= now + MAX_FUTURE:
+                    if message.measured_at <= now + max_future(message):
                         self._delete_wrong_reading(cursor, message, wrong_times)
                     cursor.execute(_ADD[type(message)], dataclasses.asdict(message))
                 # Now, because after a lost connection nobody knows whether this was stored.

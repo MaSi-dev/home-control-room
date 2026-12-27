@@ -3,7 +3,7 @@ CREATE TABLE heating_readings (
     room_id integer NOT NULL REFERENCES rooms (id),
     measured_at timestamptz NOT NULL,
     temperature numeric(4, 1) NOT NULL CHECK (temperature BETWEEN -100 AND 100), -- °C
-    target_temperature numeric(4, 1) NOT NULL CHECK (target_temperature BETWEEN -100 AND 100), -- °C
+    target_temperature numeric(4, 1) CHECK (target_temperature BETWEEN -100 AND 100), -- °C, null: unknown
     -- %, of the valve that is open the most. Null: unknown.
     valve_position smallint CHECK (valve_position BETWEEN 0 AND 100),
     clock_was_wrong boolean NOT NULL DEFAULT false, -- as in the table of the readings

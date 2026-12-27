@@ -525,6 +525,10 @@ check. The controller could be somebody else's, or it could have a certificate t
 | Messages of this program, without values | `sudo docker logs -f home-control-room-bosch-1` |
 | Stop it and delete the key | `deploy/server.sh unpair-bosch` |
 
+If you make a new pairing and stop before you have chosen the rooms, no values are collected until you run
+the command again. A room that only has heating and gets another name, or is left out, is shown as silent
+for 7 days. Then it disappears from the overview.
+
 After `unpair-bosch`, **also remove the client in the Bosch app**, under Management > Mobile devices. The
 command shows its name, which starts with `oss_home_control_room_`. Do the same at once if somebody else may
 have the key. Values that are already stored stay until they are too old. `uninstall --delete-data` removes
@@ -591,7 +595,8 @@ The gateway is said to forget a key that was not used for about 6 weeks. If the 
 look at the messages of the program. If they say so, run `pair-ikea` again and do not keep the pairing.
 After a new pairing, no new states arrive until you have chosen all lights again. Until then, the web app shows the
 last states, with their time. The names from before are only suggestions. Check each one, because a gateway that
-was reset can give its numbers to other lights.
+was reset can give its numbers to other lights. A room that only had lights and gets another name, or is left
+out, is still shown for 7 days.
 
 `unpair-ikea` deletes our key, but **our name stays in the gateway.** Nobody can use it without the key. We know
 no way to remove only this name. If somebody else may have the key, only a reset of the gateway helps for sure, and
@@ -622,7 +627,7 @@ This was never tested with a real gateway until now. The reasons for all this ar
 | Log of each container, without readings | the last 15 MB |
 | Backups | until you delete them |
 
-With 10 sensors, a year of readings needs about 500 MB, and the heating of 7 rooms about 320 MB. 10 lights
+With 10 sensors, a year of readings needs about 500 MB, and the heating of 7 rooms about 370 MB. 10 lights
 that change 20 times a day need about 10 MB. Old readings are deleted once a day, but only if the clock of
 the Pi was not set during the last hour. Otherwise a wrong clock could delete all of them. A room also keeps
 them as long as its humidity could not be checked. The log of the worker then says so once a day.
