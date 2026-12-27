@@ -70,10 +70,16 @@ export const test = base.extend<Fixtures, { server: AppServer }>({
   },
 
   expectProblem: [
-    async ({ context, baseURL }, use) => {
+    async ({ context, baseURL, serviceWorkers }, use) => {
       const problems: string[] = [];
       // The app always starts with this question, and the browser reports the answer "nobody".
       const expected = [/401 .*\/api\/session$/];
+      if (serviceWorkers === "block") {
+        expected.push(
+          /registration blocked by Playwright/,
+          /Cannot read properties of undefined \(reading 'update'\)/,
+        );
+      }
       context.on("console", (message) => {
         if (message.type() !== "error" && message.type() !== "warning") return;
         problems.push(`${message.text()} ${message.location().url}`);

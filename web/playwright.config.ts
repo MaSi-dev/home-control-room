@@ -26,6 +26,10 @@ export default defineConfig({
     channel: "chrome",
     locale: "en-GB",
     timezoneId: "Europe/Berlin",
+    // Sometimes, Playwright no longer sees the requests of a page after our service worker has taken
+    // control of it. Then `page.route` cannot hold them back, and about 1 of 100 such tests fails.
+    // The tests of the service worker itself turn it on again.
+    serviceWorkers: realBackend ? "allow" : "block",
     trace: realBackend ? "off" : "retain-on-failure",
     video: "off",
     screenshot: "off",
