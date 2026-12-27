@@ -73,6 +73,7 @@ COLUMNS = {
             "humidity_minutes",
             "humidity_checked_until",
         ],
+        6: ["humidity_reset_at", "humidity_paused_until"],
     },
     "users": {
         2: [
@@ -107,6 +108,7 @@ COLUMNS = {
             "minutes",
             "highest_humidity",
         ],
+        6: ["reopened_at", "counts_from"],
     },
     "ticket_history": {4: ["id", "ticket_id", "time", "actor_id", "kind", "changes", "text"]},
     "audit_log": {2: ["id", "time", "actor_id", "action", "target", "details"]},
