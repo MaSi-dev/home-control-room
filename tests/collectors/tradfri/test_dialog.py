@@ -3,7 +3,7 @@
 import stat
 
 import pytest
-from support.tradfri import QUICK
+from support.tradfri import PATIENT, QUICK
 
 from home_control_room.collectors.tradfri import dialog, pairing, settings
 from home_control_room.collectors.tradfri.pairing import NEW_KEY
@@ -34,7 +34,7 @@ def pair(gateway, tmp_path, monkeypatch):
     folder = tmp_path / "ikea"
     folder.mkdir()
 
-    def pair(*answers, codes=(SECURITY_CODE,), known=()):
+    def pair(*answers, codes=(SECURITY_CODE,), known=(), times=PATIENT):
         answers, codes = list(answers), list(codes)
         questions = []
 
@@ -49,7 +49,7 @@ def pair(gateway, tmp_path, monkeypatch):
 
         monkeypatch.setattr("builtins.input", answer)
         monkeypatch.setattr("getpass.getpass", lambda question: codes.pop(0))
-        dialog.pair(folder, known, port=gateway.port, times=QUICK)
+        dialog.pair(folder, known, port=gateway.port, times=times)
         assert not answers
         assert not codes
         return questions
@@ -88,7 +88,7 @@ def test_each_pairing_has_another_random_name():
 
 
 def test_a_wrong_code_can_be_corrected(gateway, pair, capsys):
-    pair(HOME, *KEEP_NAMES, codes=[WRONG, SECURITY_CODE])
+    pair(HOME, *KEEP_NAMES, codes=[WRONG, SECURITY_CODE], times=QUICK)
     assert "did not accept this code. Try again" in capsys.readouterr().out
     assert len(gateway.keys) == 1
 
@@ -100,7 +100,7 @@ def test_a_code_that_cannot_be_right_is_not_tried(gateway, pair, capsys):
 
 def test_too_many_wrong_codes(gateway, pair):
     with pytest.raises(dialog.Cancelled, match="did not accept this code"):
-        pair(HOME, codes=[WRONG] * 3)
+        pair(HOME, codes=[WRONG] * 3, times=QUICK)
     assert files(pair.folder) == []
     assert gateway.requests == []
 
@@ -108,7 +108,7 @@ def test_too_many_wrong_codes(gateway, pair):
 def test_no_gateway_at_this_address(gateway, pair):
     gateway.arriving = lambda packet: []
     with pytest.raises(dialog.Cancelled, match="No connection to the gateway: no answer in time"):
-        pair(HOME, codes=[SECURITY_CODE] * 3)
+        pair(HOME, codes=[SECURITY_CODE] * 3, times=QUICK)
     assert files(pair.folder) == []
 
 
@@ -338,7 +338,7 @@ def test_a_new_pairing_that_fails_keeps_the_old_one(pair):
     pair(HOME, *KEEP_NAMES)
     before = {file.name: file.read_bytes() for file in pair.folder.iterdir()}
     with pytest.raises(dialog.Cancelled):
-        pair("n", "", codes=[WRONG] * 3)
+        pair("n", "", codes=[WRONG] * 3, times=QUICK)
     assert {file.name: file.read_bytes() for file in pair.folder.iterdir()} == before
 
 
@@ -346,7 +346,7 @@ def test_the_gateway_has_forgotten_the_key(gateway, pair):
     pair(HOME, *KEEP_NAMES)
     gateway.keys.clear()
     with pytest.raises(dialog.Cancelled, match="do not keep the old pairing"):
-        pair("y", "", codes=[])
+        pair("y", "", codes=[], times=QUICK)
     pair("n", *[""] * 9)
     assert settings.load(pair.folder).lights == LIGHTS
 

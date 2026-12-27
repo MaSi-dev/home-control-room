@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 import pytest
-from support.tradfri import QUICK, connect, register
+from support.tradfri import SHORT_ANSWER, connect, register
 
 from home_control_room.collectors import tradfri
 from home_control_room.collectors.tradfri import coap, pairing, simulator
@@ -106,7 +106,7 @@ def test_the_session_of_the_client_refuses_other_codes(gateway, code):
 def test_a_complete_run_sends_nothing_else(gateway):
     """From the pairing to the clean end, with a change, lost connections and errors."""
     identity, key = register(gateway)
-    client = Client(gateway.address, identity, key, port=gateway.port, times=QUICK)
+    client = Client(gateway.address, identity, key, port=gateway.port, times=SHORT_ANSWER)
     messages = []
 
     async def scenario():

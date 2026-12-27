@@ -23,10 +23,11 @@ from home_control_room.collectors.tradfri.simulator import SECURITY_CODE
 
 FIRST = "Client_identity"
 KEY = "InventedKey12345"
+FAILS = 0.5  # seconds
 
 
-def open_connection(port, identity=FIRST, key=SECURITY_CODE, limit=0.5):
-    """Connect, and close again."""
+def open_connection(port, identity=FIRST, key=SECURITY_CODE, limit=10):
+    """Connect, and close again. Use FAILS as the limit if it cannot work."""
 
     async def scenario():
         with Connection("127.0.0.1", port, identity, key) as connection:
@@ -48,7 +49,7 @@ def read_list(client):
 def test_only_this_encryption(gateway, library):
     async def scenario():
         with Connection("127.0.0.1", gateway.port, FIRST, SECURITY_CODE) as connection:
-            await connection.connect(5)
+            await connection.connect(10)
             cipher = library.SSL_get_current_cipher(connection._ssl)
             return library.SSL_get_version(connection._ssl), library.SSL_CIPHER_get_name(cipher)
 
@@ -57,13 +58,13 @@ def test_only_this_encryption(gateway, library):
 
 def test_a_wrong_key(gateway):
     with pytest.raises(KeyRefused, match="did not accept"):
-        open_connection(gateway.port, key="Wrong1234Example")
+        open_connection(gateway.port, key="Wrong1234Example", limit=FAILS)
     assert gateway.requests == []
 
 
 def test_an_unknown_or_forgotten_identity(gateway):
     with pytest.raises(KeyRefused):
-        open_connection(gateway.port, identity="hcr-0000000000000000", key=KEY)
+        open_connection(gateway.port, "hcr-0000000000000000", KEY, limit=FAILS)
     client = connect(gateway, QUICK)
     assert read_list(client)
     gateway.keys.clear()  # after 6 weeks without use, or a reset
@@ -87,10 +88,10 @@ def test_nobody_at_this_address(library):
         other.bind(("127.0.0.1", 0))
         port = other.getsockname()[1]
         with pytest.raises(GatewayError, match="no answer in time") as error:
-            open_connection(port)
+            open_connection(port, limit=FAILS)
         assert not isinstance(error.value, KeyRefused)
     with pytest.raises(GatewayError) as error:  # now the computer refuses the packets
-        open_connection(port)
+        open_connection(port, limit=FAILS)
     assert not isinstance(error.value, KeyRefused)
 
 
@@ -108,7 +109,7 @@ def test_no_way_to_this_address(library, monkeypatch):
 @pytest.mark.parametrize("number", [0, 1])
 def test_a_lost_packet_at_the_start(gateway, direction, number):
     setattr(gateway, direction, {number})
-    open_connection(gateway.port, limit=10)
+    open_connection(gateway.port)
 
 
 def test_packets_that_arrive_twice(gateway):
@@ -186,7 +187,7 @@ def exchange_with_old_server(answers):
         return answers if len(seen) == 1 else []
 
     with plain_server(answer) as port, contextlib.suppress(KeyRefused):
-        open_connection(port)
+        open_connection(port, limit=FAILS)
     return seen[1:]
 
 
@@ -314,7 +315,7 @@ def test_everything_is_freed_after_a_normal_end(gateway, counting):
 def test_everything_is_freed_after_a_failed_start(gateway, counting, key):
     counter = counting()
     with pytest.raises(GatewayError):
-        open_connection(gateway.port, key=key)
+        open_connection(gateway.port, key=key, limit=FAILS)
     assert counter.created == 4
     assert set(counter.existing.values()) == {0}
 
@@ -336,7 +337,7 @@ def test_everything_is_freed_if_somebody_cancels(gateway, counting):
 
     async def scenario():
         with Connection("127.0.0.1", gateway.port, FIRST, SECURITY_CODE) as connection:
-            await connection.connect(5)
+            await connection.connect(10)
             waiting = asyncio.create_task(connection.receive())
             await asyncio.sleep(0.05)
             waiting.cancel()
@@ -352,7 +353,7 @@ def test_another_thread_is_refused(gateway):
 
     async def scenario():
         with Connection("127.0.0.1", gateway.port, FIRST, SECURITY_CODE) as connection:
-            await connection.connect(5)
+            await connection.connect(10)
             for function in (lambda: connection.send(b"x"), connection.close):
                 with pytest.raises(RuntimeError, match="belongs to one thread"):
                     await asyncio.to_thread(function)
@@ -364,7 +365,7 @@ def test_the_callback_lives_as_long_as_the_connection(gateway):
     async def scenario():
         with Connection("127.0.0.1", gateway.port, FIRST, SECURITY_CODE) as connection:
             gc.collect()  # would delete a callback without a reference
-            await connection.connect(5)
+            await connection.connect(10)
 
     asyncio.run(scenario())
     connection = Connection("127.0.0.1", gateway.port, FIRST, SECURITY_CODE)
@@ -412,7 +413,7 @@ def test_no_error_and_no_log_contains_the_key(gateway, caplog):
     caplog.set_level(logging.DEBUG)
     connection = Connection("127.0.0.1", gateway.port, FIRST, "Wrong1234Example")
     with pytest.raises(KeyRefused) as error:
-        asyncio.run(connection.connect(0.3))
+        asyncio.run(connection.connect(FAILS))
     connection.close()
     for text in (caplog.text, repr(error.value), repr(connection), repr(connection._key)):
         assert "Wrong1234" not in text
@@ -423,7 +424,7 @@ def test_the_simulator_reports_its_own_errors(gateway, monkeypatch):
     broken = simulator.Simulator(change_interval=None)
     monkeypatch.setattr(broken, "arriving", lambda packet: 1 / 0)
     with pytest.raises(ZeroDivisionError), broken, contextlib.suppress(GatewayError):
-        open_connection(broken.port, limit=0.2)
+        open_connection(broken.port, limit=FAILS)
 
 
 def test_there_is_time_for_lost_packets():

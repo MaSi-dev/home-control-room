@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import socket
 import threading
+from dataclasses import replace
 
 from home_control_room.collectors.tradfri import coap, pairing, simulator
 from home_control_room.collectors.tradfri.client import Client
@@ -11,10 +12,11 @@ from home_control_room.collectors.tradfri.coap import Kind
 from home_control_room.collectors.tradfri.session import Times
 from home_control_room.collectors.tradfri.simulator import Simulator
 
-# Short enough for the tests that wait for a failure.
-QUICK = Times(connect=0.5, answer=0.5, repeat=0.05)
-# OpenSSL repeats its packets after one second.
+# For what must work. OpenSSL repeats its packets after one second, and the computer can be busy.
 PATIENT = Times(connect=10, answer=10, repeat=0.05)
+# For the tests that wait until a connection fails, or until there is no answer.
+QUICK = Times(connect=1, answer=0.5, repeat=0.05)
+SHORT_ANSWER = replace(PATIENT, answer=0.5)
 
 
 class FaultyGateway(Simulator):

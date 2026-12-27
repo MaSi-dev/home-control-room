@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 from support.fake_broker import wait_until
-from support.tradfri import QUICK, connect
+from support.tradfri import QUICK, SHORT_ANSWER, connect
 
 from home_control_room.collectors.tradfri.coap import CONTENT
 from home_control_room.collectors.tradfri.dtls import GatewayError, KeyRefused
@@ -92,7 +92,7 @@ def test_a_restarted_gateway(gateway):
         gateway.forget_connections()
         return await client.device_ids()
 
-    assert use(connect(gateway, QUICK), scenario) == list(gateway.devices)
+    assert use(connect(gateway, SHORT_ANSWER), scenario) == list(gateway.devices)
 
 
 def test_a_gateway_that_is_gone(gateway):
