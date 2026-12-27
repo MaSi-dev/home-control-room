@@ -118,13 +118,13 @@ COLUMNS = {
     },
     "light_states": {
         8: [
-            "room_id",
-            "light",
-            "changed_at",
-            "confirmed_at",
-            "is_reachable",
-            "is_on",
-            "brightness",
+            "room_id integer",
+            "light text",
+            "changed_at timestamp with time zone",
+            "confirmed_at timestamp with time zone",
+            "is_reachable boolean",
+            "is_on boolean",
+            "brightness smallint",
         ],
     },
     "tickets": {
