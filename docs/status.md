@@ -26,9 +26,9 @@ A second AI model reviewed the parts and checked the fixes at most twice, as ord
 
 | Pull request | State |
 |---|---|
-| #15, #18 | Accepted |
-| #17 | The second check is still to come |
-| #10, #11, #12, #13, #14 | Drafts. All findings are fixed, but the last fixes were not checked again |
+| #15 | Accepted |
+| #18 | Accepted. Later it got small changes to fit the last fixes of #17, which were not checked |
+| #10, #11, #12, #13, #14, #17 | Drafts. All findings are fixed, but the last fixes were not checked again |
 | #13, #16 | The security part has no complete independent review, see [below](#not-tested) |
 
 The [parts of the night before](https://github.com/MaSi-dev/home-control-room/pulls?q=is%3Apr+is%3Amerged) are
