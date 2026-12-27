@@ -107,6 +107,15 @@ export const test = base.extend<Fixtures, Options & { server: AppServer }>({
           problems.push(`request to another server: ${url}`);
         }
       });
+      if (serviceWorkers === "block") {
+        // Playwright says it, and then Chrome, Safari and Firefox miss what `register` returns.
+        expected.push(
+          /registration blocked by Playwright/,
+          /Cannot read properties of undefined \(reading 'update'\)/,
+          /undefined is not an object .*\.update'/,
+          /can't access property "update", .* is undefined/,
+        );
+      }
       await use((pattern) => expected.push(pattern));
       expect(problems.filter((one) => !expected.some((pattern) => pattern.test(one)))).toEqual([]);
     },
@@ -142,12 +151,6 @@ export async function logIn(page: Page, { username, password } = LOGIN) {
   await page.getByLabel("User name").fill(username);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Log in" }).click();
-}
-
-/** From now on, the page gets no new answer about the rooms, also none that is still on its way. */
-export async function silenceRooms(page: Page, mock: MockApi) {
-  await page.waitForLoadState("networkidle");
-  mock.silentPath = "/api/rooms";
 }
 
 /** As if the person changed to another app, or came back. */

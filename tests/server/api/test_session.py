@@ -9,7 +9,7 @@ import pytest
 from support.browser import Browser, password_of, problem
 
 from home_control_room.server import login
-from home_control_room.server.api.access import COOKIE
+from home_control_room.server.api.access import COOKIE, DEVICE_COOKIE
 
 
 def token_of(browser):
@@ -31,11 +31,16 @@ def test_login_follows_the_contract(browser, add_user, owner):
         },
         "csrf_token": body["csrf_token"],
     }
-    name, *attributes = answer.headers["set-cookie"].split("; ")
-    assert re.fullmatch(rf"{COOKIE}=[\w-]{{43}}", name)  # 256 bits
-    assert {one.lower() for one in attributes} == {
-        "httponly", "max-age=2592000", "path=/", "samesite=strict", "secure",
-    }  # fmt: skip
+    cookies = answer.headers.get_list("set-cookie")
+    # 30 and 180 days
+    for cookie, name, age in zip(
+        cookies, (COOKIE, DEVICE_COOKIE), (2_592_000, 15_552_000), strict=True
+    ):
+        value, *attributes = cookie.split("; ")
+        assert re.fullmatch(rf"{name}=[\w-]{{43}}", value)  # 256 bits
+        assert {one.lower() for one in attributes} == {
+            "httponly", f"max-age={age}", "path=/", "samesite=strict", "secure",
+        }  # fmt: skip
     assert browser.get("/api/session").json() == body
     assert owner.execute("SELECT now() - last_login_at < '10 s' FROM users").fetchone() == (True,)
 
@@ -44,11 +49,15 @@ def test_the_database_knows_no_token(admin, owner):
     token = token_of(admin)
     ((stored,),) = owner.execute("SELECT token_hash FROM sessions").fetchall()
     assert stored == hashlib.sha256(token.encode()).digest()
+    device_token = admin.client.cookies.get(DEVICE_COOKIE)
+    ((stored,),) = owner.execute("SELECT token_hash FROM known_devices").fetchall()
+    assert stored == hashlib.sha256(device_token.encode()).digest()
     everything = owner.execute(
         "SELECT (SELECT json_agg(u) FROM users u)::text || (SELECT json_agg(s) FROM sessions s) "
-        "|| (SELECT json_agg(a) FROM audit_log a)"
+        "|| (SELECT json_agg(a) FROM audit_log a) || (SELECT json_agg(d) FROM known_devices d)"
     ).fetchone()[0]
-    for secret in (token, token.encode().hex(), admin.csrf_token, password_of("alex")):
+    tokens = (token, token.encode().hex(), device_token, device_token.encode().hex())
+    for secret in (*tokens, admin.csrf_token, password_of("alex")):
         assert secret not in everything
 
 
@@ -142,7 +151,8 @@ def test_a_new_login_replaces_the_session_of_this_browser(api, admin, owner):
     first = token_of(admin)
     other = Browser(api).log_in("alex")
     answer = admin.try_login("alex")
-    assert len(answer.headers.get_list("set-cookie")) == 1
+    names = [one.partition("=")[0] for one in answer.headers.get_list("set-cookie")]
+    assert names == [COOKIE, DEVICE_COOKIE]  # so the old session is not deleted there
     assert token_of(admin) != first
     assert owner.execute("SELECT count(*) FROM sessions").fetchone() == (2,)
     assert other.get("/api/session").status_code == 200
@@ -185,6 +195,9 @@ def test_a_login_that_fails_ends_the_session(
 def test_a_login_that_is_not_checked_ends_the_session(api, admin, monkeypatch):
     log_in_after(admin, api, None, status=400, code="bad_request")
     admin.log_in("alex")
+    large = {"username": "sam", "password": "x" * 65_536}
+    log_in_after(admin, api, large, status=400, code="bad_request")
+    admin.log_in("alex")
     for _ in range(5):
         Browser(api).try_login("sam")
     log_in_after(
@@ -223,6 +236,8 @@ def test_logout_ends_the_session_on_the_server(api, admin):
     assert (answer.status_code, answer.content) == (204, b"")
     assert re.search(rf'{COOKIE}="?"?;.*Max-Age=0', answer.headers["set-cookie"])
     assert "Secure" in answer.headers["set-cookie"]  # or the browser ignores it
+    assert DEVICE_COOKIE not in answer.headers["set-cookie"]
+    assert admin.client.cookies.get(DEVICE_COOKIE)
     assert token_of(admin) is None
     thief = Browser(api)
     answer = thief.get("/api/session", headers={"Cookie": f"{COOKIE}={token}"})
@@ -313,7 +328,7 @@ def test_the_new_password_must_be_another_one(api, add_user, owner):
 
 def test_wrong_current_password_changes_nothing_and_counts(admin):
     body = {"current_password": "invented but wrong", "new_password": "invented new words"}
-    for _ in range(5):
+    for _ in range(10):
         assert problem(admin.put("/api/me/password", body)) == (401, "wrong_login")
     body["current_password"] = password_of("alex")
     assert problem(admin.put("/api/me/password", body)) == (429, "too_many_attempts")

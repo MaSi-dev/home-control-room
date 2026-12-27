@@ -42,8 +42,8 @@ _READ_LIGHTS = (
 )
 _READ_TICKETS = (
     "SELECT id, number, room_id, status, priority, assignee_id, opened_at, closed_at, version,"
-    " open_above, close_below, minutes, highest_humidity, reopened_at, counts_from"
-    " FROM tickets LIMIT 1"
+    " open_above, close_below, minutes, highest_humidity, reopened_at, counts_from,"
+    " highest_before FROM tickets LIMIT 1"
 )
 
 # A program that needs a new right gets a statement here. A test compares them with the rights.
@@ -58,9 +58,14 @@ PROGRAMS = {
         " SELECT sha256('self test'), id FROM users LIMIT 1",
         "UPDATE sessions SET last_used_at = now() WHERE token_hash = sha256('self test')",
         "DELETE FROM sessions WHERE token_hash = sha256('self test')",
-        "INSERT INTO login_attempts (attempted_at, address, username_hash)"
-        " SELECT attempted_at, address, username_hash FROM login_attempts WHERE false",
+        "INSERT INTO login_attempts (attempted_at, address, username_hash, device_hash)"
+        " SELECT attempted_at, address, username_hash, device_hash FROM login_attempts WHERE false",
         "DELETE FROM login_attempts WHERE false",
+        "INSERT INTO known_devices (token_hash, user_id, last_login_at)"
+        " SELECT token_hash, user_id, last_login_at FROM known_devices WHERE false",
+        "UPDATE known_devices SET last_login_at = now(), login_number = DEFAULT, forgotten = true"
+        " WHERE false",
+        "DELETE FROM known_devices WHERE false",
         "UPDATE rooms SET humidity_open_above = 65, humidity_close_below = 60,"
         " humidity_minutes = 30, humidity_reset_at = now(), humidity_paused_until = now()"
         " WHERE false",
@@ -78,7 +83,9 @@ PROGRAMS = {
         "SELECT id, username, display_name, role, active, password_hash, password_changed_at,"
         " must_change_password, created_at, last_login_at FROM users LIMIT 1",
         "SELECT token_hash, user_id, created_at, last_used_at FROM sessions LIMIT 1",
-        "SELECT id, attempted_at, address, username_hash FROM login_attempts LIMIT 1",
+        "SELECT id, attempted_at, address, username_hash, device_hash FROM login_attempts LIMIT 1",
+        "SELECT token_hash, user_id, last_login_at, login_number, forgotten FROM known_devices"
+        " LIMIT 1",
         "SELECT id, ticket_id, time, actor_id, kind, changes, text FROM ticket_history LIMIT 1",
         "SELECT id, time, actor_id, action, target, details FROM audit_log LIMIT 1",
     ),
@@ -112,7 +119,7 @@ PROGRAMS = {
         "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes,"
         " highest_humidity) SELECT id, now(), now(), 65, 60, 30, 70 FROM rooms WHERE false",
         "UPDATE tickets SET highest_humidity = 71, status = 'closed', closed_at = now(),"
-        " counts_from = now(), version = 2 WHERE false",
+        " counts_from = now(), highest_before = 71, version = 2 WHERE false",
         "INSERT INTO ticket_history (ticket_id, time, kind, changes)"
         " SELECT id, now(), 'opened', '{}' FROM tickets WHERE false",
         "INSERT INTO audit_log (time, action, target, details)"

@@ -60,6 +60,7 @@ SAVED = {
 LEFT_OUT = {
     "sessions": 2,  # an old session must never work again
     "login_attempts": 2,  # contains network addresses, and counts only for minutes
+    "known_devices": 9,  # after a restore, every browser must show again that it knows the password
     "schema_migrations": 1,  # the manifest has the version, and the migrations write it again
 }
 # The columns of the saved tables and their types, with the number of the migration that adds them,
@@ -142,7 +143,11 @@ COLUMNS = {
             "minutes smallint",
             "highest_humidity numeric(4,1)",
         ],
-        6: ["reopened_at timestamp with time zone", "counts_from timestamp with time zone"],
+        6: [
+            "reopened_at timestamp with time zone",
+            "counts_from timestamp with time zone",
+            "highest_before numeric(4,1)",
+        ],
     },
     "ticket_history": {
         4: [

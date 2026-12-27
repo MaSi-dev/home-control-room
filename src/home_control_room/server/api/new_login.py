@@ -14,7 +14,7 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from home_control_room.server import login
-from home_control_room.server.api.access import COOKIE, delete_cookie
+from home_control_room.server.api.access import COOKIE, delete_session_cookie
 from home_control_room.server.api.answers import no_answer, unexpected_answer
 
 
@@ -35,7 +35,7 @@ class EndOldSession:
         async def send_without_session(message: Message) -> None:
             if message["type"] == "http.response.start" and message["status"] >= 400:
                 empty = Response()
-                delete_cookie(empty)
+                delete_session_cookie(empty)
                 headers = MutableHeaders(scope=message)
                 headers.append("Set-Cookie", empty.headers["Set-Cookie"])
             await send(message)

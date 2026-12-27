@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { COOKIE, LOGINS, MockApi } from "../../mock/api.ts";
+import { COOKIE, DEVICE_COOKIE, LOGINS, MockApi } from "../../mock/api.ts";
 import { climateOf } from "../../mock/simulation.ts";
 import type {
   AuditEntry,
@@ -22,6 +22,7 @@ beforeEach(() => {
 
 interface Options {
   cookie?: string;
+  device?: string | undefined;
   token?: string;
   origin?: string;
 }
@@ -30,10 +31,12 @@ async function call(
   method: string,
   path: string,
   body?: unknown,
-  { cookie, token, origin = ORIGIN }: Options = {},
+  { cookie, device, token, origin = ORIGIN }: Options = {},
 ) {
   const headers = new Headers({ Origin: origin });
-  if (cookie) headers.set("Cookie", `${COOKIE}=${cookie}`);
+  const cookies = Object.entries({ [COOKIE]: cookie, [DEVICE_COOKIE]: device });
+  const sent = cookies.filter(([, value]) => value).map(([name, value]) => `${name}=${value}`);
+  if (sent.length) headers.set("Cookie", sent.join("; "));
   if (token) headers.set("X-CSRF-Token", token);
   const response = await api.handle(
     new Request(`${ORIGIN}/api${path}`, {
@@ -46,7 +49,7 @@ async function call(
   return { status: response.status, headers: response.headers, body: text && JSON.parse(text) };
 }
 
-async function openAs(name: keyof typeof LOGINS): Promise<Required<Omit<Options, "origin">>> {
+async function openAs(name: keyof typeof LOGINS): Promise<{ cookie: string; token: string }> {
   const cookie = api.openSession(name);
   const { body } = await call("GET", "/session", undefined, { cookie });
   return { cookie, token: (body as Session).csrf_token };
@@ -61,9 +64,11 @@ describe("login", () => {
   it("sets a safe cookie and never stores an answer", async () => {
     const answer = await call("POST", "/session", LOGINS.admin);
     expect(answer.status).toBe(200);
-    expect(answer.headers.get("Set-Cookie")).toMatch(
-      /^__Host-hcr_session=[\w-]+; Path=\/; Secure; HttpOnly; SameSite=Strict/,
-    );
+    const attributes = "Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=";
+    expect(answer.headers.getSetCookie().map((one) => one.replace(/=[\w-]+;/, "=...;"))).toEqual([
+      `__Host-hcr_session=...; ${attributes}2592000`,
+      `__Host-hcr_device=...; ${attributes}15552000`,
+    ]);
     expect(answer.headers.get("Cache-Control")).toBe("no-store");
   });
 
@@ -72,7 +77,7 @@ describe("login", () => {
     const other = await openAs("admin");
     const login = await call("POST", "/session", LOGINS.admin, { cookie });
     const value = (answer: { headers: Headers }) =>
-      /=([\w-]+);.*Max-Age=2592000$/.exec(answer.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
+      /^__Host-hcr_session=([\w-]+);/.exec(answer.headers.getSetCookie()[0] ?? "")?.[1] ?? "";
     const works = async (one: string) =>
       (await call("GET", "/session", undefined, { cookie: one })).status === 200;
     expect([await works(cookie), await works(value(login))]).toEqual([false, true]);
@@ -142,6 +147,38 @@ describe("login", () => {
     expect(Number(locked.headers.get("Retry-After"))).toBeGreaterThan(800);
     api.advance(15 * 60_000);
     expect((await call("POST", "/session", LOGINS.admin)).status).toBe(200);
+  });
+
+  it("has an own limit for a browser that is known", async () => {
+    const deviceOf = (answer: { headers: Headers }) =>
+      /__Host-hcr_device=([\w-]+)/.exec(answer.headers.get("Set-Cookie") ?? "")?.[1];
+    const guess = async (count: number, device?: string) => {
+      for (let number = 0; number < count; number++) {
+        const wrong = { username: "alex", password: "wrong" };
+        expect((await call("POST", "/session", wrong, { device })).status).toBe(401);
+      }
+    };
+    const locked = refused(429, "too_many_attempts");
+    const device = deviceOf(await call("POST", "/session", LOGINS.admin));
+    const other = deviceOf(await call("POST", "/session", LOGINS.resident));
+    await guess(5);
+    expect(await call("POST", "/session", LOGINS.admin, { device: other })).toMatchObject(locked);
+    const again = await call("POST", "/session", LOGINS.admin, { device });
+    expect(again.status).toBe(200);
+    expect(deviceOf(again)).toBe(device);
+    await guess(10, device);
+    expect(await call("POST", "/session", LOGINS.admin, { device })).toMatchObject(locked);
+    api.advance(15 * 60_000);
+
+    // A new password forgets all browsers except this one, which gets a new token.
+    const access = await openAs("admin");
+    const body = { current_password: LOGINS.admin.password, new_password: "invented-new-word" };
+    const changed = await call("PUT", "/me/password", body, access);
+    await guess(5);
+    const login = { username: "alex", password: body.new_password };
+    expect(await call("POST", "/session", login, { device })).toMatchObject(locked);
+    const known = { device: deviceOf(changed) };
+    expect((await call("POST", "/session", login, known)).status).toBe(200);
   });
 
   it("ends after 7 days without use", async () => {

@@ -3,7 +3,7 @@
 A control room for a home, on a Raspberry Pi 5. It watches the rooms, opens a ticket when something is
 wrong, and shows everything in a web app for the phone. It handles these events like an IT department
 does: with the ITIL practices for incidents, target times and an audit log. Everything runs at home,
-without a cloud or an account.
+without a cloud account.
 
 | Overview | Room | Heating and lights | Ticket |
 |---|---|---|---|
@@ -499,9 +499,10 @@ yourself out.**
 ### Backup and restore
 
 A **backup** contains all readings, heating values and states of lights, room names, limits, tickets with
-their comments, users and the audit log. Passwords are only in it as hashes. Sessions, network addresses,
-the key of the [certificate](#certificate) and the pairings with a Bosch controller or an IKEA gateway are
-not in it. Copy it to another place, because the SD card can fail. Old backups are not deleted.
+their comments, users and the audit log. Passwords are only in it as hashes. Sessions,
+[known browsers](#web-app-on-the-server), network addresses, the key of the [certificate](#certificate) and
+the pairings with a Bosch controller or an IKEA gateway are not in it. Copy it to another place, because the
+SD card can fail. Old backups are not deleted.
 
 **Keep backups as safe as the Pi itself.** Whoever can read one sees all data. Whoever can change one
 can change the data, for example add an admin, and you would not notice it after a restore. But a backup
@@ -595,10 +596,12 @@ that, which end with `.dump`, need the version that made them. The reasons are i
 Admins add all other users in the web app. If no admin knows the password any more, use
 `deploy/server.sh reset-password USERNAME`.
 
-After 5 wrong passwords for the same user from one device, or 20 for all users together from one device,
-logins from this device are refused for up to 15 minutes. After 50 wrong passwords for the same user from
-all devices together, nobody can log in as this user for that time. People who are logged in are not
-affected.
+A browser in which you have logged in before has its own limit: after 10 wrong passwords, it must wait
+for up to 15 minutes. Nobody else can lock it. In a new browser, logins are refused for up to 15 minutes
+after 5 wrong passwords for the same user from one device, or 20 for all users together from one device.
+After 50 wrong passwords for the same user from all devices together, nobody can log in as this user in a
+new browser for that time. People who are logged in are not affected. The reasons are in
+[decision 0007](docs/decisions/0007-login-limit.md).
 
 The [demo](#try-it-without-a-pi) has no HTTPS and is only open on the computer where it runs, at
 <http://127.0.0.1:8081>. Browsers other than Safari accept secure cookies there. To open a demo that runs on
@@ -781,6 +784,7 @@ This was never tested with a real gateway until now. The reasons for all this ar
 | Readings that wait in the broker while the database is down | until they are stored, up to 50 000. That is 3 days for 10 sensors, 2 with the heating of 7 rooms, or 30 hours with 10 lights as well |
 | Readings that wait in the collector while the broker is down | up to 6000. That is 10 hours for 10 sensors |
 | Sessions of the web app | 7 days without use, 30 days at most |
+| Known browsers, without a name or address | 180 days after the last login, 20 for each user |
 | Network addresses of failed logins | about 15 minutes |
 | Tickets, their comments, users and the audit log | for ever. Users can be set to inactive |
 | Log of each container, without readings | the last 15 MB |

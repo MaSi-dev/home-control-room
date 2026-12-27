@@ -137,13 +137,17 @@ openssl_client() { # openssl_client NAME OPTION...
     openssl s_client -connect 127.0.0.1:443 -servername "$1" -verify_hostname "$1" \
         -CAfile "$WORK/authority.crt" -verify_return_error "${@:2}" </dev/null
 }
-refused_login() { # refused_login STATUS CLIENT USERNAME [HEADERS]
-    NETWORK=home SERVER=$PI CLIENT=$2 HEADERS=${4:-} answers_login "$1" "$3"
+home_login() { # home_login CLIENT USERNAME PASSWORD [COOKIES]   prints the new cookies
+    NETWORK=home SERVER=$PI CLIENT=$1 log_in "$ADDRESS" "${@:2}"
 }
-answers_login() {
+refused_login() { # refused_login STATUS CLIENT USERNAME [HEADERS] [COOKIES]
     local answer
-    answer=$(api "$ADDRESS" POST /api/session "" "{\"username\": \"$2\", \"password\": \"invented but wrong\"}")
+    answer=$(NETWORK=home SERVER=$PI CLIENT=$2 HEADERS=${4:-} api "$ADDRESS" POST /api/session "${5:-}" \
+        "{\"username\": \"$3\", \"password\": \"invented but wrong\"}")
     [[ $answer == "$1 "* ]] || { echo "${answer%% *} instead of $1" >&2 && return 1; }
+}
+forged() { # forged ADDRESS   headers that say that a request is from there
+    echo "{\"X-Forwarded-For\": \"$1\", \"X-Real-IP\": \"$1\", \"Forwarded\": \"for=$1\"}"
 }
 
 response_headers() {
@@ -198,28 +202,64 @@ test_proxy() {
     refuse "Caddy has no warnings about its settings" grep -q '"warn".*Caddyfile' "$(output)"
 }
 
+five_tries() { # five_tries ADDRESS
+    local number
+    for number in {1..5}; do refused_login 401 "$1" alex || failed "attempt $number from $1"; done
+}
+
 test_login_limit() {
-    echo "== Failed logins of two devices"
-    local number forged cookie
-    cookie=$(NETWORK=home SERVER=$PI CLIENT=$PHONE log_in "$ADDRESS" alex "$ADMIN_PASSWORD")
-    NETWORK=home SERVER=$PI expect "a phone has a session" answers 200 "$ADDRESS" GET /api/session "$cookie"
+    echo "== Failed logins of several devices"
+    local number cookies phone tablet tablet_session address
+    cookies=$(home_login "$PHONE" alex "$ADMIN_PASSWORD")
+    phone=${cookies#*; } # after a logout, only this one is left
+    expect "after a login, the browser has a cookie for later" test "${phone%%=*}" = __Host-hcr_device
+    NETWORK=home SERVER=$PI expect "a phone has a session" answers 200 "$ADDRESS" GET /api/session "$cookies"
     # Every login first ends the session that this browser has. This one is the first of the 20.
     expect "a failed login there deletes its cookie" test "$(NETWORK=home SERVER=$PI CLIENT=$PHONE \
-        api "$ADDRESS" POST /api/session "$cookie" '{"username": "nobody", "password": "invented but wrong"}')" \
+        api "$ADDRESS" POST /api/session "$cookies" '{"username": "nobody", "password": "invented but wrong"}')" \
         = '401 __Host-hcr_session=""'
-    NETWORK=home SERVER=$PI expect "and ends the session" answers 401 "$ADDRESS" GET /api/session "$cookie"
+    NETWORK=home SERVER=$PI expect "and ends the session" answers 401 "$ADDRESS" GET /api/session "$cookies"
+    cookies=$(home_login "$TABLET" alex "$ADMIN_PASSWORD")
+    tablet_session=${cookies%%; *} tablet=${cookies#*; }
+
     for number in {1..19}; do
-        forged="{\"X-Forwarded-For\": \"192.168.77.$((number + 100))\", \"Forwarded\": \"for=192.168.77.9\"}"
-        refused_login 401 "$PHONE" "nobody$number" "$forged" || failed "attempt $number"
+        refused_login 401 "$PHONE" "nobody$number" "$(forged "192.168.77.$((number + 100))")" ||
+            failed "attempt $number"
     done
-    expect "after 20 failed logins, this device is blocked, whatever it says about its address" \
-        refused_login 429 "$PHONE" somebody '{"X-Forwarded-For": "192.168.77.99"}'
+    expect "after 20 failed logins, this address is blocked, whatever it says about itself" \
+        refused_login 429 "$PHONE" somebody "$(forged 192.168.77.99)"
     expect "the database has its real address" test \
         "$(query "SELECT DISTINCT host(address) FROM login_attempts")" = "$PHONE"
-    NETWORK=home SERVER=$PI CLIENT=$PHONE refuse "it cannot log in with the right password either" \
-        quietly log_in "$ADDRESS" alex "$ADMIN_PASSWORD"
-    NETWORK=home SERVER=$PI CLIENT=$TABLET expect "another device still can" \
-        quietly log_in "$ADDRESS" alex "$ADMIN_PASSWORD"
+    refuse "a new browser there cannot log in with the right password either" \
+        quietly home_login "$PHONE" alex "$ADMIN_PASSWORD"
+    refuse "nor with an invented cookie" \
+        quietly home_login "$PHONE" alex "$ADMIN_PASSWORD" "__Host-hcr_device=invented"
+    expect "the browser that is known there still can" \
+        quietly home_login "$PHONE" alex "$ADMIN_PASSWORD" "$phone"
+
+    for number in {1..10}; do
+        refused_login 401 "$PHONE" alex "$(forged "192.168.77.$((number + 100))")" "$phone" ||
+            failed "attempt $number of the known browser"
+    done
+    expect "the known browser has 10 tries of its own" \
+        refused_login 429 "$PHONE" alex "$(forged 192.168.77.99)" "$phone"
+    expect "also from another address" refused_login 429 "$TABLET" alex "" "$phone"
+
+    # 5 for each address, so the 10th address is the last one that has 5 tries.
+    sudo ip netns exec home bash -c \
+        'for number in {10..20}; do ip address add "192.168.77.$number/24" dev eth0; done'
+    five_tries 192.168.77.10
+    expect "an address has 5 tries for one user" \
+        refused_login 429 192.168.77.10 alex "$(forged 192.168.77.99)"
+    expect "and others for another user" refused_login 401 192.168.77.10 somebody
+    for address in 192.168.77.{11..19}; do five_tries "$address"; done
+    refuse "after 50 from all addresses, no new browser can log in as this user" \
+        quietly home_login 192.168.77.20 alex "$ADMIN_PASSWORD"
+    expect "a new address can still try another user" refused_login 401 192.168.77.20 somebody
+    expect "another known browser can still log in as this user" \
+        quietly home_login "$TABLET" alex "$ADMIN_PASSWORD" "$tablet"
+    NETWORK=home SERVER=$PI expect "and its session was never affected" \
+        answers 200 "$ADDRESS" GET /api/session "$tablet_session"
 }
 
 # --- The certificate authority ---

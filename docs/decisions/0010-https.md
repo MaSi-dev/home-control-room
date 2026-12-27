@@ -72,8 +72,9 @@ Measured on 2026-12-26 on a virtual Debian 13 arm64 machine with 4 GB. The limit
 - **A device in the home network can disturb the web app,** for example with very many connections or
   uploads. The memory limit protects the rest of the Pi.
 - **One device cannot lock out another one by wrong passwords,** except for one case: 50 wrong passwords for
-  the same user from several addresses lock this user for up to 15 minutes. The user name then has a limit of
-  its own, or many devices together could guess without an end. Sessions keep working.
+  the same user from several addresses lock this user for up to 15 minutes in every new browser. The user name
+  then has a limit of its own, or many devices together could guess without an end. Sessions and browsers in
+  which this user has logged in before keep working, see [0007](0007-login-limit.md).
 - Devices behind a second router share one address, and so also the limit for logins.
 - **Whoever installs the certificate trusts the key on the Pi.** Somebody with root rights there can read
   the passwords that are typed into the web app, with or without this key.
