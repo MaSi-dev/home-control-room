@@ -45,6 +45,7 @@ from home_control_room.server.readings import (
     MAX_FUTURE,
     InvalidMessage,
     Message,
+    Reading,
     Rejection,
     WrongTimes,
     parse,
@@ -343,9 +344,7 @@ class Worker:
                 # The full text would contain the reading.
                 logger.warning("the database refused a message: %s", type(error).__name__)
 
-    def _save_all(
-        self, store: ReadingStore, valid: list[Reading | Rejection], moment: Moment
-    ) -> None:
+    def _save_all(self, store: ReadingStore, valid: list[Message], moment: Moment) -> None:
         store.save(valid, now=moment.utc, wrong_times=self._wrong_times)
         if self._uncorrected(moment) is None:
             return
