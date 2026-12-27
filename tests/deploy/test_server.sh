@@ -223,6 +223,11 @@ ${PROJECT}_internal true 5m "
     expect "Git ignores all created files" test -z "$(git -C "$CHECKOUT" status --porcelain)"
 }
 
+database_log_has() {
+    in_docker logs "$(container db)" >"$(output)" 2>&1
+    grep -q "$1" "$(output)"
+}
+
 test_access() {
     echo "== Logins and rights"
     refuse "no login without a password" quietly in_docker exec "$(container mqtt)" \
@@ -257,8 +262,8 @@ import socket; socket.socket(socket.AF_UNIX).connect('$SOCKET')"
         "DELETE FROM hcr.readings"
     refuse "the database checks names" quietly as_role worker "$(secret db_worker_password)" \
         "INSERT INTO hcr.rooms (name) VALUES (repeat('private', 20))"
-    in_docker logs "$(container db)" >"$(output)" 2>&1
-    expect "its log contains the error" grep -q "violates check constraint" "$(output)"
+    # Docker writes the log a moment later.
+    expect "its log contains the error" wait_for 10 database_log_has "violates check constraint"
     refuse "its log contains no data" grep -q "private" "$(output)"
 }
 
