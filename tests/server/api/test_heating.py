@@ -1,10 +1,11 @@
 """What the thermostats report, in GET /api/rooms."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from home_control_room.server.readings import parse_heating
+from home_control_room.server import humidity_check
+from home_control_room.server.readings import HeatingReading, Reading, Rejection, parse_heating
 from home_control_room.server.store import ReadingStore
 
 
@@ -29,7 +30,7 @@ def get(resident, name="bedroom"):
 def test_the_latest_values_of_the_heating(resident, add):
     add(3, temperature=5, target=6, valve=7)
     add(2)
-    add(2, room="attic", valve=None)
+    add(2, room="attic", target=None, valve=None)
     heating = get(resident)["heating"]
     assert datetime.fromisoformat(heating.pop("measured_at")).tzinfo
     assert heating == {
@@ -38,7 +39,8 @@ def test_the_latest_values_of_the_heating(resident, add):
         "valve_position": 35,
         "status": "ok",
     }
-    assert get(resident, "attic")["heating"]["valve_position"] is None
+    unknown = get(resident, "attic")["heating"]
+    assert unknown["target_temperature"] is unknown["valve_position"] is None
 
 
 def test_a_room_can_exist_only_through_its_heating(resident, add):
@@ -61,6 +63,73 @@ def test_heating_never_replaces_the_sensor(resident, add, owner):
 def test_old_values_are_called_old(resident, add, minutes, status):
     add(minutes)
     assert get(resident)["heating"]["status"] == status
+
+
+DAY = 24 * 60
+
+
+def names(resident):
+    return [room["name"] for room in resident.get("/api/rooms").json()["items"]]
+
+
+def test_a_room_with_only_heating_is_gone_after_a_week_without_values(resident, add):
+    """It has another name now, or was left out."""
+    add(7 * DAY - 1)
+    add(7 * DAY + 1, room="old name")
+    assert names(resident) == ["bedroom"]
+    assert get(resident)["heating"]["status"] == "silent"
+    add(0, room="old name")
+    assert names(resident) == ["bedroom", "old name"]
+
+
+def test_a_room_that_is_gone_does_not_return_when_its_history_is_deleted(resident, add, owner):
+    add(400 * DAY)
+    owner.execute("UPDATE rooms SET created_at = now() - interval '400 days'")
+    assert names(resident) == []
+    owner.execute("DELETE FROM heating_readings")
+    assert names(resident) == []
+
+
+def test_a_new_room_whose_values_have_a_wrong_time_is_not_gone(resident, add):
+    add(-60)
+    assert get(resident)["status"] == "no_data"
+
+
+def test_a_room_with_a_sensor_is_never_gone(resident, worker_db, owner):
+    """Not even if it never worked again after messages that had waited in the broker. These
+    are older than the room itself, and are deleted some day."""
+    now = datetime.now(UTC)
+    old = now - timedelta(days=400)
+    store = ReadingStore(worker_db)
+    heating = HeatingReading("only heating", old, 19.5, 21, 35)
+    reading = Reading("bathroom", old, 20, 50, 87, -66)
+    store.save([reading, Rejection("attic", old), heating], now=now)
+    owner.execute(
+        "UPDATE rooms SET created_at = %s, humidity_checked_until = %s",
+        [old + timedelta(hours=5), old - timedelta(hours=1)],
+    )
+    humidity_check.check_all(worker_db)
+    assert names(resident) == ["attic", "bathroom"]
+    assert store.delete_older_than(now - timedelta(days=365)) == 2
+    assert names(resident) == ["attic", "bathroom"]
+    # It is still a fault, also if the room has a heating that works.
+    store.save([HeatingReading("bathroom", now, 19.5, 21, 35)], now=now)
+    store.save([HeatingReading("only heating", now, 19.5, 21, 35)], now=now)
+    rooms = {name: get(resident, name) for name in names(resident)}
+    assert {room["status"] for room in rooms.values()} == {"no_data"}
+    assert {name: room["had_sensor"] for name, room in rooms.items()} == {
+        "attic": True,
+        "bathroom": True,
+        "only heating": False,
+    }
+
+
+def test_the_limits_of_a_room_that_is_gone_can_still_be_changed(admin, add):
+    """Somebody can have opened its page before."""
+    add(8 * DAY)
+    limits = {"open_above": 70, "close_below": 60, "minutes": 30}
+    answer = admin.put("/api/rooms/1/limits", json=limits)
+    assert (answer.status_code, answer.json()["limits"]) == (200, limits)
 
 
 def test_values_from_a_wrong_clock_are_not_shown(resident, add, owner):

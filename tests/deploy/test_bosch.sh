@@ -240,7 +240,7 @@ test_new_pairing() {
     before=$(files)
     start_controller
     since=$(date +%s)
-    # The controller is the same, so Enter takes the rooms from before.
+    # The names fit to those in the controller, so Enter takes them again.
     expect "with a new key" pair n "" "" y "$PASSWORD" "" "" ""
     expect "the values arrive" wait_for 20 reported "$since" "bathroom bedroom living_room"
     refuse "the key is new" test "$(files)" = "$before"

@@ -1264,6 +1264,23 @@ def test_wrong_heating_is_never_shown_as_the_current_one(home):
     assert home.shown("target_temperature") == 20
 
 
+def test_late_heating_from_a_wrong_clock_never_counts_after_the_marking(home):
+    """It was sent before the clock was corrected, and its time comes in 2 minutes. A sensor may be
+    ahead by 5 minutes, but the thermostats use the clock of this computer."""
+    home.start()
+    home.send(home.heating(3700, 30), topic=HEATING)  # nobody knows yet that its time is wrong
+    home.pass_time(3600)
+    wait_until(lambda: heating_seconds(home, marked=True) == [3700])
+    home.send(home.heating(3720, 30), home.heating(3700, 29), topic=HEATING)
+    assert heating_seconds(home, marked=False) == []
+    assert heating_seconds(home, marked=True) == [3700]
+    home.pass_time(120)
+    assert home.shown("target_temperature") is None
+    home.send(home.heating(3700, 20), home.heating(3720, 21), topic=HEATING)  # these are real
+    assert heating_seconds(home, marked=False) == [3700, 3720]
+    assert home.shown("target_temperature") == 21
+
+
 def light_seconds(owner):
     """The first and the last second of each row, and whether the light was on."""
     rows = owner.execute("SELECT changed_at, confirmed_at, is_on FROM light_states ORDER BY 1")

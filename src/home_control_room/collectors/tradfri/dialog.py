@@ -44,18 +44,26 @@ def pair(
     try:
         if old and agrees("There is already a pairing. Keep it, and only choose the lights again?"):
             new = replace(old, address=_ask_address(old.address))
+            before = old.lights
         else:
             address = _ask_address(old.address if old else None)
             identity, key = _register(address, port, times)
-            is_same = old is not None and old.address == address
-            new = Settings(address, identity, old.lights if is_same else {})
+            # A gateway that was reset can give the numbers again, to other lights. So the choice
+            # from before is only a suggestion. It is not saved until a person has confirmed it.
+            before = old.lights if old and old.address == address else {}
+            new = Settings(address, identity, {})
             save_key(folder, identity, key)
             # The gateway knows us now. If something fails later, this must not be lost.
             save(folder, new)
             print("The gateway has accepted us.")
         key = load_key(folder, new.identity)
         lights = _read_lights(Client(new.address, new.identity, key, port=port, times=times))
-        new = replace(new, lights=_choose_lights(lights, new.lights, known_rooms))
+        if not new.lights and (before := _with_own_name(before, lights)):
+            print(
+                "\nThe suggestions are from the pairing before. Check each of them: after a reset"
+            )
+            print("of the gateway, a number can be another light.")
+        new = replace(new, lights=_choose_lights(lights, before, known_rooms))
         save(folder, new)
     except (EOFError, KeyboardInterrupt):
         raise Cancelled("cancelled. You can run this command again at any time") from None
@@ -155,6 +163,17 @@ def _read_lights(client: Client) -> dict[int, str]:
     return lights
 
 
+def _with_own_name(old: Mapping[int, ChosenLight], lights: Mapping[int, str]) -> dict:
+    """Leave out lights that share their name in the IKEA app. After a reset, it proves nothing."""
+    names = [light.ikea_name for light in old.values()]
+    names_now = list(lights.values())
+    return {
+        number: light
+        for number, light in old.items()
+        if names.count(light.ikea_name) == 1 and names_now.count(light.ikea_name) <= 1
+    }
+
+
 def _choose_lights(
     lights: Mapping[int, str], old: Mapping[int, ChosenLight], known_rooms: Sequence[str]
 ) -> dict[int, ChosenLight]:
@@ -163,11 +182,18 @@ def _choose_lights(
     if known_rooms:
         print(f"Rooms until now: {', '.join(known_rooms)}")
     print("Enter takes the text in brackets. A minus sign (-) as the room leaves the light out.")
+    if len(set(lights.values())) < len(lights):
+        print("Some lights have the same name in the IKEA app. If you do not know which is which,")
+        print("stop with Ctrl+C, rename one of them in the app for a moment, and run this again.")
     while True:
         chosen: dict[int, ChosenLight] = {}
         for number, ikea_name in lights.items():
             before = old.get(number)
-            print(f"\n  {ikea_name}")
+            print(f"\n  {ikea_name} (number {number})")
+            if before and before.ikea_name != ikea_name:
+                print("    This number had another name in the IKEA app before. It was")
+                print(f"    {before.name} in the room {before.room}. It may be another light now.")
+                before = None  # so Enter cannot take it by mistake
             room = _ask_name("Room", before.room if before else None, taken=set())
             if room is None:
                 continue
@@ -177,7 +203,7 @@ def _choose_lights(
                 suggestion = None
             name = _ask_name("Name", suggestion, taken)
             if name is not None:
-                chosen[number] = ChosenLight(room, name)
+                chosen[number] = ChosenLight(room, name, ikea_name)
         if chosen:
             return chosen
         print("\nChoose at least one light.")

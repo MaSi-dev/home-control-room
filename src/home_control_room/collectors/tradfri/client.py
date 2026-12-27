@@ -27,6 +27,7 @@ from home_control_room.collectors.tradfri.session import (
 DEVICES = "15001"
 NOT_FOUND = "4.04"
 MAX_ANSWER = 64_000  # bytes; one device needs about 300
+ATTEMPTS = 3  # for an answer that changes while we read its parts
 
 
 class Client:
@@ -110,7 +111,19 @@ class Client:
 
 async def _get(session: Session, path: tuple[str, ...]) -> bytes:
     """Return the complete answer. The gateway sends a long one in parts."""
+    for _ in range(ATTEMPTS):
+        content = await _get_parts(session, path)
+        if content is not None:
+            return content
+    raise GatewayError("its answer changes all the time")
+
+
+async def _get_parts(session: Session, path: tuple[str, ...]) -> bytes | None:
+    """Return None if the parts are from different answers. Together, they could be a state that
+    never existed.
+    """
     content = b""
+    version: tuple[bytes, ...] = ()
     wanted: Block | None = None
     while True:
 
@@ -120,6 +133,10 @@ async def _get(session: Session, path: tuple[str, ...]) -> bytes:
         answer = await session.ask(encode)
         if answer.code != CONTENT:
             raise RequestRefused(code_text(answer.code))
+        if wanted is None:
+            version = answer.version
+        elif answer.version != version:
+            return None
         part = answer.block
         if part is None and wanted is None:
             return answer.content

@@ -76,16 +76,19 @@ def pair(
             files = client_files(folder, client)
             controller_id = _find_controller(address, files, pairing_port, root)
             _register(address, files, controller_id, pairing_port, root)
-            is_same = old is not None and old.controller_id == controller_id
-            new = Settings(address, controller_id, client, old.rooms if is_same else {})
-            # Now the controller knows us. If something fails later, this must not be lost.
+            # Now the controller knows us. If something fails later, this must not be lost. But the
+            # old choice of rooms is not saved again: after a reset, the controller can give their
+            # numbers to other rooms.
+            new = Settings(address, controller_id, client, {})
             save(folder, new)
             print("The controller has accepted us.")
             if old:  # its key is deleted here, but a stolen copy would still work
                 print("It still knows our old name. Remove it in the Bosch app, under")
                 print(f"Management > Mobile devices: {old.client}")
         rooms = _read_rooms(Client(new, client_files(folder, new.client), port=port, root=root))
-        new = replace(new, rooms=_choose_rooms(rooms, new.rooms, known_rooms))
+        if old:  # these names also count if no values have arrived yet
+            known_rooms = [*old.rooms.values(), *known_rooms]
+        new = replace(new, rooms=_choose_rooms(rooms, new.rooms, list(dict.fromkeys(known_rooms))))
         save(folder, new)
     except (EOFError, KeyboardInterrupt):
         raise Cancelled("cancelled. You can run this command again at any time") from None

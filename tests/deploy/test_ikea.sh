@@ -249,9 +249,24 @@ test_new_pairing() {
     since=$(date +%s)
     # The address is the same, so Enter takes the lights from before.
     expect "with a new key" pair n "" "$CODE" "" "" "" "" "" "" "" ""
+    expect "it says what is only a suggestion" says "Check each of them"
     expect "the lights arrive" wait_for 20 reported "$since" "$ALL"
     refuse "the key is new" test "$(files)" = "$before"
     expect "the old one is deleted" test "$(files | wc -l)" = 2
+
+    # The numbers could be other lights now. So nothing may run with the choice from before.
+    refuse "stop after the new key" pair n "" "$CODE" "$CTRL_C"
+    expect "it says that something is missing" says "the pairing is not finished."
+    refuse "the collector does not run with the old lights" exists ikea
+    expect "the new key is not lost" test "$(files | wc -l)" = 2
+    before=$(files)
+    expect "an update works meanwhile" quietly script install
+    refuse "and does not start the collector" exists ikea
+    since=$(date +%s)
+    expect "choose the lights with this key" pair y "" living_room "" living_room "" \
+        bedroom "Night light" bathroom ""
+    expect "the lights arrive" wait_for 20 reported "$since" "$ALL"
+    expect "the key is the same" test "$(files)" = "$before"
 }
 
 test_removal() {

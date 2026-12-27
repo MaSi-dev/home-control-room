@@ -6,7 +6,7 @@ import threading
 from socket import create_server
 
 from home_control_room.collectors.bosch import pairing, simulator
-from home_control_room.collectors.bosch.client import Client
+from home_control_room.collectors.bosch.client import LONG_POLLING, POLL, Client
 from home_control_room.collectors.bosch.settings import Settings, client_files
 from home_control_room.collectors.bosch.simulator import CONTROLLER_ID, Certificates, Simulator
 
@@ -41,16 +41,25 @@ commonName = optional
 
 
 class FaultySimulator(Simulator):
-    """Gives the answers in `faults` instead of the right ones. Each is used once."""
+    """Gives the answers in `faults` instead of the right ones. Each is used once.
+
+    With `loses_news`, the next news get lost on their way, together with the connection.
+    """
 
     def __init__(self, *arguments, **options):
         super().__init__(*arguments, change_interval=None, **options)
         self.faults = {}  # path: list of (status, content)
+        self.loses_news = False
 
     def answer(self, method, path, document):
         if self.faults.get(path):
             return self.faults[path].pop(0)
-        return super().answer(method, path, document)
+        status, content = super().answer(method, path, document)
+        is_poll = path == LONG_POLLING and document[0]["method"] == POLL
+        if self.loses_news and is_poll and content[0].get("result"):
+            self.loses_news = False
+            raise ConnectionError("simulated")
+        return status, content
 
 
 def register(controller, folder, root):

@@ -1251,7 +1251,14 @@
             "title": "Temperature"
           },
           "target_temperature": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Target Temperature"
           },
           "valve_position": {
@@ -1667,6 +1674,10 @@
             ],
             "title": "Status"
           },
+          "had_sensor": {
+            "type": "boolean",
+            "title": "Had Sensor"
+          },
           "latest": {
             "anyOf": [
               {
@@ -1716,6 +1727,7 @@
           "id",
           "name",
           "status",
+          "had_sensor",
           "latest",
           "climate",
           "heating",

@@ -8,6 +8,7 @@ One thread does everything, because OpenSSL is not made for several threads with
 """
 
 import ctypes
+import hashlib
 import json
 import queue
 import random
@@ -27,6 +28,7 @@ from home_control_room.collectors.tradfri.coap import (
     CONTENT,
     EMPTY,
     END_OF_OPTIONS,
+    ETAG,
     GET,
     PATH,
     Block,
@@ -142,6 +144,7 @@ class Simulator:
         self.requests: list[Request] = []
         self.keys: dict[str, str] = {}  # by identity; who was paired
         self.block_size = 1024
+        self.sends_versions = False  # nobody knows whether a real gateway does
         self._library = openssl.load()
         self._visitors: dict[tuple[str, int], _Visitor] = {}
         self._buffer = ctypes.create_string_buffer(MAX_PACKET)
@@ -325,9 +328,11 @@ class Simulator:
         number = request.block.number if request.block else 0
         start, end = number * self.block_size, (number + 1) * self.block_size
         options = []
+        if self.sends_versions:
+            options.append((ETAG, hashlib.sha256(content).digest()[:8]))
         if len(content) > self.block_size:
             block = Block(number, has_more=end < len(content), size=self.block_size)
-            options = [(BLOCK, encode_block(block))]
+            options.append((BLOCK, encode_block(block)))
         part = content[start:end]
         return encode_options(options) + (bytes([END_OF_OPTIONS]) + part if part else b"")
 

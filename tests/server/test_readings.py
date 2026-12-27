@@ -209,6 +209,9 @@ def test_valid_message_about_heating():
     time = datetime(2030, 1, 1, 11, 59, 58, tzinfo=UTC)
     assert parse_changed_heating() == HeatingReading("bedroom", time, 19.5, 21, 35)
     assert parse_changed_heating(valve_position=None).valve_position is None
+    assert parse_changed_heating(target_temperature=None).target_temperature is None
+    for target in (5, 30):
+        assert parse_changed_heating(target_temperature=target).target_temperature == target
 
 
 def test_output_of_the_bosch_collector_is_valid():
@@ -216,12 +219,12 @@ def test_output_of_the_bosch_collector_is_valid():
 
     lines = []
     time = datetime(2030, 1, 1, 12, 0, 0, 900_000, tzinfo=UTC)
-    rooms = {"küche": RoomHeating(19.4, 20.5, None), "bad": RoomHeating(-3, 5, 100)}
+    rooms = {"küche": RoomHeating(19.4, 20.5, None), "bad": RoomHeating(-3, None, 100)}
     Reporter(lines.append).report(Snapshot(time, rooms), 0)
     time = time.replace(microsecond=0)
     assert [parse_heating(line.encode()) for line in lines] == [
         HeatingReading("küche", time, 19.4, 20.5, None),
-        HeatingReading("bad", time, -3, 5, 100),
+        HeatingReading("bad", time, -3, None, 100),
     ]
 
 
@@ -239,7 +242,8 @@ def test_each_part_of_a_message_about_heating_is_needed(name):
         {"temperature": float("nan")},
         {"temperature": 101},
         {"target_temperature": "21"},
-        {"target_temperature": -101},
+        {"target_temperature": 4.9},
+        {"target_temperature": 30.1},
         {"valve_position": 35.5},
         {"valve_position": True},
         {"valve_position": 101},
@@ -254,11 +258,12 @@ def test_wrong_values_about_heating(changes):
         parse_changed_heating(**changes)
 
 
-def test_the_time_of_heating_follows_the_same_rules():
+def test_the_time_of_heating_is_never_in_the_future():
+    """Its collector uses the same clock as the server."""
     message = parse_changed_heating()
     for offset, problem in (
         (timedelta(0), None),
-        (timedelta(minutes=-6), "its time is in the future"),
+        (timedelta(seconds=-1), "its time is in the future"),
         (timedelta(days=40), "its time is too long ago"),
     ):
         now = message.measured_at + offset

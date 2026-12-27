@@ -23,6 +23,7 @@ EMPTY = 0x00  # 0.00, a message that only confirms or refuses another one
 GET = 0x01  # 0.01
 CONTENT = 0x45  # 2.05
 
+ETAG = 4  # which version of a value this is
 PATH = 11
 BLOCK = 23  # "Block2" in RFC 7959: which part of a long answer this is
 
@@ -59,6 +60,11 @@ class Message:
     @property
     def is_answer(self) -> bool:
         return self.code >> 5 in (2, 4, 5)
+
+    @property
+    def version(self) -> tuple[bytes, ...]:
+        """Empty if the gateway does not say it, because it does not have to."""
+        return tuple(value for number, value in self.options if number == ETAG)
 
     @property
     def block(self) -> Block | None:

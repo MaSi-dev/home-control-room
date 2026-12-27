@@ -52,7 +52,7 @@ export interface SimulatedLight {
 
 export interface SimulatedHeating {
   temperature: number;
-  target: number;
+  target: number | null;
   valve: number | null;
   /** How old the last message was at `START`, in milliseconds. Without it, there are new ones. */
   silentFor?: number;
@@ -342,6 +342,7 @@ export function simulatedRooms(rooms: readonly SimulatedRoom[], now: number): Ro
       id: room.id,
       name: room.name,
       status,
+      had_sensor: !room.empty,
       latest,
       climate: climateOf(latest, status === "ok" ? lastDay(room, now) : null),
       heating: heatingOf(room, now),

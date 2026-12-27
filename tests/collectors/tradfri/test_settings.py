@@ -18,7 +18,10 @@ from home_control_room.mqtt import SettingsError
 
 IDENTITY = "hcr-0123456789abcdef"
 OTHER = "hcr-00000000000000ff"
-LIGHTS = {65537: ChosenLight("bedroom", "Bedside lamp"), 65538: ChosenLight("bedroom", "Ceiling")}
+LIGHTS = {
+    65537: ChosenLight("bedroom", "Bedside lamp", "Lamp"),
+    65538: ChosenLight("bedroom", "Ceiling"),
+}
 SETTINGS = Settings("192.0.2.7", IDENTITY, LIGHTS)
 KEY = "InventedKey12345"
 
@@ -76,6 +79,7 @@ def test_a_rest_of_an_interrupted_save_does_no_harm(tmp_path):
 def test_the_settings_do_not_show_private_values():
     for private in ("192.0.2.7", "hcr-", "bedroom", "65537"):
         assert private not in repr(SETTINGS)
+    assert "Lamp" not in repr(ChosenLight("bedroom", "Bedside lamp", "Lamp"))
 
 
 def test_without_a_pairing(tmp_path):
@@ -119,7 +123,8 @@ def test_a_broken_key(tmp_path, key):
         {"lights": {"1": {"room": "bedroom", "name": ""}}},
         {"lights": {"1": {"room": "bedroom", "name": "00-00-5E-00-53-01"}}},
         {"lights": {"1": {"room": "GVH5075_AB12", "name": "x"}}},
-        {"lights": {n: {"room": "bedroom", "name": "x"} for n in "12"}},
+        {"lights": {"1": {"room": "bedroom", "name": "x", "ikea_name": 5}}},
+        {"lights": {n: {"room": "bedroom", "name": "x", "ikea_name": n} for n in "12"}},
     ],
 )
 def test_wrong_settings_are_an_error_that_quotes_nothing(tmp_path, changes):

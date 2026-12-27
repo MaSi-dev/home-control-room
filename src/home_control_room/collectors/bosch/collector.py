@@ -27,6 +27,7 @@ from home_control_room.collectors.bosch.client import (
 )
 from home_control_room.collectors.bosch.connection import ControllerError
 from home_control_room.collectors.publisher import Publisher
+from home_control_room.mqtt import TARGET_TEMPERATURES
 
 REPORT_INTERVAL = 60.0  # seconds
 READ_INTERVAL = 3600.0  # seconds
@@ -44,10 +45,14 @@ HEALTHY_INTERVAL = 30.0  # seconds
 # possible value.
 TARGET, TEMPERATURE, VALVE = "RoomClimateControl", "TemperatureLevel", "ValveTappet"
 VALUES = {
-    TARGET: ("setpointTemperature", -50, 100),
+    TARGET: ("setpointTemperature", *TARGET_TEMPERATURES),
     TEMPERATURE: ("temperature", -50, 100),
     VALVE: ("position", 0, 100),
 }
+
+# The models of thermostats begin like this. Nobody promises that each of them reports its own
+# temperature, and other devices do that too, for example smoke detectors.
+THERMOSTATS = ("TRV", "THB", "BWTH", "RTH")
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +60,7 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True, slots=True)
 class RoomHeating:
     temperature: float  # °C
-    target_temperature: float  # °C
+    target_temperature: float | None  # °C
     valve_position: int | None  # %, of the valve that is open the most
 
 
@@ -67,7 +72,14 @@ class Snapshot:
 
 @dataclass(frozen=True, slots=True)
 class _Device:
+    """A thermostat, or the control of a room.
+
+    The controller has a control for each heated room, next to the thermostats. It keeps the last
+    temperature if no thermostat of the room can be reached.
+    """
+
     room: str
+    is_control: bool
     is_available: bool
 
 
@@ -79,6 +91,16 @@ class Home:
         self._rooms = rooms
         self._devices: dict[str, _Device] = {}
         self._values: dict[tuple[str, str], float | None] = {}  # by device and service
+        self._outdated: set[str] = set()  # rooms whose devices have changed
+
+    @property
+    def is_outdated(self) -> bool:
+        """Whether everything must be read again.
+
+        The control of a room keeps a temperature while nobody measures it. So after each change of
+        the devices, nobody knows whether its last value is from now.
+        """
+        return bool(self._outdated)
 
     def replace(self, devices: Sequence[dict], services: Sequence[dict]) -> None:
         self._devices.clear()
@@ -87,6 +109,7 @@ class Home:
             self._apply_device(device)
         for service in services:
             self._apply_service(service)
+        self._outdated.clear()
 
     def apply(self, event: dict) -> None:
         """Take over one change. The controller also reports a lot that we do not need."""
@@ -94,15 +117,32 @@ class Home:
             self._apply_device(event)
         elif event.get("@type") == "DeviceServiceData":
             self._apply_service(event)
+        elif event.get("@type") == "room" and event.get("deleted") is True:
+            self._outdated.update(room for room in self._rooms if room == event.get("id"))
 
     def _apply_device(self, device: dict) -> None:
-        name, room = device.get("id"), device.get("roomId")
+        name = device.get("id")
         if not isinstance(name, str):
             return
+        known, new = self._devices.pop(name, None), self._heating_device(device)
+        if new:
+            self._devices[name] = new
+        # Also if a thermostat only can or cannot be reached any more.
+        if known != new:
+            self._outdated.update(device.room for device in (known, new) if device)
+
+    def _heating_device(self, device: dict) -> _Device | None:
+        """Return what we need of a device, or None if it does not heat one of our rooms."""
+        room = device.get("roomId")
         if device.get("deleted") is True or not isinstance(room, str) or room not in self._rooms:
-            self._devices.pop(name, None)
-        else:
-            self._devices[name] = _Device(room, device.get("status", "AVAILABLE") == "AVAILABLE")
+            return None
+        services = device.get("deviceServiceIds")
+        services = services if isinstance(services, list) else []
+        is_control = TARGET in services
+        is_thermostat = VALVE in services or str(device.get("deviceModel")).startswith(THERMOSTATS)
+        if not is_control and not is_thermostat:
+            return None
+        return _Device(room, is_control, device.get("status") == "AVAILABLE")
 
     def _apply_service(self, service: dict) -> None:
         device, name = service.get("deviceId"), service.get("id")
@@ -115,30 +155,27 @@ class Home:
             self._values[device, name] = _number(state.get(key), lowest, highest)
 
     def rooms(self) -> dict[str, RoomHeating]:
-        """Return the rooms with a temperature and a target. The valves may be unknown."""
+        """Return the rooms with a temperature from now. Target and valves may be unknown."""
         found = {}
         for room, our_name in self._rooms.items():
-            devices = {
-                name: device for name, device in self._devices.items() if device.room == room
+            available = {
+                name: device.is_control
+                for name, device in self._devices.items()
+                if device.room == room and device.is_available
             }
-            available = [name for name, device in devices.items() if device.is_available]
-            # The controller has a device of its own for each heated room, next to the thermostats.
-            # It keeps the last temperature if no thermostat of the room can be reached.
-            control = next((name for name in available if (name, TARGET) in self._values), None)
-            thermostats = [
-                name for name in devices if (name, TEMPERATURE) in self._values and name != control
-            ]
-            if control is None or (thermostats and not set(thermostats) & set(available)):
+            control = next((name for name, is_control in available.items() if is_control), None)
+            thermostats = [name for name, is_control in available.items() if not is_control]
+            if room in self._outdated or control is None or not thermostats:
                 continue
             temperature = self._values.get((control, TEMPERATURE))
-            target = self._values[control, TARGET]
-            if temperature is None or target is None:
+            if temperature is None:
                 continue
-            valves = [self._values.get((name, VALVE)) for name in available]
+            target = self._values.get((control, TARGET))
+            valves = [self._values.get((name, VALVE)) for name in thermostats]
             position = max((valve for valve in valves if valve is not None), default=None)
             found[our_name] = RoomHeating(
                 round(temperature, 1),
-                round(target, 1),
+                None if target is None else round(target, 1),
                 None if position is None else round(position),
             )
         return found
@@ -244,7 +281,10 @@ class Follower:
                 self._confirm()
             for event in self._client.poll(self._subscription):
                 self._home.apply(event)
-            self._confirm()
+            if self._home.is_outdated:
+                next_read = self._monotonic()  # after the pause
+            else:
+                self._confirm()
             self._stop.wait(self._pause)
 
     def _confirm(self) -> None:

@@ -75,6 +75,11 @@ COLUMNS = {
             "humidity_minutes smallint",
             "humidity_checked_until timestamp with time zone",
         ],
+        6: [
+            "humidity_reset_at timestamp with time zone",
+            "humidity_paused_until timestamp with time zone",
+        ],
+        7: ["had_sensor boolean"],
     },
     "users": {
         2: [
@@ -101,6 +106,27 @@ COLUMNS = {
         ],
         4: ["clock_was_wrong boolean"],
     },
+    "heating_readings": {
+        7: [
+            "room_id integer",
+            "measured_at timestamp with time zone",
+            "temperature numeric(4,1)",
+            "target_temperature numeric(4,1)",
+            "valve_position smallint",
+            "clock_was_wrong boolean",
+        ],
+    },
+    "light_states": {
+        8: [
+            "room_id integer",
+            "light text",
+            "changed_at timestamp with time zone",
+            "confirmed_at timestamp with time zone",
+            "is_reachable boolean",
+            "is_on boolean",
+            "brightness smallint",
+        ],
+    },
     "tickets": {
         4: [
             "id integer",
@@ -116,6 +142,7 @@ COLUMNS = {
             "minutes smallint",
             "highest_humidity numeric(4,1)",
         ],
+        6: ["reopened_at timestamp with time zone", "counts_from timestamp with time zone"],
     },
     "ticket_history": {
         4: [
