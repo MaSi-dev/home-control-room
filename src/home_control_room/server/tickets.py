@@ -32,9 +32,9 @@ STATES = {"open": "status <> 'closed'", "closed": "status = 'closed'", "all": "t
 # The highest humidity since the readings that opened the ticket, also with those that arrived late.
 # While the ticket is open, it is calculated each time, so nothing changes without an entry in the
 # audit log. The readings are deleted some day, so the closing stores it. If some are already gone,
-# the stored value counts.
+# the stored value counts. After the clock was set, `highest_before` has the value until then.
 _HIGHEST_UNTIL = """
-    greatest(highest_humidity, (
+    greatest(highest_humidity, highest_before, (
         SELECT max(humidity) FROM readings
         WHERE readings.room_id = tickets.room_id AND NOT clock_was_wrong
             AND measured_at BETWEEN counts_from AND {}

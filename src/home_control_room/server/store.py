@@ -1,7 +1,7 @@
 """Write readings to the database and delete old ones."""
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 
 import psycopg
@@ -40,10 +40,12 @@ _NOTE_SENSOR = """
     )
 """
 # Once a minute, because the message that found the room locked can be the last one of its sensor.
+# One search per room. With EXISTS, PostgreSQL would read the whole table, half a second on a Mac.
 _NOTE_MISSED_SENSORS = """
     UPDATE rooms SET had_sensor = true WHERE id IN (
         SELECT id FROM rooms WHERE NOT had_sensor AND (last_rejected_at IS NOT NULL
-            OR EXISTS (SELECT FROM readings WHERE room_id = rooms.id))
+            OR (SELECT measured_at FROM readings WHERE room_id = rooms.id
+                ORDER BY measured_at DESC LIMIT 1) IS NOT NULL)
         FOR NO KEY UPDATE SKIP LOCKED
     )
 """
@@ -268,9 +270,10 @@ class ReadingStore:
         """
         return self._connection.execute(_DELETE_WRONG_LIGHTS, [now]).rowcount
 
-    def correct_times(self, until: datetime) -> None:
-        """Begin the check of all rooms again after the clock was set. Before, it said `until`."""
-        humidity_check.correct_times(self._connection, until)
+    def correct_times(self, until: datetime, meanwhile: Mapping[str, float]) -> None:
+        """Begin the check of all rooms again after the clock was set. Before, it said `until`.
+        `meanwhile` has the highest humidity of each room that was stored since then."""
+        humidity_check.correct_times(self._connection, until, meanwhile)
 
     def check_humidity(self, room_id: int) -> bool:
         """Open and close tickets of one room. Return whether there are more readings to check."""

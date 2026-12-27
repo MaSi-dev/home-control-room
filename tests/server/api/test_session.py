@@ -185,6 +185,9 @@ def test_a_login_that_fails_ends_the_session(
 def test_a_login_that_is_not_checked_ends_the_session(api, admin, monkeypatch):
     log_in_after(admin, api, None, status=400, code="bad_request")
     admin.log_in("alex")
+    large = {"username": "sam", "password": "x" * 65_536}
+    log_in_after(admin, api, large, status=400, code="bad_request")
+    admin.log_in("alex")
     for _ in range(5):
         Browser(api).try_login("sam")
     log_in_after(

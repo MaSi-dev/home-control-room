@@ -128,6 +128,7 @@ COLUMNS = {
             "version",
             "highest_humidity",
             "counts_from",
+            "highest_before",
         },
     },
     "hcr_app": {},
