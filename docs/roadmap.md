@@ -47,6 +47,10 @@ opens no tickets.
 
 Out of scope: messages to a phone, tickets that people create, AI, and any action on devices.
 
+Later idea: a separate setting for each room, for example for a room with a shower, so that a normal shower
+opens no ticket there. Until then, the same rule applies to all rooms. An admin can already change the limits
+and the time until a ticket opens for one room.
+
 ## Step 5: Bosch and IKEA
 
 In scope: read the [heating](decisions/0012-bosch.md) from a Bosch controller and the
