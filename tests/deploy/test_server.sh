@@ -299,8 +299,11 @@ test_users() {
     expect "both commands are in the audit log" test "$(query "SELECT string_agg(action, ' '
         ORDER BY id) FROM audit_log WHERE actor_id IS NULL AND action <> 'login.failed'")" = \
         "user.created password.reset"
-    refuse "passwords and the session are not in the logs" grep -qE \
-        "$ADMIN_PASSWORD|$TEMPORARY_PASSWORD|${SESSION#*=}" <(
+    local session=${SESSION%%; *} device=${SESSION#*; } # two cookies
+    expect "there are two different tokens" test "${#session}" -gt 40 -a "${#device}" -gt 40 -a \
+        "${session#*=}" != "${device#*=}"
+    refuse "passwords and tokens are not in the logs" grep -qE \
+        "$ADMIN_PASSWORD|$TEMPORARY_PASSWORD|${session#*=}|${device#*=}" <(
         in_docker logs "$(container api)" 2>&1
         in_docker logs "$(container db)" 2>&1
     )
@@ -378,9 +381,9 @@ test_backup() {
     before=$(test_data)
     quietly script backup
     quietly script backup "$file"
-    refuse "it contains no sessions and network addresses" grep -qE "sessions|login_attempts" <(
-        tar --list --file "$file"
-    )
+    refuse "it contains no sessions, known devices and network addresses" \
+        grep -qE "sessions|known_devices|login_attempts" <(tar --list --file "$file")
+    expect "there is a known device" test "$(query "SELECT count(*) > 0 FROM known_devices")" = t
     expect "only the user can read a backup" test "$(stat -c %a "$file")" = 600
     refuse "a backup is never replaced" quietly script backup "$file"
 
@@ -424,6 +427,7 @@ with open(sys.argv[1], "rb") as backup, open(sys.argv[2], "wb") as bomb:
     expect "the API runs again" healthy api
     expect "a session from before the backup does not work" answers 401 "$ADDRESS" GET \
         /api/session "$SESSION"
+    expect "no device is known any more" test "$(query "SELECT count(*) FROM known_devices")" = 0
     expect "the user from the backup can log in" quietly log_in "$ADDRESS" alex "$TEMPORARY_PASSWORD"
     expect "a reading that arrived meanwhile is stored" wait_for 20 stored test_meanwhile 1
     query "DELETE FROM readings USING rooms WHERE rooms.id = room_id AND name = 'test_meanwhile'"
