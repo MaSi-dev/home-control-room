@@ -187,6 +187,7 @@ class Room(BaseModel):
     id: int
     name: str
     status: Literal["ok", "silent", "suspicious", "no_data"]
+    had_sensor: bool
     latest: Reading | None
     climate: Climate
     heating: Heating | None

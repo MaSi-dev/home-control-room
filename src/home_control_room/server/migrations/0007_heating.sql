@@ -10,6 +10,12 @@ CREATE TABLE heating_readings (
     PRIMARY KEY (room_id, measured_at)
 );
 
+-- Whether a sensor has ever sent something for this room. The readings themselves are deleted some
+-- day. Until now, only sensors could create a room.
+ALTER TABLE rooms ADD COLUMN had_sensor boolean NOT NULL DEFAULT true;
+ALTER TABLE rooms ALTER COLUMN had_sensor SET DEFAULT false;
+GRANT UPDATE (had_sensor) ON rooms TO hcr_worker;
+
 GRANT SELECT ON heating_readings TO hcr_api, hcr_worker;
 GRANT DELETE ON heating_readings TO hcr_worker;
 GRANT INSERT (room_id, measured_at, temperature, target_temperature, valve_position)

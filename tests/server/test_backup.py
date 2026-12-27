@@ -218,6 +218,12 @@ def test_a_backup_of_an_older_version_is_brought_up_to_date(database_url, empty,
     names = [table.name for table in backup.check(opened(data)).tables]
     assert ("heating_readings" in names) == (version >= 7)
     assert empty.execute("SELECT count(*) FROM heating_readings").fetchone() == (0,)
+    # And only sensors could create a room.
+    rooms = "SELECT had_sensor FROM rooms WHERE name = 'hall'"
+    assert empty.execute(rooms).fetchone() == (version < 7,)
+    empty.execute("INSERT INTO rooms (name) VALUES ('attic')")
+    rooms = "SELECT had_sensor FROM rooms WHERE name = 'attic'"
+    assert empty.execute(rooms).fetchone() == (False,)
     for program, statements in self_test.PROGRAMS.items():
         empty.execute(f"SET ROLE hcr_{program}")
         with empty.transaction(force_rollback=True):

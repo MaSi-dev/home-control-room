@@ -56,7 +56,7 @@ starts with `oss_home_control_room_`.
 | A container of its own, which exists only after the pairing | Without Bosch, nothing changes. An error here does not affect the sensors | A part of the worker |
 | `data/bosch-paired` switches it on | It stays when an update fails or `.env` is replaced | A line in `.env` |
 | "All rooms are fine" is not said while a room has only heating, or while a heating reports nothing | Nobody measures the humidity there, see [0011](0011-mould-risk.md), or nobody knows the state of the heating | Leaving out this room |
-| A room that never had a sensor is no longer in the overview when its last heating value is older than 7 days | It has another name now, or was left out in the pairing. Until then it is shown as silent, so that somebody notices a broken controller. If the heating comes back, so does the room | Deleting the room. Asking a person |
+| A room that never had a sensor is no longer in the overview when its last heating value is older than 7 days | It has another name now, or was left out in the pairing. Until then it is shown as silent, so that somebody notices a broken controller. If the heating comes back, so does the room. The database notes for each room whether it ever had a sensor, because the readings themselves are deleted some day | Deleting the room. Asking a person |
 
 ## The version of the interface
 
@@ -135,6 +135,8 @@ Measured on 2026-12-26 on a virtual Debian 13 arm64 machine, with 3 invented roo
 - The key is valid for 10 years. The root certificate ends in 2035.
 - The values are kept as long as readings. They show when a home is empty, for example if the heating is
   low for days. So keep backups safe.
+- All rooms from before this version count as rooms with a sensor, because only sensors could create one. So
+  they always stay in the overview.
 - After a room with only heating got another name, the old name is shown as silent for 7 days. If the
   heating is switched off for longer, for example in summer at the controller, the room is not in the
   overview. Its values stay in the database until they are too old, but the web app has no way to them.

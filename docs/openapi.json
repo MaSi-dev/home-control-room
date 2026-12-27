@@ -1617,6 +1617,10 @@
             ],
             "title": "Status"
           },
+          "had_sensor": {
+            "type": "boolean",
+            "title": "Had Sensor"
+          },
           "latest": {
             "anyOf": [
               {
@@ -1659,6 +1663,7 @@
           "id",
           "name",
           "status",
+          "had_sensor",
           "latest",
           "climate",
           "heating",

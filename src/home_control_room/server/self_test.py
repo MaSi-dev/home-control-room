@@ -25,8 +25,8 @@ from home_control_room.server.database import connection_options
 
 _READ_ROOMS = (
     "SELECT id, name, created_at, last_rejected_at, humidity_open_above, humidity_close_below,"
-    " humidity_minutes, humidity_checked_until, humidity_reset_at, humidity_paused_until"
-    " FROM rooms LIMIT 1"
+    " humidity_minutes, humidity_checked_until, humidity_reset_at, humidity_paused_until,"
+    " had_sensor FROM rooms LIMIT 1"
 )
 _READ_READINGS = (
     "SELECT room_id, measured_at, temperature, humidity, battery, rssi, clock_was_wrong"
@@ -80,7 +80,7 @@ PROGRAMS = {
     "worker": (
         "INSERT INTO rooms (name) SELECT name FROM rooms WHERE false",
         "UPDATE rooms SET last_rejected_at = now(), humidity_checked_until = now(),"
-        " humidity_reset_at = now(), humidity_paused_until = now()"
+        " humidity_reset_at = now(), humidity_paused_until = now(), had_sensor = true"
         " WHERE false",
         # No real reading is so old, see readings.py.
         "INSERT INTO readings (room_id, measured_at, temperature, humidity, battery, rssi)"

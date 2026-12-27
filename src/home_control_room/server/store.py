@@ -25,6 +25,9 @@ _ADD_ROOM = """
     SELECT %(room)s WHERE NOT EXISTS (SELECT FROM rooms WHERE name = %(room)s)
     ON CONFLICT DO NOTHING
 """
+# Only the first message of a sensor changes the room, and only it can wait for a lock. A message
+# that the worker skips because of its time never comes here, but the next one of the sensor will.
+_NOTE_SENSOR = "UPDATE rooms SET had_sensor = true WHERE name = ANY(%s) AND NOT had_sensor"
 # A reading that is marked as wrong, or will be, gives way to another one with the same time. The
 # same values are only the same message again, also if it comes when that time is there.
 _DELETE_WRONG_READING = f"""
@@ -131,6 +134,8 @@ class ReadingStore:
         rooms = [{"room": message.room} for message in messages]
         with self._connection.transaction(), self._connection.cursor() as cursor:
             cursor.executemany(_ADD_ROOM, rooms)
+            if sensors := {m.room for m in messages if isinstance(m, Reading | Rejection)}:
+                cursor.execute(_NOTE_SENSOR, [list(sensors)])
             for message in messages:
                 if isinstance(message, Rejection):
                     cursor.execute(_NOTE_REJECTION, dataclasses.asdict(message))

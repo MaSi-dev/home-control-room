@@ -49,6 +49,37 @@ def test_first_reading_creates_the_room(save, worker_db):
     assert rows[0] == ("Küche", START, Decimal("-5.3"), Decimal("49.9"), 87, -61)
 
 
+def sensors(connection):
+    return dict(connection.execute("SELECT name, had_sensor FROM rooms").fetchall())
+
+
+def test_a_room_remembers_that_it_had_a_sensor(save, worker_db):
+    save([heating(0), heating(0, room="attic"), heating(0, room="hall")])
+    assert sensors(worker_db) == {"bedroom": False, "attic": False, "hall": False}
+    save([Rejection("attic", START), reading(0, room="cellar"), heating(1)])
+    save([reading(0)])
+    assert sensors(worker_db) == {"bedroom": True, "attic": True, "cellar": True, "hall": False}
+
+
+def test_the_sensor_of_a_room_is_noted_together_with_the_reading(save, worker_db):
+    save([heating(0)])
+    with pytest.raises(psycopg.errors.CheckViolation):
+        save([reading(0, temperature=101)])
+    assert sensors(worker_db) == {"bedroom": False}
+
+
+def test_a_room_with_a_sensor_is_neither_changed_nor_locked(save, worker_db, owner):
+    save([reading(0)])
+    version = "SELECT xmin, ctid FROM rooms"
+    before = worker_db.execute(version).fetchone()
+    worker_db.execute("SET lock_timeout = '100ms'")
+    with owner.transaction():
+        owner.execute("SELECT FROM rooms FOR NO KEY UPDATE")
+        save([reading(1), heating(1)])
+    assert count(worker_db) == 2
+    assert worker_db.execute(version).fetchone() == before
+
+
 def test_same_reading_is_stored_once_and_the_first_one_wins(save, worker_db):
     save([reading(0), reading(0)])
     save([reading(0, temperature=99.0), reading(1)])

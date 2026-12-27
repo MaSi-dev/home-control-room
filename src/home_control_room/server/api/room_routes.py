@@ -44,6 +44,7 @@ def _room(row: dict) -> Room:
         id=row["id"],
         name=row["name"],
         status=status,
+        had_sensor=row["had_sensor"],
         latest=None if row["measured_at"] is None else Reading.model_validate(row),
         climate=_climate(row),
         heating=_heating(row),
