@@ -75,6 +75,7 @@ COLUMNS = {
             "humidity_checked_until",
         ],
         6: ["humidity_reset_at", "humidity_paused_until"],
+        7: ["had_sensor"],
     },
     "users": {
         2: [
@@ -93,6 +94,16 @@ COLUMNS = {
     "readings": {
         1: ["room_id", "measured_at", "temperature", "humidity", "battery", "rssi"],
         4: ["clock_was_wrong"],
+    },
+    "heating_readings": {
+        7: [
+            "room_id",
+            "measured_at",
+            "temperature",
+            "target_temperature",
+            "valve_position",
+            "clock_was_wrong",
+        ],
     },
     "tickets": {
         4: [
