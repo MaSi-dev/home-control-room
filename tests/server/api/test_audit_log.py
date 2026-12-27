@@ -84,6 +84,7 @@ def test_wrong_pages(admin, query, field):
         ),
         lambda admin: admin.patch("/api/tickets/1", {"version": 1, "status": "closed"}),
         lambda admin: admin.post("/api/tickets/1/comments", {"text": "Hello"}),
+        lambda admin: admin.post("/api/tickets/2/reopen", {"version": 1, "reason": "Still damp"}),
         lambda admin: admin.put(
             "/api/rooms/1/limits", {"open_above": 70, "close_below": 50, "minutes": 45}
         ),
@@ -94,14 +95,17 @@ def test_nothing_changes_without_an_entry(admin, resident, owner, change):
         return owner.execute(
             "SELECT (SELECT json_agg(u ORDER BY id) FROM users u)::text,"
             "(SELECT json_agg(s ORDER BY token_hash) FROM sessions s)::text,"
+            "(SELECT json_agg(d ORDER BY token_hash) FROM known_devices d)::text,"
             "(SELECT json_agg(r) FROM rooms r)::text, (SELECT json_agg(t) FROM tickets t)::text,"
             "(SELECT count(*) FROM ticket_history)"
         ).fetchone()
 
-    owner.execute("INSERT INTO rooms (name) VALUES ('bathroom')")
+    owner.execute("INSERT INTO rooms (name) VALUES ('bathroom'), ('bedroom')")
     owner.execute(
-        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
-        "highest_humidity) VALUES (1, now(), 65, 60, 30, 70)"
+        "INSERT INTO tickets (room_id, status, opened_at, counts_from, closed_at, open_above, "
+        "close_below, minutes, highest_humidity) VALUES "
+        "(1, 'new', now(), now(), NULL, 65, 60, 30, 70), "
+        "(2, 'closed', now(), now(), now(), 65, 60, 30, 70)"
     )
 
     before = everything()

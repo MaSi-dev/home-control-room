@@ -9,6 +9,7 @@ from home_control_room.server.api.access import Database, Resident
 from home_control_room.server.api.models import (
     CommentRequest,
     Person,
+    ReopenRequest,
     Ticket,
     TicketChangeRequest,
     TicketDetails,
@@ -59,6 +60,16 @@ def add_comment(
 ) -> TicketWithHistory:
     with pool.connection() as connection:
         return _with_history(tickets.comment(connection, current, ticket_id, body.text))
+
+
+@router.post("/tickets/{ticket_id}/reopen")
+def reopen_ticket(
+    ticket_id: int, body: ReopenRequest, current: Resident, pool: Database
+) -> TicketWithHistory:
+    with pool.connection() as connection:
+        return _with_history(
+            tickets.reopen(connection, current, ticket_id, version=body.version, reason=body.reason)
+        )
 
 
 def _ticket(row: dict) -> dict:

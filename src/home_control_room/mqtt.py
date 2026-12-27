@@ -18,9 +18,20 @@ GOVEE_TOPIC = "hcr/readings/govee"
 REJECTED = "/rejected"
 GOVEE_REJECTED_TOPIC = GOVEE_TOPIC + REJECTED
 ALL_READINGS = "hcr/readings/#"
+# What thermostats report. The rights of the broker are in deploy/mosquitto/acl.
+HEATING = "hcr/heating/"
+BOSCH_TOPIC = HEATING + "bosch"
+ALL_HEATING = HEATING + "#"
+# What lamps report.
+LIGHTS = "hcr/lights/"
+IKEA_TOPIC = LIGHTS + "ikea"
+ALL_LIGHTS = LIGHTS + "#"
 
 # The server rejects longer names, so the collector must not accept them either.
 MAX_ROOM_LENGTH = 100
+# °C, the lowest and the highest target of a thermostat. Bosch documents them. For other values, the
+# collector sends that the target is not known.
+TARGET_TEMPERATURES = (5, 30)
 
 # Six pairs of hexadecimal digits, with any separators or none, or the name of a Govee sensor.
 _DEVICE = re.compile(r"[0-9a-f]{2}([\W_]*[0-9a-f]{2}){5}|GVH[\W_]*\d", re.IGNORECASE)
@@ -36,6 +47,19 @@ def names_a_device(room: str) -> bool:
     Rooms appear in the output and are stored, but addresses and sensor names must stay private.
     """
     return _DEVICE.search(room) is not None
+
+
+def problem_with_room(room: str) -> str | None:
+    """Return why this cannot be the name of a room, or None. The text never quotes the name."""
+    if not room.strip():
+        return "it is empty"
+    if not room.isprintable():
+        return "it contains a line break or control character"
+    if len(room) > MAX_ROOM_LENGTH:
+        return f"it is longer than {MAX_ROOM_LENGTH} characters"
+    if names_a_device(room):
+        return "it contains an address or the name of a device"
+    return None
 
 
 class SettingsError(Exception):

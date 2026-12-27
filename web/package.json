@@ -18,7 +18,8 @@
     "test:webkit": "playwright test --project=phone-webkit",
     "test:firefox": "playwright test --project=phone-firefox",
     "check": "npm run types && npm run lint && npm test && npm run build && npm run test:e2e",
-    "icons": "node scripts/icons.ts"
+    "icons": "node scripts/icons.ts",
+    "screenshots": "node scripts/screenshots.ts"
   },
   "dependencies": {
     "preact": "11.3.0"

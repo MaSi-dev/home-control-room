@@ -107,6 +107,15 @@ export const test = base.extend<Fixtures, Options & { server: AppServer }>({
           problems.push(`request to another server: ${url}`);
         }
       });
+      if (serviceWorkers === "block") {
+        // Playwright says it, and then Chrome, Safari and Firefox miss what `register` returns.
+        expected.push(
+          /registration blocked by Playwright/,
+          /Cannot read properties of undefined \(reading 'update'\)/,
+          /undefined is not an object .*\.update'/,
+          /can't access property "update", .* is undefined/,
+        );
+      }
       await use((pattern) => expected.push(pattern));
       expect(problems.filter((one) => !expected.some((pattern) => pattern.test(one)))).toEqual([]);
     },
@@ -190,4 +199,15 @@ export async function holdAnswer(page: Page, path: string, method = "GET") {
       );
     },
   };
+}
+
+/** Loses the answer to the next such request, after the server has done what it says. */
+export async function loseAnswer(page: Page, path: string, method: string) {
+  let used = false;
+  await page.route(path, async (route) => {
+    if (used || route.request().method() !== method) return route.fallback();
+    used = true;
+    await route.fetch();
+    await route.abort();
+  });
 }

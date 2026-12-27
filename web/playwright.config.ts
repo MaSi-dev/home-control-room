@@ -24,13 +24,18 @@ export default defineConfig<object, Options>({
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: 0, // a test that fails sometimes is a bug
-  workers: process.env.CI ? 4 : 6,
+  // The machines of CI are slow. With four browsers at once, a test sometimes took too long there.
+  workers: process.env.CI ? 2 : 6,
   timeout: 15_000,
   expect: { timeout: 4_000 },
   reporter: process.env.CI ? [["list"], ["github"]] : "line",
   use: {
     locale: "en-GB",
     timezoneId: "Europe/Berlin",
+    // Sometimes, Playwright no longer sees the requests of a page after our service worker has taken
+    // control of it. Then `page.route` cannot hold them back, and about 1 of 100 such tests fails.
+    // The tests of the service worker itself turn it on again.
+    serviceWorkers: realBackend ? "allow" : "block",
     trace: realBackend ? "off" : "retain-on-failure",
     video: "off",
     screenshot: "off",

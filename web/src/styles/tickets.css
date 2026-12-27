@@ -88,6 +88,16 @@
   grid-column: 1 / -1;
 }
 
+.due-note {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.ticket .reopen {
+  margin-top: 0.875rem;
+}
+
 .ticket .panel {
   margin-top: 1.25rem;
 }

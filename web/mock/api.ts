@@ -3,6 +3,7 @@ import type {
   AuditEntry,
   ErrorCode,
   HumidityLimits,
+  ReopenRequest,
   Role,
   Session,
   TicketChangeRequest,
@@ -30,6 +31,7 @@ import { inventedTickets, TARGET_HOURS } from "./tickets.ts";
  */
 
 export const COOKIE = "__Host-hcr_session";
+export const DEVICE_COOKIE = "__Host-hcr_device";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -90,7 +92,15 @@ const displayName: Rule = (value) => text(1, 60)(typeof value === "string" ? val
 const role: Rule = (value) => (value === "admin" || value === "resident" ? null : "invalid");
 const flag: Rule = (value) => (typeof value === "boolean" ? null : "invalid");
 const anyText = text(0, 1000);
-const comment: Rule = (value) => text(1, 2000)(typeof value === "string" ? value.trim() : value);
+/** The comment as it is stored. */
+const commentText = (typed: string) => typed.trim().replaceAll("\r\n", "\n");
+const comment: Rule = (value) => {
+  if (typeof value !== "string") return "invalid";
+  // Lines and tabs are allowed, but no other control characters.
+  const wrong = /(?![\n\t])[\p{Cc}\p{Cs}]/u.test(commentText(value));
+  return text(1, 2000)(value.trim()) ?? (wrong ? "invalid" : null);
+};
+const integer: Rule = (value) => (Number.isInteger(value) ? null : "invalid");
 const oneOf =
   (values: readonly string[]): Rule =>
   (value) =>
@@ -117,7 +127,9 @@ export class MockApi {
   #shift = START - Date.now();
   #users: Account[] = [];
   #sessions = new Map<string, OpenSession>();
-  #failedLogins: { name: string; time: number }[] = [];
+  /** The users who have logged in with each browser, by the token of the browser. */
+  #devices = new Map<string, Set<number>>();
+  #failedLogins: { name: string; device: string | null; time: number }[] = [];
   #audit: AuditEntry[] = [];
 
   constructor() {
@@ -131,6 +143,7 @@ export class MockApi {
     this.rooms = structuredClone([...ROOMS]);
     this.#shift = START - Date.now();
     this.#sessions.clear();
+    this.#devices.clear();
     this.#failedLogins = [];
     const user = (id: number, login: keyof typeof LOGINS, name: string, change = {}): Account => ({
       id,
@@ -162,6 +175,12 @@ export class MockApi {
     this.#change(this.ticket(id), null, { version: 0, status: "closed" });
   }
 
+  /** As if this person had done it somewhere else. */
+  reopen(id: number, name: keyof typeof LOGINS, reason: string) {
+    const user = this.#users.find((one) => one.username === LOGINS[name].username) as Account;
+    this.#reopen(this.ticket(id), user, { version: this.ticket(id).version, reason });
+  }
+
   room(name: string): SimulatedRoom {
     return this.rooms.find((one) => one.name === name) as SimulatedRoom;
   }
@@ -178,11 +197,15 @@ export class MockApi {
   /** For tests that do not test the login itself. Returns the value of the cookie. */
   openSession(name: keyof typeof LOGINS): string {
     const user = this.#users.find((one) => one.username === LOGINS[name].username) as Account;
-    return this.#startSession(user).token;
+    return this.#startSession(user, "").token;
   }
 
-  #startSession(user: Account) {
+  /** The browser gets a new cookie for its device, unless it already has one from us. */
+  #startSession(user: Account, oldDevice: string) {
     const token = randomUUID();
+    const users = this.#devices.get(oldDevice);
+    const device = users ? oldDevice : randomUUID();
+    this.#devices.set(device, new Set(users).add(user.id));
     const time = this.now();
     const session = { user: user.id, csrf: randomUUID(), created: time, used: time };
     this.#sessions.set(token, session);
@@ -190,7 +213,7 @@ export class MockApi {
       token,
       answer: {
         body: sessionBody(user, session),
-        headers: { "Set-Cookie": cookie(token, 30 * DAY) },
+        cookies: [cookie(COOKIE, token, 30 * DAY), cookie(DEVICE_COOKIE, device, 180 * DAY)],
       },
     };
   }
@@ -210,11 +233,10 @@ export class MockApi {
     this.requests.push(route);
     try {
       if (this.failure) throw new Refusal(503, this.failure);
-      const { status = 200, body, headers = {} } = await this.#answer(request, url);
-      return new Response(body === undefined ? null : JSON.stringify(body), {
-        status,
-        headers: { ...COMMON_HEADERS, ...headers },
-      });
+      const { status = 200, body, cookies = [] } = await this.#answer(request, url);
+      const headers = new Headers(COMMON_HEADERS);
+      for (const one of cookies) headers.append("Set-Cookie", one);
+      return new Response(body === undefined ? null : JSON.stringify(body), { status, headers });
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       const { code, fields } = error;
@@ -222,7 +244,7 @@ export class MockApi {
       const headers: Record<string, string> = { ...COMMON_HEADERS, ...error.headers };
       // After a login that failed, nobody is logged in. Other websites cannot do this.
       const failedLogin = route === "POST /api/session" && code !== "csrf";
-      if (failedLogin && tokenOf(request)) headers["Set-Cookie"] = cookie("", 0);
+      if (failedLogin && readCookie(request, COOKIE)) headers["Set-Cookie"] = cookie(COOKIE, "", 0);
       return new Response(JSON.stringify(body), { status: error.status, headers });
     }
   }
@@ -238,7 +260,7 @@ export class MockApi {
     if (route === "POST /session") {
       const old = this.#sessionOf(request);
       if (old) this.#endSession(old);
-      return this.#login(await readBody(request, LOGIN));
+      return this.#login(request, await readBody(request, LOGIN));
     }
 
     const current = this.#sessionOf(request);
@@ -250,7 +272,7 @@ export class MockApi {
     if (route === "GET /session") return { body: sessionBody(user, session) };
     if (route === "DELETE /session") {
       this.#endSession(current);
-      return { status: 204, headers: { "Set-Cookie": cookie("", 0) } };
+      return { status: 204, cookies: [cookie(COOKIE, "", 0)] };
     }
     if (route === "PUT /me/password") {
       const body = await readBody(request, OWN_PASSWORD);
@@ -260,8 +282,9 @@ export class MockApi {
       user.password = body.new_password;
       user.must_change_password = false;
       this.#endSessions(user.id);
+      this.#forgetDevices(user.id);
       this.#log(user, "password.changed", `user:${user.id}`);
-      return this.#startSession(user).answer; // a new cookie, also for the same person
+      return this.#startSession(user, "").answer; // new cookies, also for the same person
     }
     if (user.must_change_password) throw new Refusal(403, "password_change_required");
 
@@ -305,25 +328,30 @@ export class MockApi {
       target.password = (await readBody(request, NEW_PASSWORD)).password;
       target.must_change_password = true;
       this.#endSessions(target.id);
+      this.#forgetDevices(target.id);
       this.#log(user, "password.reset", `user:${target.id}`);
       return { status: 204 };
     }
     throw new Refusal(404, "not_found");
   }
 
-  #login(body: { username: string; password: string }): Answer {
+  /** A browser that this user has logged in with before has its own limit. */
+  #login(request: Request, body: { username: string; password: string }): Answer {
     const time = this.now();
     const name = body.username.toLowerCase();
+    const user = this.#users.find((one) => one.username === name);
+    const token = readCookie(request, DEVICE_COOKIE);
+    const users = this.#devices.get(token);
+    const device = user && users?.has(user.id) ? token : null;
     const recent = this.#failedLogins.filter(
-      (login) => login.name === name && login.time > time - 15 * MINUTE,
+      (login) => login.name === name && login.device === device && login.time > time - 15 * MINUTE,
     );
-    if (recent[0] && recent.length >= 5) {
+    if (recent[0] && recent.length >= (device ? 10 : 5)) {
       const seconds = Math.ceil((recent[0].time + 15 * MINUTE - time) / 1000);
       throw new Refusal(429, "too_many_attempts", undefined, { "Retry-After": String(seconds) });
     }
-    const user = this.#users.find((one) => one.username === name);
     if (!user?.active || user.password !== body.password) {
-      this.#failedLogins.push({ name, time });
+      this.#failedLogins.push({ name, device, time });
       // What was typed is only stored if it is a user. It could be a password in the wrong field.
       if (user) this.#log(null, "login.failed", `user:${user.id}`, { username: name });
       else this.#log(null, "login.failed", null);
@@ -331,7 +359,7 @@ export class MockApi {
     }
     user.last_login_at = iso(time);
     this.#log(user, "login.succeeded", `user:${user.id}`);
-    return this.#startSession(user).answer;
+    return this.#startSession(user, token).answer;
   }
 
   #endSession({ user, token }: { user: Account; token: string }) {
@@ -340,7 +368,7 @@ export class MockApi {
   }
 
   #sessionOf(request: Request) {
-    const token = tokenOf(request);
+    const token = readCookie(request, COOKIE);
     const session = this.#sessions.get(token);
     const time = this.now();
     const alive = session && time - session.used < 7 * DAY && time - session.created < 30 * DAY;
@@ -379,6 +407,7 @@ export class MockApi {
       if (user[key] !== next[key]) changes[key] = [user[key], next[key]];
     }
     if (next.role !== user.role || !next.active) this.#endSessions(user.id);
+    if (!next.active) this.#forgetDevices(user.id);
     Object.assign(user, next);
     if (Object.keys(changes).length) {
       const details = { username: user.username, changes };
@@ -413,7 +442,7 @@ export class MockApi {
   }
 
   async #answerTicket(request: Request, url: URL, user: Account): Promise<Answer> {
-    const [, id, rest] = /^\/api\/tickets\/(\d+)(\/comments)?$/.exec(url.pathname) ?? [];
+    const [, id, rest] = /^\/api\/tickets\/(\d+)(\/comments|\/reopen)?$/.exec(url.pathname) ?? [];
     if (url.pathname === "/api/tickets" && request.method === "GET") {
       const state = url.searchParams.get("state") ?? "open";
       const rule = oneOf(["open", "closed", "all"])(state);
@@ -433,9 +462,13 @@ export class MockApi {
       this.#change(ticket, user, { ...body, version: body.version });
       return { body: this.#timed(ticket) };
     }
+    if (request.method === "POST" && rest === "/reopen") {
+      this.#reopen(ticket, user, await readBody(request, REOPEN));
+      return { body: this.#timed(ticket) };
+    }
     if (request.method === "POST" && rest) {
       const body = await readBody(request, NEW_COMMENT);
-      this.#addEntry(ticket, user, "comment", {}, body.text.trim());
+      this.#addEntry(ticket, user, "comment", {}, commentText(body.text));
       return { status: 201, body: this.#timed(ticket) };
     }
     throw new Refusal(404, "not_found");
@@ -443,7 +476,8 @@ export class MockApi {
 
   /** The times that depend on the priority and on now. */
   #timed<One extends Omit<TicketWithHistory, "history">>(ticket: One): One {
-    const due = Date.parse(ticket.opened_at) + TARGET_HOURS[ticket.priority] * 60 * MINUTE;
+    const start = Date.parse(ticket.reopened_at ?? ticket.opened_at);
+    const due = start + TARGET_HOURS[ticket.priority] * 60 * MINUTE;
     return {
       ...ticket,
       due_at: iso(due),
@@ -475,7 +509,30 @@ export class MockApi {
     const closed = change.status === "closed";
     if (closed) ticket.closed_at = iso(this.now());
     const ids = assignee_id !== before && { assignee_id: [before, assignee_id] };
-    this.#addEntry(ticket, actor, closed ? "closed" : "changed", changes, null, ids);
+    const { highest_humidity } = ticket.details;
+    this.#addEntry(ticket, actor, closed ? "closed" : "changed", changes, null, {
+      ...(ids && { ids }),
+      ...(closed && { highest_humidity }),
+    });
+  }
+
+  #reopen(ticket: TicketWithHistory, actor: Account, { version, reason }: ReopenRequest) {
+    if (version !== ticket.version || ticket.status !== "closed") {
+      throw new Refusal(409, "conflict");
+    }
+    if (this.tickets.some((one) => one.room.id === ticket.room.id && one.status !== "closed")) {
+      throw new Refusal(409, "room_has_open_ticket");
+    }
+    ticket.status = "in_progress";
+    ticket.closed_at = null;
+    ticket.reopened_at = iso(this.now());
+    this.#addEntry(
+      ticket,
+      actor,
+      "reopened",
+      { status: ["closed", "in_progress"] },
+      commentText(reason),
+    );
   }
 
   #addEntry(
@@ -484,8 +541,8 @@ export class MockApi {
     kind: TicketEntry["kind"],
     changes: TicketEntry["changes"],
     text: string | null = null,
-    /** Only for the audit log. */
-    ids: object | false = false,
+    /** Only for the audit log. The `ids` belong to the changes. */
+    { ids = {}, ...more }: { ids?: object; highest_humidity?: number } = {},
   ) {
     ticket.version += 1;
     ticket.history.push({
@@ -496,11 +553,11 @@ export class MockApi {
       changes,
       text,
     });
-    const action = { opened: "opened", changed: "changed", comment: "commented", closed: "closed" };
-    this.#log(actor, `ticket.${action[kind]}`, `ticket:${ticket.id}`, {
+    this.#log(actor, `ticket.${kind === "comment" ? "commented" : kind}`, `ticket:${ticket.id}`, {
       number: ticket.number,
       room: ticket.room.name,
       ...(Object.keys(changes).length > 0 && { changes: { ...changes, ...ids } }),
+      ...more,
     });
   }
 
@@ -512,6 +569,10 @@ export class MockApi {
     for (const [token, session] of this.#sessions) {
       if (session.user === user) this.#sessions.delete(token);
     }
+  }
+
+  #forgetDevices(user: number) {
+    for (const users of this.#devices.values()) users.delete(user);
   }
 
   #log(actor: Account | null, action: string, target: string | null, details = {}) {
@@ -539,7 +600,7 @@ function page<Item extends { id: number }>(all: Item[], query: URLSearchParams) 
 interface Answer {
   status?: number;
   body?: unknown;
-  headers?: Record<string, string>;
+  cookies?: string[];
 }
 
 interface NewUser {
@@ -575,22 +636,23 @@ const NEW_LIMITS: Shape<HumidityLimits> = {
   minutes: number(5, 240, 1),
 };
 const TICKET_CHANGE: Shape<Required<TicketChangeRequest>> = {
-  version: number(1, 1e9, 1),
+  version: integer,
   status: oneOf(STATUSES),
   priority: oneOf(PRIORITIES),
-  assignee_id: (value) => (value === null ? null : number(1, 1e9, 1)(value)),
+  assignee_id: (value) => (value === null ? null : integer(value)),
 };
 const NEW_COMMENT: Shape<{ text: string }> = { text: comment };
+const REOPEN: Shape<ReopenRequest> = { version: integer, reason: comment };
 
 const COMMON_HEADERS = { "Content-Type": "application/json", "Cache-Control": "no-store" };
 
-function cookie(value: string, age: number): string {
-  return `${COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${age / 1000}`;
+function readCookie(request: Request, name: string): string {
+  const cookies = request.headers.get("Cookie") ?? "";
+  return new RegExp(`(?:^|; )${name}=([^;]+)`).exec(cookies)?.[1] ?? "";
 }
 
-function tokenOf(request: Request): string {
-  const cookies = request.headers.get("Cookie") ?? "";
-  return new RegExp(`(?:^|; )${COOKIE}=([^;]+)`).exec(cookies)?.[1] ?? "";
+function cookie(name: string, value: string, age: number): string {
+  return `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${age / 1000}`;
 }
 
 async function readBody<Body>(request: Request, shape: Shape<Body>): Promise<Body>;

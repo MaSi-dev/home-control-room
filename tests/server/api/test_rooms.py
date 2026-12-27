@@ -43,11 +43,23 @@ def test_rooms_follow_the_contract(resident, owner):
         "id": living_room["id"],
         "name": "living_room",
         "status": "ok",
+        "had_sensor": False,  # the worker notes it, see test_store.py
         "latest": {"temperature": 21.5, "humidity": 45.0, "battery": 87, "rssi": -66},
+        "climate": {
+            "dew_point": 9.1,
+            "absolute_humidity": 8.5,
+            "known_hours": 1,  # not enough for an estimate
+            "damp_hours": None,
+            "surface_humidity": None,
+            "mould_risk": None,
+        },
+        "heating": None,
+        "lights": [],
         "limits": {"open_above": 65.0, "close_below": 60.0, "minutes": 30},
         "open_ticket": None,
     }
     assert body["items"][2]["latest"] is None
+    assert set(body["items"][2]["climate"].values()) == {None}
 
 
 def test_values_from_a_wrong_clock_do_not_hide_the_new_ones(resident, owner):

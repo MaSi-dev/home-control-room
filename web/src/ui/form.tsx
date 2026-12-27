@@ -251,9 +251,10 @@ interface TextAreaProps {
   value: string;
   onValue: (value: string) => void;
   error?: string | undefined;
+  readOnly?: boolean;
 }
 
-export function TextArea({ label, name, value, onValue, error }: TextAreaProps) {
+export function TextArea({ label, name, value, onValue, error, readOnly }: TextAreaProps) {
   const id = useId();
   return (
     <div class="field">
@@ -263,6 +264,7 @@ export function TextArea({ label, name, value, onValue, error }: TextAreaProps) 
           id={id}
           name={name}
           rows={3}
+          readOnly={readOnly}
           value={value}
           onInput={(event) => onValue(event.currentTarget.value)}
           aria-invalid={error ? "true" : undefined}

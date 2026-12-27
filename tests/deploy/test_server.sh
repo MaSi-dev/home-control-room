@@ -85,6 +85,12 @@ test_demo() {
     expect "the demo has only invented rooms" \
         test "$(query "SELECT string_agg(name, ' ' ORDER BY name) FROM rooms")" = \
         "bathroom bedroom living_room"
+    expect "each of them has a heating" test "$(query "SELECT string_agg(DISTINCT name, ' ' ORDER BY name)
+        FROM heating_readings JOIN rooms ON rooms.id = room_id")" = "bathroom bedroom living_room"
+    expect "its simulator is healthy" healthy bosch-simulator
+    expect "each room has lights" test "$(query "SELECT string_agg(DISTINCT name, ' ' ORDER BY name)
+        FROM light_states JOIN rooms ON rooms.id = room_id")" = "bathroom bedroom living_room"
+    expect "their simulator is healthy" healthy ikea-simulator
 
     test_too_much_for_the_broker # before the next one, which throws the worker out of the broker
     test_topics "$(secret demo/mqtt_collector_password)" "$(secret demo/mqtt_worker_password)"
@@ -210,11 +216,16 @@ ${PROJECT}_internal true 5m "
     in_docker history --no-trunc "$(in_docker inspect -f '{{.Config.Image}}' "$(container api)")" >>"$file"
     for service in mqtt db worker api; do in_docker logs "$(container "$service")" >>"$file" 2>&1; done
     for name in db_owner_password db_api_password db_worker_password mqtt_collector_password \
-        mqtt_worker_password; do
+        mqtt_worker_password mqtt_bosch_password mqtt_ikea_password; do
         refuse "$name is not in settings, logs or the image" grep -qF "$(secret "$name")" "$file"
     done
     expect "other users cannot read the secrets" test "$(stat -c %a "$CHECKOUT/secrets")" = 700
     expect "Git ignores all created files" test -z "$(git -C "$CHECKOUT" status --porcelain)"
+}
+
+database_log_has() {
+    in_docker logs "$(container db)" >"$(output)" 2>&1
+    grep -q "$1" "$(output)"
 }
 
 test_access() {
@@ -251,8 +262,8 @@ import socket; socket.socket(socket.AF_UNIX).connect('$SOCKET')"
         "DELETE FROM hcr.readings"
     refuse "the database checks names" quietly as_role worker "$(secret db_worker_password)" \
         "INSERT INTO hcr.rooms (name) VALUES (repeat('private', 20))"
-    in_docker logs "$(container db)" >"$(output)" 2>&1
-    expect "its log contains the error" grep -q "violates check constraint" "$(output)"
+    # Docker writes the log a moment later.
+    expect "its log contains the error" wait_for 10 database_log_has "violates check constraint"
     refuse "its log contains no data" grep -q "private" "$(output)"
 }
 
@@ -288,8 +299,11 @@ test_users() {
     expect "both commands are in the audit log" test "$(query "SELECT string_agg(action, ' '
         ORDER BY id) FROM audit_log WHERE actor_id IS NULL AND action <> 'login.failed'")" = \
         "user.created password.reset"
-    refuse "passwords and the session are not in the logs" grep -qE \
-        "$ADMIN_PASSWORD|$TEMPORARY_PASSWORD|${SESSION#*=}" <(
+    local session=${SESSION%%; *} device=${SESSION#*; } # two cookies
+    expect "there are two different tokens" test "${#session}" -gt 40 -a "${#device}" -gt 40 -a \
+        "${session#*=}" != "${device#*=}"
+    refuse "passwords and tokens are not in the logs" grep -qE \
+        "$ADMIN_PASSWORD|$TEMPORARY_PASSWORD|${session#*=}|${device#*=}" <(
         in_docker logs "$(container api)" 2>&1
         in_docker logs "$(container db)" 2>&1
     )
@@ -367,9 +381,9 @@ test_backup() {
     before=$(test_data)
     quietly script backup
     quietly script backup "$file"
-    refuse "it contains no sessions and network addresses" grep -qE "sessions|login_attempts" <(
-        tar --list --file "$file"
-    )
+    refuse "it contains no sessions, known devices and network addresses" \
+        grep -qE "sessions|known_devices|login_attempts" <(tar --list --file "$file")
+    expect "there is a known device" test "$(query "SELECT count(*) > 0 FROM known_devices")" = t
     expect "only the user can read a backup" test "$(stat -c %a "$file")" = 600
     refuse "a backup is never replaced" quietly script backup "$file"
 
@@ -413,6 +427,7 @@ with open(sys.argv[1], "rb") as backup, open(sys.argv[2], "wb") as bomb:
     expect "the API runs again" healthy api
     expect "a session from before the backup does not work" answers 401 "$ADDRESS" GET \
         /api/session "$SESSION"
+    expect "no device is known any more" test "$(query "SELECT count(*) FROM known_devices")" = 0
     expect "the user from the backup can log in" quietly log_in "$ADDRESS" alex "$TEMPORARY_PASSWORD"
     expect "a reading that arrived meanwhile is stored" wait_for 20 stored test_meanwhile 1
     query "DELETE FROM readings USING rooms WHERE rooms.id = room_id AND name = 'test_meanwhile'"

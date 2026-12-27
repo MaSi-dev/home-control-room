@@ -12,6 +12,7 @@ import type {
   PasswordChangeRequest,
   PasswordResetRequest,
   PersonList,
+  ReopenRequest,
   Room,
   RoomList,
   Session,
@@ -61,12 +62,19 @@ interface Options {
   period: () => number;
   /** The server told us who we are, or that nobody is logged in, or not any more: `expired`. */
   onSession: (session: Session | null, expired: boolean) => void;
-  /** Other tabs must hear of this. After a break, it is only possible that it has happened. */
+  /**
+   * Other tabs must hear of this. After a break or a lost answer, it is only possible that it has
+   * happened. It is called before the work in `alone` ends. Or the message could disturb what the
+   * next tab does, for example hide why its login failed.
+   */
   onChange: (change: SessionChange) => void;
 }
 
 /** Such an answer to a login says for sure that nobody is logged in now, see docs/api.md. */
 const REFUSED_LOGIN: readonly FailureCode[] = ["wrong_login", "too_many_attempts", "invalid"];
+
+/** After these, nobody knows whether the server did what it was asked. */
+const UNCLEAR: readonly FailureCode[] = ["interrupted", "network", "unexpected", "unavailable"];
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -241,14 +249,14 @@ export function createClient({ fetch, alone, period, onSession, onChange }: Opti
           end(await send<Session>("POST", "/session", body, signal));
         } catch (error) {
           if (error instanceof ApiError && REFUSED_LOGIN.includes(error.code)) end(null);
+          // Nobody knows what came of it. The browser can even have the new cookie already.
+          else if (attempt === mine) onChange("login");
           throw error;
         }
       });
     } catch (error) {
       mine.runs = false;
       if (attempt === mine) {
-        // Nobody knows what came of it. The browser can even have the new cookie already.
-        if (isSent) onChange("login");
         const asked = loadSession().catch(() => {});
         if (isInterrupted(error)) await asked;
       }
@@ -272,34 +280,26 @@ export function createClient({ fetch, alone, period, onSession, onChange }: Opti
         if (now && now.user.id !== person) throw new ApiError("interrupted");
         const before = session?.user.id;
         step = "asking";
-        const next = await ask(signal);
+        const next = await ask(signal).catch((error) => {
+          if (isUnclear(error)) onChange(what);
+          throw error;
+        });
         // Without a break, the regular question can also have found another person.
-        if (next && before !== session?.user.id) throw new ApiError("interrupted");
+        if (next && before !== session?.user.id) {
+          onChange(what);
+          throw new ApiError("interrupted");
+        }
         decide(next, false);
         onChange(what);
       });
     } catch (error) {
       if (step === "waiting") throw new ApiError("network"); // it never got its turn
-      if (step === "asking") await findOut(what, error);
+      if (step === "asking" && isUnclear(error)) {
+        // The other tabs know already that they must ask, and this one must too.
+        const asked = loadSession().catch(() => {});
+        if (isInterrupted(error)) await asked;
+      }
       throw error;
-    }
-  }
-
-  /** A change failed. If it may still have worked, this tab and the others must ask again. */
-  async function findOut(what: SessionChange, error: unknown): Promise<void> {
-    if (isInterrupted(error)) {
-      onChange(what);
-      await loadSession().catch(() => {});
-    } else if (
-      error instanceof ApiError &&
-      (error.code === "network" || error.code === "unexpected")
-    ) {
-      // The browser can have the new cookie already, if only the rest of the answer was lost.
-      const before = session;
-      loadSession().then(
-        (now) => now !== before && onChange(what),
-        () => {},
-      );
     }
   }
 
@@ -333,6 +333,8 @@ export function createClient({ fetch, alone, period, onSession, onChange }: Opti
       request<TicketWithHistory>("PATCH", `/tickets/${id}`, body),
     comment: (id: number, body: CommentRequest) =>
       request<TicketWithHistory>("POST", `/tickets/${id}/comments`, body),
+    reopenTicket: (id: number, body: ReopenRequest) =>
+      request<TicketWithHistory>("POST", `/tickets/${id}/reopen`, body),
     people: () => request<PersonList>("GET", "/people"),
     users: () => request<UserList>("GET", "/users"),
     createUser: (body: UserCreateRequest) => request<User>("POST", "/users", body),
@@ -347,6 +349,14 @@ export function createClient({ fetch, alone, period, onSession, onChange }: Opti
 
 function isInterrupted(error: unknown): boolean {
   return error instanceof ApiError && error.code === "interrupted";
+}
+
+/**
+ * Whether a change can still have worked. The browser can even have the new cookie already, if only
+ * the rest of the answer was lost.
+ */
+function isUnclear(error: unknown): boolean {
+  return error instanceof ApiError && UNCLEAR.includes(error.code);
 }
 
 /** Where the next page of a list begins. */

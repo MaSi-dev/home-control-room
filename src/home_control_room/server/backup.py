@@ -51,6 +51,8 @@ SAVED = {
     "rooms": 1,
     "users": 2,
     "readings": 1,
+    "heating_readings": 7,
+    "light_states": 8,
     "tickets": 4,
     "ticket_history": 4,
     "audit_log": 2,
@@ -58,6 +60,7 @@ SAVED = {
 LEFT_OUT = {
     "sessions": 2,  # an old session must never work again
     "login_attempts": 2,  # contains network addresses, and counts only for minutes
+    "known_devices": 9,  # after a restore, every browser must show again that it knows the password
     "schema_migrations": 1,  # the manifest has the version, and the migrations write it again
 }
 # The columns of the saved tables and their types, with the number of the migration that adds them,
@@ -73,6 +76,11 @@ COLUMNS = {
             "humidity_minutes smallint",
             "humidity_checked_until timestamp with time zone",
         ],
+        6: [
+            "humidity_reset_at timestamp with time zone",
+            "humidity_paused_until timestamp with time zone",
+        ],
+        7: ["had_sensor boolean"],
     },
     "users": {
         2: [
@@ -99,6 +107,27 @@ COLUMNS = {
         ],
         4: ["clock_was_wrong boolean"],
     },
+    "heating_readings": {
+        7: [
+            "room_id integer",
+            "measured_at timestamp with time zone",
+            "temperature numeric(4,1)",
+            "target_temperature numeric(4,1)",
+            "valve_position smallint",
+            "clock_was_wrong boolean",
+        ],
+    },
+    "light_states": {
+        8: [
+            "room_id integer",
+            "light text",
+            "changed_at timestamp with time zone",
+            "confirmed_at timestamp with time zone",
+            "is_reachable boolean",
+            "is_on boolean",
+            "brightness smallint",
+        ],
+    },
     "tickets": {
         4: [
             "id integer",
@@ -113,6 +142,11 @@ COLUMNS = {
             "close_below numeric(4,1)",
             "minutes smallint",
             "highest_humidity numeric(4,1)",
+        ],
+        6: [
+            "reopened_at timestamp with time zone",
+            "counts_from timestamp with time zone",
+            "highest_before numeric(4,1)",
         ],
     },
     "ticket_history": {

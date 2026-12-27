@@ -1,11 +1,79 @@
-# home-control-room
+# Home Control Room
 
-Smart home control room on a Raspberry Pi 5, with ITSM processes and human-approved AI.
+A control room for a home, on a Raspberry Pi 5. It watches the rooms, opens a ticket when something is
+wrong, and shows everything in a web app for the phone. It handles these events like an IT department
+does: with the ITIL practices for incidents, target times and an audit log. Everything runs at home,
+without a cloud account.
 
-**Status:** steps 1 to 4 of the [roadmap](docs/roadmap.md). The collector reads Govee H5075
-temperature and humidity sensors. The [server](#server) stores the readings and opens a
-[ticket](#humidity-tickets) if a room is too humid. What is tested and what is open is in
-[docs/status.md](docs/status.md), and the project rules are in [AGENTS.md](AGENTS.md).
+| Overview | Room | Heating and lights | Ticket |
+|---|---|---|---|
+| ![Overview of the rooms. The bathroom is too humid and has a ticket](docs/screenshots/overview.png) | ![Charts of temperature and humidity in the bathroom](docs/screenshots/room.png) | ![Values of the heating and the state of three lights, as text](docs/screenshots/devices.png) | ![A ticket with its status, priority and target time](docs/screenshots/ticket.png) |
+
+The pictures show invented data. You can [try all of this](#try-it-without-a-pi) on your own computer with
+one command, without a Pi.
+
+## What it does
+
+- **Reads sensors and devices:** temperature and humidity from Bluetooth sensors, heating values from a
+  Bosch controller, and lights from an IKEA gateway. It can only read the devices, and tests prove it.
+- **Opens and closes tickets by itself** if a room stays too humid. People handle them in the web app, with
+  priorities, target times and comments. Every change is in the audit log.
+- **Estimates the risk of mould** for each room, says how, and gives advice about airing.
+- **Notices what is wrong with its own data:** silent sensors, imitated ones, old values and a wrong clock.
+- **Is made for the whole family:** several users with two roles, in English and German, on phones and
+  computers, with [HTTPS](#open-the-web-app) in the home network only.
+
+Planned is an AI adviser. It will only suggest: a person approves, and a separate service with fixed limits
+acts.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph devices [Devices at home]
+        govee[Govee sensors]
+        bosch[Bosch controller]
+        ikea[IKEA gateway]
+    end
+    subgraph pi [Raspberry Pi 5]
+        collectors[Collectors<br>read-only]
+        mqtt[MQTT broker<br>Mosquitto]
+        worker[Worker<br>rules and tickets]
+        db[(PostgreSQL<br>readings, tickets,<br>audit log)]
+        api[Web API<br>FastAPI]
+        caddy[Caddy<br>HTTPS]
+    end
+    phone[Web app<br>on phones and computers]
+    ai[AI adviser]
+    approval[Approval<br>by a person]
+    action[Action service<br>fixed limits]
+
+    govee -- Bluetooth --> collectors
+    bosch -- TLS --> collectors
+    ikea -- DTLS --> collectors
+    collectors --> mqtt --> worker --> db
+    db <--> api <--> caddy <--> phone
+    db -.-> ai -.-> approval -.-> action
+
+    classDef planned stroke-dasharray: 5 5
+    class ai,approval,action planned
+```
+
+Dashed parts are planned and do not exist yet.
+
+| Part | Made with |
+|---|---|
+| Collectors, worker, API | Python 3.13, FastAPI, psycopg |
+| Web app | TypeScript, Preact and Vite: about 40 KB of code, installable |
+| Operation | Docker Compose, systemd, one script to install, update, save and restore |
+| Tests | pytest, Playwright with Chromium, WebKit and Firefox, and complete installations on throwaway Debian systems in GitHub Actions |
+
+**How it is made:** a human Product Owner decides and accepts. AI agents plan, write and review the code in
+small pull requests, by [fixed rules](AGENTS.md). The reasons for each larger choice are in the
+[decision records](docs/decisions).
+
+**Status:** built and tested with simulated data. What was tested, what is open and what comes next is in
+[docs/status.md](docs/status.md) and the [roadmap](docs/roadmap.md).
 
 ## Try it without a Pi
 
@@ -32,7 +100,9 @@ deploy/server.sh demo-stop    # removes it again, with its data
 It prints the address, http://127.0.0.1:8081, and the logins. Use Chrome, Edge or Firefox:
 Safari [does not keep the login](#web-app-on-the-server) there. The bedroom is suspicious, because
 the demo also [imitates its sensor](#imitated-sensors). The bathroom has an open
-[ticket](#humidity-tickets), because it is too humid after a shower.
+[ticket](#humidity-tickets), because it is too humid after a shower. The heating values come from an
+invented [Bosch controller](#heating-with-a-bosch-controller), and the lights from an invented
+[IKEA gateway](#lights-from-an-ikea-gateway).
 
 ## Read real sensors
 
@@ -304,6 +374,8 @@ The server stores the readings. It runs in containers:
 | `worker` | writes them to the database, opens and closes [tickets](#humidity-tickets), and deletes old readings |
 | `caddy` | takes the connections of the browsers with HTTPS and passes them on to `api` |
 | `api` | logins, the web API and the [web app](#web-app-on-the-server) |
+| `bosch` | reads the thermostats of a [Bosch controller](#heating-with-a-bosch-controller). It exists only after you have paired it |
+| `ikea` | reads the lights of an [IKEA gateway](#lights-from-an-ikea-gateway). It exists only after you have paired it |
 | `db` | the database, PostgreSQL |
 | `migrate` | brings the tables up to date after an update, then ends |
 
@@ -443,10 +515,11 @@ yourself out.**
 
 ### Backup and restore
 
-A **backup** contains all readings, room names, limits, tickets with their comments, users and the
-audit log. Passwords are only in it as hashes. Sessions, network addresses and the key of the
-[certificate](#certificate) are not in it. Copy it to another place, because the SD card can fail. Old
-backups are not deleted.
+A **backup** contains all readings, heating values and states of lights, room names, limits, tickets with
+their comments, users and the audit log. Passwords are only in it as hashes. Sessions,
+[known browsers](#web-app-on-the-server), network addresses, the key of the [certificate](#certificate) and
+the pairings with a Bosch controller or an IKEA gateway are not in it. Copy it to another place, because the
+SD card can fail. Old backups are not deleted.
 
 **Keep backups as safe as the Pi itself.** Whoever can read one sees all data. Whoever can change one
 can change the data, for example add an admin, and you would not notice it after a restore. But a backup
@@ -540,10 +613,12 @@ that, which end with `.dump`, need the version that made them. The reasons are i
 Admins add all other users in the web app. If no admin knows the password any more, use
 `deploy/server.sh reset-password USERNAME`.
 
-After 5 wrong passwords for the same user from one device, or 20 for all users together from one device,
-logins from this device are refused for up to 15 minutes. After 50 wrong passwords for the same user from
-all devices together, nobody can log in as this user for that time. People who are logged in are not
-affected.
+A browser in which you have logged in before has its own limit: after 10 wrong passwords, it must wait
+for up to 15 minutes. Nobody else can lock it. In a new browser, logins are refused for up to 15 minutes
+after 5 wrong passwords for the same user from one device, or 20 for all users together from one device.
+After 50 wrong passwords for the same user from all devices together, nobody can log in as this user in a
+new browser for that time. People who are logged in are not affected. The reasons are in
+[decision 0007](docs/decisions/0007-login-limit.md).
 
 The [demo](#try-it-without-a-pi) has no HTTPS and is only open on the computer where it runs, at
 <http://127.0.0.1:8081>. Browsers other than Safari accept secure cookies there. To open a demo that runs on
@@ -551,38 +626,191 @@ the Pi, use `ssh -L 8081:127.0.0.1:8081 USER@PI`.
 
 ### Humidity tickets
 
-If the humidity of a room is above 65 % for 30 minutes, the server opens a ticket. If it is below
-60 % for 30 minutes, the server closes it. A room has at most one open ticket. A sensor that is
-silent never opens or closes one.
+If the average humidity of a room is above 65 % over 30 minutes, the server opens a ticket. If all
+readings are below 60 % for 30 minutes, the server closes it. A room has at most one open ticket. A
+sensor that is silent never opens or closes one.
+
+An ordinary shower of 10 minutes can already open a ticket. It closes half an hour after the room is
+dry again. If you do not want this, give the bathroom a longer time, for example 60 minutes.
 
 - **Handle a ticket:** everyone can change its status, priority and assignee, and write comments. The
   priority sets the target time: 4 hours for critical, 8 for high, 24 for medium and 72 for low.
-- **Close it yourself:** if the room stays too humid, a new ticket opens after another 30 minutes.
+- **Close it yourself:** if the room stays too humid, a new ticket opens only after 12 hours, or
+  earlier if the humidity was below 60 % in between.
+- **Reopen it:** a closed ticket can be opened again with a reason, if the room has no other open
+  ticket. The target time then counts from the reopening.
 - **Change the limits:** admins open the room and choose "Change limits". Each room has its own.
-- Every change is in the history of the ticket and in the audit log. The audit log only says that
-  there is a new comment, without its text.
+- Every change is in the history of the ticket and in the audit log. The audit log does not
+  contain the text of comments and reasons.
 
 There are no messages to your phone, so you have to look into the web app. The exact rules are in
-[api.md](docs/api.md#when-tickets-open-and-close), and the reasons in
-[decision 0006](docs/decisions/0006-humidity-tickets.md).
+[api.md](docs/api.md#when-tickets-open-and-close), and the reasons in the decisions
+[0006](docs/decisions/0006-humidity-tickets.md) and [0008](docs/decisions/0008-ticket-rules.md).
+
+### Mould risk
+
+The web app shows a mould risk for each room: low, medium or high. **It is an estimate**, because nobody
+measures the temperature of the wall. The server looks at the last 24 hours and assumes a cold
+corner, as in a newer building when it is 5 °C outside. In a room with 20 °C, the risk is medium from about
+53 % humidity on, and high from about 60 %. It is also high if the corner was damp for 12 of these hours,
+and medium from 6 hours on, even if the average is low.
+
+In summer and in well insulated buildings the real risk is usually lower, and in old buildings with cold
+walls it can be higher. The page of the room explains this and gives advice. It never says that airing
+helps right now, because the server does not know the air outside. The page also shows the dew point and
+the absolute humidity.
+
+A new sensor needs readings from 12 hours first. A silent or suspicious sensor has no estimate. The risk
+opens no tickets. The formulas and sources are in [decision 0011](docs/decisions/0011-mould-risk.md).
+
+### Heating with a Bosch controller
+
+If you have a Bosch Smart Home Controller, the web app can also show what its thermostats report: the
+temperature, the target temperature and how far the valve is open. **It only reads.** It cannot change your
+heating. Without a controller, you need nothing from this section.
+
+Before you start:
+
+- Read the [terms of Bosch](https://github.com/BoschSmartHome/bosch-shc-api-docs#terms-and-conditions).
+  They allow only private use, and contain a clause about apps.
+- You need the system password that you chose in the Bosch app, the IP address of the controller, and its
+  label with the ID. In your router, set that the controller always gets the same address.
+- The key that this creates could also change devices, because Bosch has no key that can only read. Only our
+  program limits itself. So nobody else may get this key.
+
+Then, on the Pi:
+
+1. Update the server: `deploy/server.sh install`
+2. Start the pairing in a terminal, and go to the controller:
+
+   ```sh
+   deploy/server.sh pair-bosch
+   ```
+
+3. Enter the address. Press the button on the controller when the program says so: briefly on a Controller
+   II, or until the lights flash on the first controller. Then press Enter at once.
+4. Compare the ID with the label of your controller. Only answer `y` if they are the same.
+5. Type the system password. You cannot see it, and it is not saved.
+6. Choose a name for each room. Use the same name as for its humidity sensor, so that the web app shows both
+   together. A minus sign leaves a room out.
+
+If the program says that this may be a wrong controller, nothing was sent. Do not try to go around this
+check. The controller could be somebody else's, or it could have a certificate that we do not know yet.
+
+| Task | Command |
+|---|---|
+| Choose the rooms again, or change the address | `deploy/server.sh pair-bosch`, and keep the pairing |
+| Is it running? | `deploy/server.sh status` |
+| Messages of this program, without values | `sudo docker logs -f home-control-room-bosch-1` |
+| Stop it and delete the key | `deploy/server.sh unpair-bosch` |
+
+If you make a new pairing and stop before you have chosen the rooms, no values are collected until you run
+the command again. A room that only has heating and gets another name, or is left out, is shown as silent
+for 7 days. Then it disappears from the overview.
+
+After `unpair-bosch`, **also remove the client in the Bosch app**, under Management > Mobile devices. The
+command shows its name, which starts with `oss_home_control_room_`. Do the same at once if somebody else may
+have the key. Values that are already stored stay until they are too old. `uninstall --delete-data` removes
+the pairing too, and `uninstall` alone keeps it.
+
+An update also brings a new version of this program. If it does not run, the update still works, and the
+script says what is wrong. The rest of the server does not need it.
+
+The key and the address are in `/etc/home-control-room/bosch/`. Only the administrator and this container can
+read them. They are not in a backup of the database, so on a new Pi, pair again.
+
+The heating never opens a ticket and does not change the mould risk. The thermostat is close to the
+radiator, so it can show another temperature than the sensor. The reasons are in
+[decision 0012](docs/decisions/0012-bosch.md).
+
+### Lights from an IKEA gateway
+
+If you have the old IKEA TRADFRI gateway, the web app can also show for each light whether it is on, its
+brightness and whether the gateway can reach it. **It only reads.** It cannot switch a light. Without a
+gateway, you need nothing from this section. The newer hub DIRIGERA works in another way and is not supported.
+
+Before you start:
+
+- **This data shows habits:** when somebody is at home, awake or away. All users of the web app see the current
+  state, so ask everybody who lives with you. You can leave lights out.
+- You need the IP address of the gateway and the security code on the label under it. In your router, set that
+  the gateway always gets the same address.
+- The key that this creates could also switch lights, because the gateway has no key that can only read. Only our
+  program limits itself. So nobody else may get this key.
+
+Then, on the Pi:
+
+1. Update the server: `deploy/server.sh install`
+2. Start the pairing in a terminal:
+
+   ```sh
+   deploy/server.sh pair-ikea
+   ```
+
+3. Enter the address.
+4. Type the security code. You cannot see it. It is used once and not saved.
+5. Choose a room and a name for each light. Use the same names of rooms as for the sensors, so that the web app
+   shows everything of a room together. A minus sign as the room leaves a light out.
+
+   The number next to each name tells two lights apart that have the same name in the IKEA app. To find out which
+   one is which, stop with Ctrl+C, rename one in the app for a moment, and run the command again. Then
+   keep the pairing.
+
+If the gateway does not accept the code, check it: upper and lower case matter. If there is no answer, check the
+address, and restart the gateway.
+
+| Task | Command |
+|---|---|
+| Choose the lights again, or change the address | `deploy/server.sh pair-ikea`, and keep the pairing |
+| Is it running? | `deploy/server.sh status` |
+| Messages of this program, without names and states | `sudo docker logs -f home-control-room-ikea-1` |
+| Stop it and delete the key | `deploy/server.sh unpair-ikea` |
+
+The program asks the gateway once a minute, so a change appears after about a minute. "Not reachable" often means that
+a light has no power, for example because of a wall switch. The gateway then still remembers the last state, but
+the web app does not show it as if it were true.
+
+The gateway is said to forget a key that was not used for about 6 weeks. If the web app shows only old states,
+look at the messages of the program. If they say so, run `pair-ikea` again and do not keep the pairing.
+After a new pairing, no new states arrive until you have chosen all lights again. Until then, the web app shows the
+last states, with their time. The names from before are only suggestions. Check each one, because a gateway that
+was reset can give its numbers to other lights. A room that only had lights and gets another name, or is left
+out, is still shown for 7 days.
+
+`unpair-ikea` deletes our key, but **our name stays in the gateway.** Nobody can use it without the key. We know
+no way to remove only this name. If somebody else may have the key, only a reset of the gateway helps for sure, and
+this removes your lights from it too. States that are already stored stay until they are too old.
+`uninstall --delete-data` removes the pairing too, and `uninstall` alone keeps it.
+
+An update also brings a new version of this program. If it does not run, the update still works, and the
+script says what is wrong. The rest of the server does not need it.
+
+The key and the address are in `/etc/home-control-room/ikea/`. Only the administrator and this container can read
+them. They are not in a backup of the database, so on a new Pi, pair again. The states of the lights are in the
+database and its backups, but never in a ticket or a log.
+
+This was never tested with a real gateway until now. The reasons for all this are in
+[decision 0013](docs/decisions/0013-ikea.md).
 
 ### How long data is kept
 
 | Data | Kept |
 |---|---|
-| Readings in the database | 365 days. Change `READINGS_RETENTION_DAYS` in `.env`, at least 31 |
-| Readings that wait in the broker while the database is down | until they are stored, up to 50 000. That is 3 days for 10 sensors |
+| Readings and heating values in the database | 365 days. Change `READINGS_RETENTION_DAYS` in `.env`, at least 31 |
+| States of lights in the database | as long as readings. There is only a new row when something changes, or after a pause |
+| Readings that wait in the broker while the database is down | until they are stored, up to 50 000. That is 3 days for 10 sensors, 2 with the heating of 7 rooms, or 30 hours with 10 lights as well |
 | Readings that wait in the collector while the broker is down | up to 6000. That is 10 hours for 10 sensors |
 | Sessions of the web app | 7 days without use, 30 days at most |
+| Known browsers, without a name or address | 180 days after the last login, 20 for each user |
 | Network addresses of failed logins | about 15 minutes |
 | Tickets, their comments, users and the audit log | for ever. Users can be set to inactive |
 | Log of each container, without readings | the last 15 MB |
 | Backups | until you delete them |
 
-With 10 sensors, a year of readings needs about 500 MB. Old readings are deleted once a day, but
-only if the clock of the Pi was not set during the last hour. Otherwise a wrong clock could
-delete all of them. A room also keeps them as long as its humidity could not be checked. The log of
-the worker then says so once a day.
+With 10 sensors, a year of readings needs about 500 MB, and the heating of 7 rooms about 370 MB. 10 lights
+that change 20 times a day need about 10 MB. Old readings are deleted once a day, but only if the clock of
+the Pi was not set during the last hour. Otherwise a wrong clock could delete all of them. A room also keeps
+them as long as its humidity could not be checked. The log of the worker then says so once a day.
 
 ### Uninstall
 
@@ -655,6 +883,7 @@ This starts the app with invented rooms, tickets and users. The backend is not n
 | The same with the browser of the iPhone, or with Firefox | `npm run test:webkit`, `npm run test:firefox` |
 | Correct the formatting | `npm run format` |
 | Draw the icons again | `npm run icons` |
+| Take the pictures of this README again, after a build | `npm run screenshots` |
 
 The tests with WebKit and Firefox first need `npx playwright install webkit firefox`, about 600 MB on the disk.
 
@@ -722,7 +951,13 @@ tests/deploy/in_throwaway_system.sh test_update.sh old-port
 tests/deploy/in_throwaway_system.sh test_https.sh network
 tests/deploy/in_throwaway_system.sh test_https.sh authority
 tests/deploy/in_throwaway_system.sh test_browsers.sh
+tests/deploy/in_throwaway_system.sh test_bosch.sh
+tests/deploy/in_throwaway_system.sh test_ikea.sh
 ```
+
+[test_bosch.sh](tests/deploy/test_bosch.sh) pairs the server with an invented Bosch controller, which the
+demo and the other tests use too. [test_ikea.sh](tests/deploy/test_ikea.sh) does the same with an invented
+IKEA gateway.
 
 A new table in the database needs a decision: is its content part of a backup? Add it to one of the two
 lists in [backup.py](src/home_control_room/server/backup.py), with the number of its migration. A test

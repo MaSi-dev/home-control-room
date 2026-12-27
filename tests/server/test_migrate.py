@@ -3,7 +3,9 @@ import threading
 import psycopg
 import pytest
 
+from home_control_room.server import login_limit
 from home_control_room.server import migrate as migrate_module
+from home_control_room.server.errors import Refused
 from home_control_room.server.migrate import (
     Migration,
     MigrationError,
@@ -154,6 +156,41 @@ def test_update_to_two_roles_keeps_the_data_and_takes_all_rights_from_the_old_on
     assert migrate(connection, ours[:5]) == 1
     assert connection.execute(rights).fetchone() == (0,)
     assert connection.execute("SELECT name FROM hcr.rooms").fetchall() == [("bathroom",)]
+
+
+def test_all_rooms_from_before_the_heating_had_a_sensor(connection):
+    set_up_roles(connection, PASSWORDS)
+    ours = load_migrations()
+    migrate(connection, ours[:6])
+    connection.execute("INSERT INTO hcr.rooms (name) VALUES ('bathroom')")
+    migrate(connection, ours[:7])
+    connection.execute("INSERT INTO hcr.rooms (name) VALUES ('attic')")
+    rooms = connection.execute("SELECT name, had_sensor FROM hcr.rooms ORDER BY id").fetchall()
+    assert rooms == [("bathroom", True), ("attic", False)]
+
+
+def test_update_to_known_devices_keeps_users_sessions_and_failed_logins(connection):
+    set_up_roles(connection, PASSWORDS)
+    ours = load_migrations()
+    migrate(connection, ours[:8])
+    connection.execute("SET search_path = hcr")
+    connection.execute(
+        "INSERT INTO users (username, display_name, role, password_hash, must_change_password) "
+        "VALUES ('alex', 'Alex', 'admin', 'a hash', false)"
+    )
+    connection.execute("INSERT INTO sessions (token_hash, user_id) VALUES (%s, 1)", [bytes(32)])
+    login_limit_client = login_limit.Client("alex", "192.0.2.1")
+    for _ in range(login_limit.PER_USERNAME_AND_ADDRESS):
+        connection.execute(
+            "INSERT INTO login_attempts (attempted_at, address, username_hash) "
+            "VALUES (now(), '192.0.2.1', sha256('alex'))"
+        )
+    assert migrate(connection, ours[:9]) == 1
+    assert connection.execute("SELECT username FROM users").fetchall() == [("alex",)]
+    assert connection.execute("SELECT user_id FROM sessions").fetchall() == [(1,)]
+    assert connection.execute("SELECT count(*) FROM known_devices").fetchone() == (0,)
+    with pytest.raises(Refused):  # the old attempts still count
+        login_limit.check(connection, login_limit_client)
 
 
 def test_command_migrates_with_the_settings_of_the_container(

@@ -86,9 +86,44 @@ export const NoDataIcon = () => (
     <circle cx="12" cy="12" r="8" stroke-dasharray="3 3.3" />
   </Icon>
 );
+const BULB = "M9.5 17.5v-1.6a5.5 5.5 0 1 1 5 0v1.6ZM10 20.5h4";
+export const LightOnIcon = () => (
+  <Icon>
+    <path d={BULB} />
+    <path d="M12 2.5v1M4.5 6l.9.5M19.5 6l-.9.5M3.5 12h1M19.5 12h1" />
+  </Icon>
+);
+export const LightOffIcon = () => (
+  <Icon>
+    <path d={BULB} />
+  </Icon>
+);
+/** A lamp with a line through it. */
+export const LightUnknownIcon = () => (
+  <Icon>
+    <path d={BULB} />
+    <path d="m4 4 16 16" />
+  </Icon>
+);
 export const DropIcon = () => (
   <Icon>
     <path d="M12 3.5c3.5 4.2 5.5 7.2 5.5 10a5.5 5.5 0 0 1-11 0c0-2.8 2-5.8 5.5-10Z" />
+  </Icon>
+);
+/** Three bars, and as many are filled as the level says. */
+export const LevelIcon = ({ level }: { level: 1 | 2 | 3 }) => (
+  <Icon>
+    {[1, 2, 3].map((bar) => (
+      <rect
+        key={bar}
+        x={bar * 6.5 - 3.5}
+        y={18.5 - bar * 4.5}
+        width="4.5"
+        height={bar * 4.5 + 1}
+        rx="1"
+        fill={bar <= level ? "currentColor" : "none"}
+      />
+    ))}
   </Icon>
 );
 export const OfflineIcon = () => (

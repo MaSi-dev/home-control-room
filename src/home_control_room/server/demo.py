@@ -132,7 +132,8 @@ def fill(connection: psycopg.Connection, logins: dict[str, str], *, now: datetim
         for sensor in simulated_sensors():
             (room,) = connection.execute(
                 # Unlike in a real installation, the readings from before create tickets too.
-                "INSERT INTO rooms (name, humidity_checked_until) VALUES (%s, %s) RETURNING id",
+                "INSERT INTO rooms (name, humidity_checked_until, had_sensor) "
+                "VALUES (%s, %s, true) RETURNING id",
                 [sensor.room, now - timedelta(days=DAYS + 1)],
             ).fetchone()
             with (

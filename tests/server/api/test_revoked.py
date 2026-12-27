@@ -33,6 +33,11 @@ CHANGES = {
     ),
     ("PATCH", "/tickets/{ticket_id}"): ("/tickets/1", {"version": 1, "status": "closed"}),
     ("POST", "/tickets/{ticket_id}/comments"): ("/tickets/1/comments", {"text": "Hello"}),
+    # The ticket is open, so this cannot succeed. But the session is checked before.
+    ("POST", "/tickets/{ticket_id}/reopen"): (
+        "/tickets/1/reopen",
+        {"version": 1, "reason": "Still damp"},
+    ),
 }
 FOR_EVERYONE = [("DELETE", "/session"), ("PUT", "/me/password")]
 FOR_USERS = [one for one in CHANGES if "tickets" in one[1]]
@@ -65,8 +70,8 @@ def test_every_change_is_tested_here():
 def ticket(owner):
     owner.execute("INSERT INTO rooms (name) VALUES ('bathroom')")
     owner.execute(
-        "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
-        "highest_humidity) VALUES (1, now(), 65, 60, 30, 70)"
+        "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, "
+        "minutes, highest_humidity) VALUES (1, now(), now(), 65, 60, 30, 70)"
     )
 
 
@@ -101,6 +106,7 @@ def everything(owner):
     return owner.execute(
         "SELECT (SELECT json_agg(u ORDER BY id) FROM users u)::text, "
         "(SELECT json_agg(s ORDER BY token_hash) FROM sessions s)::text, "
+        "(SELECT json_agg(d ORDER BY token_hash) FROM known_devices d)::text, "
         "(SELECT json_agg(r) FROM rooms r)::text, (SELECT json_agg(t) FROM tickets t)::text, "
         "(SELECT count(*) FROM ticket_history), (SELECT count(*) FROM audit_log), "
         "(SELECT count(*) FROM login_attempts)"

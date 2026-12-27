@@ -1,8 +1,11 @@
 import type {
+  Climate,
+  Heating,
   History,
   HistoryPoint,
   HistoryRange,
   HumidityLimits,
+  Light,
   Reading,
   Room,
   RoomStatus,
@@ -34,6 +37,25 @@ export interface SimulatedRoom {
   shower?: boolean;
   /** Only if they are different from the normal ones. */
   limits?: HumidityLimits;
+  heating?: SimulatedHeating;
+  lights?: SimulatedLight[];
+}
+
+export interface SimulatedLight {
+  name: string;
+  /** Null: not reachable. */
+  on: boolean | null;
+  /** Without it, the light cannot be dimmed. */
+  brightness?: number;
+  silentFor?: number; // as for the heating
+}
+
+export interface SimulatedHeating {
+  temperature: number;
+  target: number | null;
+  valve: number | null;
+  /** How old the last message was at `START`, in milliseconds. Without it, there are new ones. */
+  silentFor?: number;
 }
 
 export const LIMITS: HumidityLimits = { open_above: 65, close_below: 60, minutes: 30 };
@@ -48,6 +70,8 @@ export const ROOMS: readonly SimulatedRoom[] = [
     rssi: -71,
     gaps: [],
     shower: true,
+    heating: { temperature: 23.4, target: 23, valve: 0 },
+    lights: [{ name: "Mirror", on: true }],
   },
   {
     id: 2,
@@ -79,8 +103,22 @@ export const ROOMS: readonly SimulatedRoom[] = [
     battery: 64,
     rssi: -88,
     gaps: [{ from: 3.2 * HOUR, to: 0 }],
+    heating: { temperature: 19.2, target: 18.5, valve: null },
   },
-  { id: 5, name: "kitchen", temperature: 21.7, humidity: 54, battery: 78, rssi: -58, gaps: [] },
+  {
+    id: 5,
+    name: "kitchen",
+    temperature: 21.7,
+    humidity: 57,
+    battery: 78,
+    rssi: -58,
+    gaps: [],
+    heating: { temperature: 20.4, target: 21, valve: 40, silentFor: 2 * HOUR },
+    lights: [
+      { name: "Worktop", on: true, brightness: 80, silentFor: 2 * HOUR },
+      { name: "Ceiling", on: false },
+    ],
+  },
   {
     id: 1,
     name: "living_room",
@@ -89,6 +127,12 @@ export const ROOMS: readonly SimulatedRoom[] = [
     battery: 92,
     rssi: -66,
     gaps: [{ from: 3 * DAY, to: 2.8 * DAY }],
+    heating: { temperature: 21.9, target: 22, valve: 35 },
+    lights: [
+      { name: "Reading lamp", on: false },
+      { name: "Ceiling", on: true, brightness: 60 },
+      { name: "Shelf", on: null },
+    ],
   },
   {
     id: 7,
@@ -191,10 +235,99 @@ function latestReading(room: SimulatedRoom, now: number): Reading | null {
   };
 }
 
+function lastMessage({ silentFor }: { silentFor?: number }, now: number): number {
+  return silentFor === undefined ? Math.floor(now / MINUTE) * MINUTE : START - silentFor;
+}
+
+function lightOf(light: SimulatedLight, now: number): Light {
+  const time = lastMessage(light, now);
+  return {
+    name: light.name,
+    measured_at: iso(time),
+    reachable: light.on !== null,
+    on: light.on,
+    brightness: (light.on && light.brightness) || null,
+    status: now - time >= 10 * MINUTE ? "silent" : "ok",
+  };
+}
+
+function heatingOf({ heating }: SimulatedRoom, now: number): Heating | null {
+  if (!heating) return null;
+  const time = lastMessage(heating, now);
+  return {
+    measured_at: iso(time),
+    temperature: heating.temperature,
+    target_temperature: heating.target,
+    valve_position: heating.valve,
+    status: now - time >= 10 * MINUTE ? "silent" : "ok",
+  };
+}
+
 function statusOf(room: SimulatedRoom, latest: Reading | null, now: number): RoomStatus {
   if (room.suspicious) return "suspicious";
   if (!latest) return "no_data";
   return now - Date.parse(latest.measured_at) >= 10 * MINUTE ? "silent" : "ok";
+}
+
+const saturation = (temperature: number) =>
+  6.1094 * Math.exp((17.625 * temperature) / (243.04 + temperature));
+
+/**
+ * The same calculation as in the server, see docs/decisions/0011-mould-risk.md. The app itself never
+ * calculates this.
+ */
+export function climateOf(
+  latest: { temperature: number; humidity: number } | null,
+  hours: { temperature: number; humidity: number }[] | null,
+): Climate {
+  const pressure = (one: { temperature: number; humidity: number }) =>
+    (one.humidity / 100) * saturation(one.temperature);
+  const climate: Climate = {
+    dew_point: null,
+    absolute_humidity: null,
+    known_hours: hours?.length ?? null,
+    damp_hours: null,
+    surface_humidity: null,
+    mould_risk: null,
+  };
+  if (latest) {
+    climate.absolute_humidity = round((216.679 * pressure(latest)) / (latest.temperature + 273.15));
+    const logarithm = Math.log(pressure(latest) / 6.1094);
+    if (latest.humidity > 0) {
+      climate.dew_point = round((243.04 * logarithm) / (17.625 - logarithm));
+    }
+  }
+  if (hours && hours.length >= 12) {
+    const surfaces = hours.map((one) => {
+      const spot = one.temperature - 0.3 * Math.max(one.temperature - 5, 0);
+      return Math.min((100 * pressure(one)) / saturation(spot), 100);
+    });
+    const average = Math.round(mean(surfaces));
+    const damp = surfaces.filter((surface) => Math.round(surface) >= 80).length;
+    climate.surface_humidity = average;
+    climate.damp_hours = damp;
+    climate.mould_risk =
+      average >= 80 || damp >= 12 ? "high" : average >= 70 || damp >= 6 ? "medium" : "low";
+  }
+  return climate;
+}
+
+/** The averages of each hour of the last day with readings. Every fifth minute is enough here. */
+function lastDay(room: SimulatedRoom, now: number) {
+  const hours = [];
+  for (let end = now; end > now - DAY; end -= HOUR) {
+    const values = [];
+    for (let time = end; time > end - HOUR; time -= 5 * MINUTE) {
+      if (hasReading(room, time)) values.push(valuesAt(room, time));
+    }
+    if (values.length) {
+      hours.push({
+        temperature: mean(values.map((one) => one.temperature)),
+        humidity: mean(values.map((one) => one.humidity)),
+      });
+    }
+  }
+  return hours;
 }
 
 export function iso(time: number): string {
@@ -204,11 +337,16 @@ export function iso(time: number): string {
 export function simulatedRooms(rooms: readonly SimulatedRoom[], now: number): Room[] {
   return rooms.map((room) => {
     const latest = latestReading(room, now);
+    const status = statusOf(room, latest, now);
     return {
       id: room.id,
       name: room.name,
-      status: statusOf(room, latest, now),
+      status,
+      had_sensor: !room.empty,
       latest,
+      climate: climateOf(latest, status === "ok" ? lastDay(room, now) : null),
+      heating: heatingOf(room, now),
+      lights: (room.lights ?? []).map((light) => lightOf(light, now)),
       limits: room.limits ?? LIMITS,
       open_ticket: null,
     };
@@ -243,10 +381,11 @@ export function simulatedHistory(room: SimulatedRoom, range: HistoryRange, now: 
   return { range, from: iso(from), to: iso(to), step_seconds: seconds, points };
 }
 
+const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+
 function spread(values: number[]) {
-  const sum = values.reduce((total, value) => total + value, 0);
   return {
-    average: round(sum / values.length),
+    average: round(mean(values)),
     min: round(Math.min(...values)),
     max: round(Math.max(...values)),
   };

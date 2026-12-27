@@ -159,7 +159,7 @@ class Publisher:
                 delay = self._retry_delay
 
     async def _open_connection(self) -> socket.socket:
-        if not self._settings.is_socket:  # only the simulation uses a network
+        if not self._settings.is_socket:  # the collectors in containers use a network
             return await asyncio.to_thread(
                 socket.create_connection, (self._settings.address, PORT), CONNECT_TIMEOUT
             )

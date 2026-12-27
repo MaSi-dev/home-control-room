@@ -47,8 +47,7 @@ for (const [name, person, path, title] of PAGES) {
   });
 }
 
-test("axe finds nothing in dialogs and errors", async ({ page, openAs, mock, expectProblem }) => {
-  expectProblem(/503 /);
+test("axe finds nothing in a dialog with errors", async ({ page, openAs }) => {
   await openAs("admin", "/#/users");
   await page.emulateMedia({ reducedMotion: "reduce" });
   for (const colorScheme of ["light", "dark"] as const) {
@@ -59,7 +58,11 @@ test("axe finds nothing in dialogs and errors", async ({ page, openAs, mock, exp
     expect(await violations(page), colorScheme).toEqual([]);
     await page.keyboard.press("Escape");
   }
-  await page.goto("/#/rooms/3");
+});
+
+test("axe finds nothing in errors of limits and comments", async ({ page, openAs }) => {
+  await openAs("admin", "/#/rooms/3");
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.getByRole("button", { name: "Change limits" }).click();
   await page.getByLabel("Open a ticket above (%)").fill("x");
   await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
@@ -69,6 +72,24 @@ test("axe finds nothing in dialogs and errors", async ({ page, openAs, mock, exp
   await page.getByRole("button", { name: "Add comment" }).click();
   await expect(page.locator(".field-error")).toHaveCount(1);
   expect(await violations(page), "comment").toEqual([]);
+});
+
+test("axe finds nothing while a ticket is reopened", async ({ page, openAs }) => {
+  await openAs("admin", "/#/tickets/55");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("button", { name: "Reopen the ticket" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Reopen" }).click();
+  await expect(page.getByRole("dialog").locator(".field-error")).toHaveCount(1);
+  expect(await violations(page), "reopen").toEqual([]);
+  await page.getByLabel("Reason").fill("Still damp");
+  await page.getByRole("dialog").getByRole("button", { name: "Reopen" }).click();
+  await expect(page.getByText("counts from the reopening")).toBeVisible();
+  expect(await violations(page), "reopened").toEqual([]);
+});
+
+test("axe finds nothing when a page cannot load", async ({ page, openAs, mock, expectProblem }) => {
+  expectProblem(/503 /);
+  await openAs("admin");
   mock.failure = "unavailable";
   await page.goto("/#/audit");
   await expect(page.getByRole("alert")).toBeVisible();
