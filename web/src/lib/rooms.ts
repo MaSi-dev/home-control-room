@@ -1,4 +1,4 @@
-import type { MouldRisk, Reading, Room, RoomStatus } from "../api/types.ts";
+import type { HeatingStatus, MouldRisk, Reading, Room, RoomStatus } from "../api/types.ts";
 import type { Dictionary } from "../i18n/en.ts";
 
 /** Below this, the battery should be changed soon. */
@@ -26,7 +26,7 @@ export type Issue = "suspicious" | "no_data" | "silent" | "too_humid" | "ticket"
 const SILENT_AFTER = 10 * 60_000;
 
 /** `now` is always the time of the server. */
-export function isFresh(reading: Reading | null, now: number): boolean {
+export function isFresh(reading: Pick<Reading, "measured_at"> | null, now: number): boolean {
   return reading !== null && now - Date.parse(reading.measured_at) < SILENT_AFTER;
 }
 
@@ -35,11 +35,24 @@ export function statusOf(room: Room, now: number): RoomStatus {
   return room.status === "ok" && !isFresh(room.latest, now) ? "silent" : room.status;
 }
 
+/** Null: this room has no thermostat that we know. */
+export function heatingStatusOf({ heating }: Room, now: number): HeatingStatus | null {
+  if (!heating) return null;
+  return heating.status === "ok" && !isFresh(heating, now) ? "silent" : heating.status;
+}
+
+/** There has never been a humidity sensor in this room, and this is no fault. */
+export function hasOnlyHeating(room: Room): boolean {
+  return !room.had_sensor && room.heating !== null;
+}
+
 /** Everything that needs attention, the most important first. */
 export function issuesOf(room: Room, now: number): Issue[] {
   const issues: Issue[] = [];
   const status = statusOf(room, now);
-  if (status !== "ok") issues.push(status);
+  if (status !== "ok" && !(hasOnlyHeating(room) && heatingStatusOf(room, now) === "ok")) {
+    issues.push(status);
+  }
   if (isTooHumid(room, now)) issues.push("too_humid");
   if (room.open_ticket) issues.push("ticket");
   if (room.latest && room.latest.battery <= LOW_BATTERY) issues.push("low_battery");

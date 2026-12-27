@@ -5,7 +5,7 @@ from decimal import Decimal
 import psycopg
 import pytest
 
-from home_control_room.server.readings import Reading, Rejection, WrongTimes
+from home_control_room.server.readings import HeatingReading, Reading, Rejection, WrongTimes
 from home_control_room.server.store import ReadingStore
 
 START = datetime(2030, 1, 1, tzinfo=UTC)
@@ -47,6 +47,64 @@ def test_first_reading_creates_the_room(save, worker_db):
     ).fetchall()
     assert len(rows) == 4
     assert rows[0] == ("Küche", START, Decimal("-5.3"), Decimal("49.9"), 87, -61)
+
+
+def sensors(connection):
+    return dict(connection.execute("SELECT name, had_sensor FROM rooms").fetchall())
+
+
+def test_a_room_remembers_that_it_had_a_sensor(save, worker_db):
+    save([heating(0), heating(0, room="attic"), heating(0, room="hall")])
+    assert sensors(worker_db) == {"bedroom": False, "attic": False, "hall": False}
+    save([Rejection("attic", START), reading(0, room="cellar"), heating(1)])
+    save([reading(0)])
+    assert sensors(worker_db) == {"bedroom": True, "attic": True, "cellar": True, "hall": False}
+
+
+def test_the_sensor_of_a_room_is_noted_together_with_the_reading(save, worker_db):
+    save([heating(0)])
+    with pytest.raises(psycopg.errors.CheckViolation):
+        save([reading(0, temperature=101)])
+    assert sensors(worker_db) == {"bedroom": False}
+
+
+def test_a_room_with_a_sensor_is_not_changed_again(save, worker_db):
+    save([reading(0)])
+    version = "SELECT xmin, ctid FROM rooms"
+    before = worker_db.execute(version).fetchone()
+    save([reading(1), heating(1)])
+    assert count(worker_db) == 2
+    assert worker_db.execute(version).fetchone() == before
+
+
+def test_the_first_reading_of_a_sensor_does_not_wait_for_a_lock(save, worker_db, owner):
+    save([heating(0), heating(0, room="attic")])
+    worker_db.execute("SET lock_timeout = '100ms'")
+    with owner.transaction():
+        owner.execute("SELECT FROM rooms WHERE name = 'bedroom' FOR NO KEY UPDATE")
+        save([reading(0), reading(0, room="attic"), reading(0, room="hall")])
+    assert count(worker_db) == 3
+    assert sensors(worker_db) == {"bedroom": False, "attic": True, "hall": True}
+    save([reading(1)])
+    assert sensors(worker_db) == {"bedroom": True, "attic": True, "hall": True}
+
+
+def test_the_only_message_of_a_sensor_is_noted_after_a_lock(store, save, worker_db, owner):
+    save([heating(0), heating(0, room="attic"), heating(0, room="hall")])
+    owner.execute("UPDATE rooms SET last_rejected_at = %s WHERE name = 'attic'", [START])
+    worker_db.execute("SET lock_timeout = '100ms'")
+    with owner.transaction():
+        owner.execute("SELECT FROM rooms WHERE name = 'bedroom' FOR NO KEY UPDATE")
+        save([reading(0)])
+        assert len(store.rooms()) == 3  # this does not wait either
+        assert sensors(worker_db) == {"bedroom": False, "attic": True, "hall": False}
+        # Until it is noted, the reading is the only sign of the sensor.
+        owner.execute("UPDATE rooms SET humidity_checked_until = %s", [START + timedelta(days=99)])
+    assert store.delete_older_than(START + timedelta(minutes=1)) == 3  # only the heating
+    assert count(worker_db) == 1
+    store.rooms()
+    assert sensors(worker_db) == {"bedroom": True, "attic": True, "hall": False}
+    assert store.delete_older_than(START + timedelta(minutes=1)) == 1
 
 
 def test_same_reading_is_stored_once_and_the_first_one_wins(save, worker_db):
@@ -233,3 +291,144 @@ def test_deleting_uses_the_primary_key(save, owner):
     text = "\n".join(line for (line,) in plan)
     assert "readings_pkey" in text
     assert "Seq Scan on readings" not in text
+
+
+# Heating
+
+
+def heating(minute, room="bedroom", temperature=19.5, position=35):
+    return HeatingReading(room, START + timedelta(minutes=minute), temperature, 21.0, position)
+
+
+def heating_rows(connection):
+    return connection.execute(
+        "SELECT name, measured_at, temperature::float8, target_temperature::float8, "
+        "valve_position, clock_was_wrong FROM heating_readings JOIN rooms ON rooms.id = room_id "
+        "ORDER BY name, measured_at"
+    ).fetchall()
+
+
+def test_heating_shares_the_rooms_with_the_sensors(save, worker_db):
+    save([reading(0), heating(0), heating(0, room="attic", position=None)])
+    assert heating_rows(worker_db) == [
+        ("attic", START, 19.5, 21.0, None, False),
+        ("bedroom", START, 19.5, 21.0, 35, False),
+    ]
+    assert worker_db.execute("SELECT count(*) FROM rooms").fetchone() == (2,)
+    assert count(worker_db) == 1
+
+
+def test_the_same_heating_is_stored_once(save, worker_db):
+    save([heating(0), heating(0, temperature=5)])
+    save([heating(0, temperature=6)])
+    assert [row[2] for row in heating_rows(worker_db)] == [19.5]
+
+
+@pytest.mark.parametrize("position", [35, None])
+@pytest.mark.parametrize("minute", [-60, 60])
+def test_the_same_heating_again_never_removes_the_mark(save, worker_db, minute, position):
+    """Also if it comes when that time is there. The database rounds the values."""
+    message = heating(0, temperature=20.123, position=position)
+    save([message])
+    worker_db.execute("UPDATE heating_readings SET clock_was_wrong = true")
+    save([message, message], minute=minute)
+    save([message], minute=minute, wrong_times=WrongTimes(START - timedelta(days=1)))
+    assert [row[2:] for row in heating_rows(worker_db)] == [(20.1, 21.0, position, True)]
+
+
+@pytest.mark.parametrize(
+    "change", [{"temperature": 21.5}, {"target_temperature": 20.0}, {"valve_position": None}]
+)
+def test_only_heating_that_can_be_real_replaces_a_marked_one(save, worker_db, change):
+    save([heating(0)])
+    worker_db.execute("UPDATE heating_readings SET clock_was_wrong = true")
+    other = dataclasses.replace(heating(0), **change)
+    save([other], minute=-0.01)
+    assert [row[-1] for row in heating_rows(worker_db)] == [True]
+    save([other], minute=0)
+    assert [row[-1] for row in heating_rows(worker_db)] == [False]
+
+
+def test_real_heating_also_replaces_what_is_not_marked_yet(store, save, worker_db):
+    """The marking failed, and in the meantime the wrong time has come. What was stored since the
+    clock can be trusted keeps its value and gets no mark, also if the marking works much later."""
+    wrong = [heating(minute) for minute in (0, 2, 7, 8)]
+    save(wrong)
+    wrong_times = WrongTimes(START)
+    real = [
+        heating(0, temperature=1.0),  # the one before was right, and it was the first one
+        heating(2, temperature=1.0, position=None),
+        heating(7, temperature=1.0),
+        heating(9),
+    ]
+    save([*real, *wrong], minute=9, wrong_times=wrong_times)
+    save([heating(7, temperature=2.0)], minute=9, wrong_times=wrong_times)  # the first one wins
+    assert list(wrong_times.heating.values()) == real[1:]  # and not what was there before
+    save([reading(8)], minute=9, wrong_times=wrong_times)  # this is something else
+    assert store.forget_wrong_times(wrong_times) == 1
+    assert [(row[2], row[-1]) for row in heating_rows(worker_db)] == [
+        (19.5, False), (1.0, False), (1.0, False), (19.5, True), (19.5, False),
+    ]  # fmt: skip
+
+
+def test_real_heating_replaces_a_marked_one(save, worker_db):
+    save([heating(0, temperature=1), heating(1, temperature=2)])
+    worker_db.execute("UPDATE heating_readings SET clock_was_wrong = true")
+    save([heating(0)])
+    assert [row[2:] for row in heating_rows(worker_db)] == [
+        (19.5, 21.0, 35, False),
+        (2.0, 21.0, 35, True),
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"valve_position": -1},
+        {"valve_position": 101},
+        {"target_temperature": 4.9},
+        {"target_temperature": 30.1},
+    ],
+)
+def test_the_database_refuses_impossible_heating(save, worker_db, change):
+    with pytest.raises(psycopg.errors.CheckViolation):
+        save([reading(0), dataclasses.replace(heating(0), **change)])
+    assert count(worker_db) == 0
+
+
+def test_the_database_accepts_every_target_that_is_possible(save, worker_db):
+    targets = [5, 30, None]
+    save([dataclasses.replace(heating(n), target_temperature=t) for n, t in enumerate(targets)])
+    assert [row[3] for row in heating_rows(worker_db)] == targets
+
+
+def test_old_heating_is_deleted_in_batches_also_without_a_humidity_check(store, save, worker_db):
+    rooms = ("bedroom", "attic")
+    save([kind(minute, room) for minute in range(10) for room in rooms
+                for kind in (reading, heating)])  # fmt: skip
+    worker_db.execute("UPDATE rooms SET humidity_checked_until = %s", [START])
+    limit = START + timedelta(minutes=5)
+    numbers = []
+    while deleted := store.delete_older_than(limit, batch=2):
+        numbers.append(deleted)
+    assert numbers == [4, 4, 2]
+    assert min(row[1] for row in heating_rows(worker_db)) == limit
+    assert len(heating_rows(worker_db)) == 10
+    assert count(worker_db) == 20  # the readings of the sensors wait for their check
+
+
+def test_heating_from_the_future_is_marked(store, save, worker_db):
+    """Also in the next 5 minutes, because its clock is never a little ahead of ours."""
+    save([heating(minute) for minute in (-1, 0, 1, 500_000)])
+    assert store.forget_wrong_times(WrongTimes(START)) == 2
+    assert [row[-1] for row in heating_rows(worker_db)] == [False, False, True, True]
+    assert store.forget_wrong_times(WrongTimes(START)) == 0
+
+
+def test_heating_and_readings_are_marked_together(store, save, worker_db, owner):
+    save([reading(60), heating(60)])
+    owner.execute("REVOKE UPDATE (clock_was_wrong) ON heating_readings FROM hcr_worker")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        store.forget_wrong_times(WrongTimes(START))
+    wrong = "SELECT count(*) FROM readings WHERE clock_was_wrong"
+    assert worker_db.execute(wrong).fetchone() == (0,)

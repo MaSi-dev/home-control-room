@@ -5,7 +5,7 @@ set -eu
 # Mosquitto warns if these files belong to somebody else or if others can read them.
 umask 077
 cp /config/acl /tmp/acl
-for user in collector worker; do
+for user in collector bosch worker; do
     echo "$user:$(cat "/run/secrets/mqtt_${user}_password")"
 done >/tmp/passwords
 # Replaces the passwords by hashes.

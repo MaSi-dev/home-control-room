@@ -32,7 +32,8 @@ deploy/server.sh demo-stop    # removes it again, with its data
 It prints the address, http://127.0.0.1:8081, and the logins. Use Chrome, Edge or Firefox:
 Safari [does not keep the login](#web-app-on-the-server) there. The bedroom is suspicious, because
 the demo also [imitates its sensor](#imitated-sensors). The bathroom has an open
-[ticket](#humidity-tickets), because it is too humid after a shower.
+[ticket](#humidity-tickets), because it is too humid after a shower. The heating values come from an
+invented [Bosch controller](#heating-with-a-bosch-controller).
 
 ## Read real sensors
 
@@ -304,6 +305,7 @@ The server stores the readings. It runs in containers:
 | `worker` | writes them to the database, opens and closes [tickets](#humidity-tickets), and deletes old readings |
 | `caddy` | takes the connections of the browsers with HTTPS and passes them on to `api` |
 | `api` | logins, the web API and the [web app](#web-app-on-the-server) |
+| `bosch` | reads the thermostats of a [Bosch controller](#heating-with-a-bosch-controller). It exists only after you have paired it |
 | `db` | the database, PostgreSQL |
 | `migrate` | brings the tables up to date after an update, then ends |
 
@@ -426,10 +428,10 @@ yourself out.**
 
 ### Backup and restore
 
-A **backup** contains all readings, room names, limits, tickets with their comments, users and the
-audit log. Passwords are only in it as hashes. Sessions, network addresses and the key of the
-[certificate](#certificate) are not in it. Copy it to another place, because the SD card can fail. Old
-backups are not deleted.
+A **backup** contains all readings and heating values, room names, limits, tickets with their comments,
+users and the audit log. Passwords are only in it as hashes. Sessions, network addresses, the key of the
+[certificate](#certificate) and the pairing with a Bosch controller are not in it. Copy it to another place,
+because the SD card can fail. Old backups are not deleted.
 
 **Keep backups as safe as the Pi itself.** Whoever can read one sees all data. Whoever can change one
 can change the data, for example add an admin, and you would not notice it after a restore. But a backup
@@ -571,12 +573,72 @@ the absolute humidity.
 A new sensor needs readings from 12 hours first. A silent or suspicious sensor has no estimate. The risk
 opens no tickets. The formulas and sources are in [decision 0011](docs/decisions/0011-mould-risk.md).
 
+### Heating with a Bosch controller
+
+If you have a Bosch Smart Home Controller, the web app can also show what its thermostats report: the
+temperature, the target temperature and how far the valve is open. **It only reads.** It cannot change your
+heating. Without a controller, you need nothing from this section.
+
+Before you start:
+
+- Read the [terms of Bosch](https://github.com/BoschSmartHome/bosch-shc-api-docs#terms-and-conditions).
+  They allow only private use, and contain a clause about apps.
+- You need the system password that you chose in the Bosch app, the IP address of the controller, and its
+  label with the ID. In your router, set that the controller always gets the same address.
+- The key that this creates could also change devices, because Bosch has no key that can only read. Only our
+  program limits itself. So nobody else may get this key.
+
+Then, on the Pi:
+
+1. Update the server: `deploy/server.sh install`
+2. Start the pairing in a terminal, and go to the controller:
+
+   ```sh
+   deploy/server.sh pair-bosch
+   ```
+
+3. Enter the address. Press the button on the controller when the program says so: briefly on a Controller
+   II, or until the lights flash on the first controller. Then press Enter at once.
+4. Compare the ID with the label of your controller. Only answer `y` if they are the same.
+5. Type the system password. You cannot see it, and it is not saved.
+6. Choose a name for each room. Use the same name as for its humidity sensor, so that the web app shows both
+   together. A minus sign leaves a room out.
+
+If the program says that this may be a wrong controller, nothing was sent. Do not try to go around this
+check. The controller could be somebody else's, or it could have a certificate that we do not know yet.
+
+| Task | Command |
+|---|---|
+| Choose the rooms again, or change the address | `deploy/server.sh pair-bosch`, and keep the pairing |
+| Is it running? | `deploy/server.sh status` |
+| Messages of this program, without values | `sudo docker logs -f home-control-room-bosch-1` |
+| Stop it and delete the key | `deploy/server.sh unpair-bosch` |
+
+If you make a new pairing and stop before you have chosen the rooms, no values are collected until you run
+the command again. A room that only has heating and gets another name, or is left out, is shown as silent
+for 7 days. Then it disappears from the overview.
+
+After `unpair-bosch`, **also remove the client in the Bosch app**, under Management > Mobile devices. The
+command shows its name, which starts with `oss_home_control_room_`. Do the same at once if somebody else may
+have the key. Values that are already stored stay until they are too old. `uninstall --delete-data` removes
+the pairing too, and `uninstall` alone keeps it.
+
+An update also brings a new version of this program. If it does not run, the update still works, and the
+script says what is wrong. The rest of the server does not need it.
+
+The key and the address are in `/etc/home-control-room/bosch/`. Only the administrator and this container can
+read them. They are not in a backup of the database, so on a new Pi, pair again.
+
+The heating never opens a ticket and does not change the mould risk. The thermostat is close to the
+radiator, so it can show another temperature than the sensor. The reasons are in
+[decision 0012](docs/decisions/0012-bosch.md).
+
 ### How long data is kept
 
 | Data | Kept |
 |---|---|
-| Readings in the database | 365 days. Change `READINGS_RETENTION_DAYS` in `.env`, at least 31 |
-| Readings that wait in the broker while the database is down | until they are stored, up to 50 000. That is 3 days for 10 sensors |
+| Readings and heating values in the database | 365 days. Change `READINGS_RETENTION_DAYS` in `.env`, at least 31 |
+| Readings that wait in the broker while the database is down | until they are stored, up to 50 000. That is 3 days for 10 sensors, or 2 with the heating of 7 rooms |
 | Readings that wait in the collector while the broker is down | up to 6000. That is 10 hours for 10 sensors |
 | Sessions of the web app | 7 days without use, 30 days at most |
 | Network addresses of failed logins | about 15 minutes |
@@ -584,10 +646,10 @@ opens no tickets. The formulas and sources are in [decision 0011](docs/decisions
 | Log of each container, without readings | the last 15 MB |
 | Backups | until you delete them |
 
-With 10 sensors, a year of readings needs about 500 MB. Old readings are deleted once a day, but
-only if the clock of the Pi was not set during the last hour. Otherwise a wrong clock could
-delete all of them. A room also keeps them as long as its humidity could not be checked. The log of
-the worker then says so once a day.
+With 10 sensors, a year of readings needs about 500 MB, and the heating of 7 rooms about 370 MB. Old
+readings are deleted once a day, but only if the clock of the Pi was not set during the last hour.
+Otherwise a wrong clock could delete all of them. A room also keeps them as long as its humidity could
+not be checked. The log of the worker then says so once a day.
 
 ### Uninstall
 
@@ -727,7 +789,11 @@ tests/deploy/in_throwaway_system.sh test_update.sh old-port
 tests/deploy/in_throwaway_system.sh test_https.sh network
 tests/deploy/in_throwaway_system.sh test_https.sh authority
 tests/deploy/in_throwaway_system.sh test_browsers.sh
+tests/deploy/in_throwaway_system.sh test_bosch.sh
 ```
+
+[test_bosch.sh](tests/deploy/test_bosch.sh) pairs the server with an invented Bosch controller, which the
+demo and the other tests use too.
 
 A new table in the database needs a decision: is its content part of a backup? Add it to one of the two
 lists in [backup.py](src/home_control_room/server/backup.py), with the number of its migration. A test

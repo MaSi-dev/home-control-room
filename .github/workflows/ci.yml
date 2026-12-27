@@ -96,6 +96,7 @@ jobs:
           - test_https.sh network
           - test_https.sh authority
           - test_browsers.sh
+          - test_bosch.sh
           - test_update.sh updates
           - test_update.sh restores
           - test_update.sh interruptions

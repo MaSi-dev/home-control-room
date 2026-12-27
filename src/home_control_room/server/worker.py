@@ -31,7 +31,9 @@ import psycopg
 from paho.mqtt.client import Client, MQTTMessage, error_string
 
 from home_control_room.mqtt import (
+    ALL_HEATING,
     ALL_READINGS,
+    HEATING,
     REJECTED,
     BrokerSettings,
     SettingsError,
@@ -42,10 +44,12 @@ from home_control_room.server.database import connection_options
 from home_control_room.server.readings import (
     MAX_FUTURE,
     InvalidMessage,
+    Message,
     Reading,
     Rejection,
     WrongTimes,
     parse,
+    parse_heating,
     parse_rejection,
     problem_with_time,
 )
@@ -256,7 +260,7 @@ class Worker:
             if reason.is_failure:
                 self._refusal = reason
             else:
-                client.subscribe(ALL_READINGS, qos=1)
+                client.subscribe([(ALL_READINGS, 1), (ALL_HEATING, 1)])
 
         def on_subscribe(client, userdata, message_id, reasons, properties) -> None:
             if any(reason.is_failure for reason in reasons):
@@ -310,9 +314,8 @@ class Worker:
         """
         contents = []
         for message in messages:
-            read = parse_rejection if message.topic.endswith(REJECTED) else parse
             try:
-                content = read(message.payload)
+                content = _parser(message.topic)(message.payload)
             except InvalidMessage as error:
                 logger.warning("skipping an invalid message: %s", error)
                 continue
@@ -333,9 +336,7 @@ class Worker:
         except (psycopg.DataError, psycopg.IntegrityError):
             self._save_one_by_one(store, valid, moment)
 
-    def _save_one_by_one(
-        self, store: ReadingStore, valid: list[Reading | Rejection], moment: Moment
-    ) -> None:
+    def _save_one_by_one(self, store: ReadingStore, valid: list[Message], moment: Moment) -> None:
         for message in valid:
             try:
                 self._save_all(store, [message], moment)
@@ -343,9 +344,7 @@ class Worker:
                 # The full text would contain the reading.
                 logger.warning("the database refused a message: %s", type(error).__name__)
 
-    def _save_all(
-        self, store: ReadingStore, valid: list[Reading | Rejection], moment: Moment
-    ) -> None:
+    def _save_all(self, store: ReadingStore, valid: list[Message], moment: Moment) -> None:
         store.save(valid, now=moment.utc, wrong_times=self._wrong_times)
         if self._uncorrected(moment) is None:
             return
@@ -460,7 +459,13 @@ class Worker:
             logger.error("cannot check the humidity of %s: %s", what, type(error).__name__)
 
 
-def _hides_later_ones(content: Reading | Rejection, moment: Moment) -> bool:
+def _parser(topic: str) -> Callable[[bytes], Message]:
+    if topic.startswith(HEATING):
+        return parse_heating
+    return parse_rejection if topic.endswith(REJECTED) else parse
+
+
+def _hides_later_ones(content: Message, moment: Moment) -> bool:
     return isinstance(content, Rejection) and content.rejected_at > moment.utc + MAX_FUTURE
 
 

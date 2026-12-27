@@ -95,6 +95,7 @@ for (const [language, allFine, neutral] of [
     mock.rooms = mock.rooms.filter((room) => ["living_room", "kitchen"].includes(room.name));
     const kitchen = mock.room("kitchen");
     kitchen.humidity = 45;
+    kitchen.heating = { temperature: 20.4, target: 21, valve: 40 }; // not silent
     await openAs("resident");
     const title = page.getByRole("heading", { level: 1 });
     await expect(title).toHaveText(allFine);
@@ -180,7 +181,7 @@ test("the room explains the estimate and gives honest advice", async ({ page, op
   await expect(panel(page)).toContainText(
     /Does airing help\?Only if the air outside contains less water.*The app does not know/,
   );
-  const facts = page.locator(".facts");
+  const facts = page.locator(".facts").first();
   await expect(facts).toContainText(/Dew point\d\d\.\d°C/);
   await expect(facts).toContainText(/Absolute humidity\d\d\.\d\sg\/m³/);
 
@@ -208,7 +209,7 @@ test("says why there is no estimate", async ({ page, mock, openAs }) => {
     await expect(panel(page)).toContainText(
       /Mould risk: not known.*no current and reliable readings/,
     );
-    await expect(page.locator(".facts")).toContainText("Dew point"); // of the last reading
+    await expect(page.locator(".facts").first()).toContainText("Dew point"); // of the last reading
   }
   await page.goto("/#/rooms/6"); // never had a reading
   await expect(page.getByText("There is no reading from this room yet.")).toBeVisible();

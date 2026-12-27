@@ -25,12 +25,16 @@ from home_control_room.server.database import connection_options
 
 _READ_ROOMS = (
     "SELECT id, name, created_at, last_rejected_at, humidity_open_above, humidity_close_below,"
-    " humidity_minutes, humidity_checked_until, humidity_reset_at, humidity_paused_until"
-    " FROM rooms LIMIT 1"
+    " humidity_minutes, humidity_checked_until, humidity_reset_at, humidity_paused_until,"
+    " had_sensor FROM rooms LIMIT 1"
 )
 _READ_READINGS = (
     "SELECT room_id, measured_at, temperature, humidity, battery, rssi, clock_was_wrong"
     " FROM readings LIMIT 1"
+)
+_READ_HEATING = (
+    "SELECT room_id, measured_at, temperature, target_temperature, valve_position, clock_was_wrong"
+    " FROM heating_readings LIMIT 1"
 )
 _READ_TICKETS = (
     "SELECT id, number, room_id, status, priority, assignee_id, opened_at, closed_at, version,"
@@ -64,6 +68,7 @@ PROGRAMS = {
         " SELECT now(), id, 'self.test', username, '{}' FROM users WHERE false",
         _READ_ROOMS,
         _READ_READINGS,
+        _READ_HEATING,
         _READ_TICKETS,
         "SELECT id, username, display_name, role, active, password_hash, password_changed_at,"
         " must_change_password, created_at, last_login_at FROM users LIMIT 1",
@@ -75,7 +80,7 @@ PROGRAMS = {
     "worker": (
         "INSERT INTO rooms (name) SELECT name FROM rooms WHERE false",
         "UPDATE rooms SET last_rejected_at = now(), humidity_checked_until = now(),"
-        " humidity_reset_at = now(), humidity_paused_until = now()"
+        " humidity_reset_at = now(), humidity_paused_until = now(), had_sensor = true"
         " WHERE false",
         # No real reading is so old, see readings.py.
         "INSERT INTO readings (room_id, measured_at, temperature, humidity, battery, rssi)"
@@ -83,6 +88,13 @@ PROGRAMS = {
         "UPDATE readings SET clock_was_wrong = true"
         " WHERE room_id = (SELECT min(id) FROM rooms) AND measured_at = '2000-01-01 00:00Z'",
         "DELETE FROM readings"
+        " WHERE room_id = (SELECT min(id) FROM rooms) AND measured_at = '2000-01-01 00:00Z'",
+        "INSERT INTO heating_readings"
+        " (room_id, measured_at, temperature, target_temperature, valve_position)"
+        " SELECT min(id), '2000-01-01 00:00Z', 20, 21, 50 FROM rooms HAVING count(*) > 0",
+        "UPDATE heating_readings SET clock_was_wrong = true"
+        " WHERE room_id = (SELECT min(id) FROM rooms) AND measured_at = '2000-01-01 00:00Z'",
+        "DELETE FROM heating_readings"
         " WHERE room_id = (SELECT min(id) FROM rooms) AND measured_at = '2000-01-01 00:00Z'",
         "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes,"
         " highest_humidity) SELECT id, now(), now(), 65, 60, 30, 70 FROM rooms WHERE false",
@@ -94,6 +106,7 @@ PROGRAMS = {
         " SELECT now(), 'self.test', number, '{}' FROM tickets WHERE false",
         _READ_ROOMS,
         _READ_READINGS,
+        _READ_HEATING,
         _READ_TICKETS,
     ),
 }

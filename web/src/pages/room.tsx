@@ -1,12 +1,30 @@
 import { useEffect, useState } from "preact/hooks";
 import { ApiError } from "../api/client.ts";
-import type { Climate, History, HistoryRange, MouldRisk, Reading, Room } from "../api/types.ts";
+import type {
+  Climate,
+  Heating,
+  HeatingStatus,
+  History,
+  HistoryRange,
+  MouldRisk,
+  Reading,
+  Room,
+} from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
 import { type Summary, tableRows } from "../lib/chart.ts";
 import { useNow } from "../lib/clock.ts";
 import type { Measure } from "../lib/format.ts";
 import { usePolling } from "../lib/poll.ts";
-import { isFresh, isTooHumid, mouldRiskOf, roomName, signalOf, statusOf } from "../lib/rooms.ts";
+import {
+  hasOnlyHeating,
+  heatingStatusOf,
+  isFresh,
+  isTooHumid,
+  mouldRiskOf,
+  roomName,
+  signalOf,
+  statusOf,
+} from "../lib/rooms.ts";
 import { href, RANGES, replaceRoute } from "../lib/router.ts";
 import { useStore } from "../lib/store.ts";
 import {
@@ -58,15 +76,16 @@ export function RoomPage(props: { id: number; range: HistoryRange; admin: boolea
   const name = roomName(room.name, t.roomNames);
   const now = serverNow(state, Math.max(clock, state.receivedAt));
   const old = isOld(state, clock);
-  const { latest, climate } = room;
+  const { latest, climate, heating } = room;
   const status = statusOf(room, now);
-  const help = t.statusHelp[status];
+  const onlyHeating = hasOnlyHeating(room);
+  const help = onlyHeating ? t.heating.only : t.statusHelp[status];
   return (
     <>
       {back}
       <header class="page-head">
         <PageTitle name={t.room.title}>{name}</PageTitle>
-        <SensorStatus status={status} old={old} />
+        {!onlyHeating && <SensorStatus status={status} old={old} />}
       </header>
       {help && !old && <p class={`explain ${status}`}>{help}</p>}
       {room.open_ticket && (
@@ -125,6 +144,9 @@ export function RoomPage(props: { id: number; range: HistoryRange; admin: boolea
           />
         </>
       )}
+      {heating && (
+        <HeatingPanel heating={heating} status={heatingStatusOf(room, now)} old={old} now={now} />
+      )}
       <Limits room={room} name={name} admin={admin} />
     </>
   );
@@ -176,6 +198,54 @@ function MouldPanel({ risk, climate, current, humidNow }: MouldProps) {
           <p>{t.mould.advice.airing}</p>
         </>
       )}
+    </section>
+  );
+}
+
+interface HeatingProps {
+  heating: Heating;
+  status: HeatingStatus | null;
+  /** Whether the whole page is old, because the server does not answer. */
+  old: boolean;
+  now: number;
+}
+
+/** Only text: this app cannot change the heating, so nothing here may look like a control. */
+function HeatingPanel({ heating, status, old, now }: HeatingProps) {
+  const { t, format } = useLanguage();
+  const target = heating.target_temperature;
+  const valve = heating.valve_position;
+  return (
+    <section class="panel heating-panel">
+      <h2>{t.heating.title}</h2>
+      {status === "silent" && !old && <p class="explain silent">{t.heating.silent}</p>}
+      <dl class="facts">
+        <div>
+          <dt>{t.heating.temperature}</dt>
+          <dd>{format.temperature(heating.temperature).text}</dd>
+        </div>
+        <div>
+          <dt>{t.heating.target}</dt>
+          <dd>{target === null ? t.heating.unknown : format.temperature(target).text}</dd>
+        </div>
+        <div>
+          <dt>{t.heating.valve}</dt>
+          <dd>
+            {valve === null
+              ? t.heating.unknown
+              : valve === 0
+                ? t.heating.valveClosed
+                : t.heating.valveOpen(format.percent(valve))}
+          </dd>
+        </div>
+        <div>
+          <dt>{t.heating.lastMessage}</dt>
+          <dd>
+            <Age reading={heating} now={now} />
+          </dd>
+        </div>
+      </dl>
+      <p class="quiet">{t.heating.note}</p>
     </section>
   );
 }

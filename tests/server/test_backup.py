@@ -14,7 +14,7 @@ import pytest
 from psycopg import sql
 from support.databases import PASSWORDS, connect, new_database
 
-from home_control_room.server import audit, backup, demo
+from home_control_room.server import audit, backup, demo, self_test
 from home_control_room.server.backup import BackupError
 from home_control_room.server.migrate import (
     Migration,
@@ -49,6 +49,11 @@ def filled(owner, add_user):
     owner.execute(
         "INSERT INTO readings SELECT 2, '2030-01-01'::timestamptz + n * interval '1 minute', "
         "-0.5 + n % 7, 50.5, 90, -60, n % 5 = 0 FROM generate_series(1, 20000) AS n"
+    )
+    owner.execute(
+        "INSERT INTO heating_readings "
+        "SELECT 2, '2030-01-01'::timestamptz + n * interval '1 minute', "
+        "-0.5 + n % 7, 21, NULLIF(n % 101, 0), n % 5 = 0 FROM generate_series(1, 300) AS n"
     )
     alex = add_user("alex", "admin")
     owner.execute(
@@ -209,6 +214,35 @@ def test_a_backup_of_an_older_version_is_brought_up_to_date(database_url, empty,
     assert empty.execute("SELECT count(*) FROM readings JOIN rooms ON id = room_id").fetchone() == (
         1,
     )
+    # Before version 7 there was no table for the heating. It is empty then, and works.
+    names = [table.name for table in backup.check(opened(data)).tables]
+    assert ("heating_readings" in names) == (version >= 7)
+    assert empty.execute("SELECT count(*) FROM heating_readings").fetchone() == (0,)
+    # And only sensors could create a room.
+    rooms = "SELECT had_sensor FROM rooms WHERE name = 'hall'"
+    assert empty.execute(rooms).fetchone() == (version < 7,)
+    empty.execute("INSERT INTO rooms (name) VALUES ('attic')")
+    rooms = "SELECT had_sensor FROM rooms WHERE name = 'attic'"
+    assert empty.execute(rooms).fetchone() == (False,)
+    for program, statements in self_test.PROGRAMS.items():
+        empty.execute(f"SET ROLE hcr_{program}")
+        with empty.transaction(force_rollback=True):
+            for statement in statements:
+                empty.execute(statement)
+        empty.execute("RESET ROLE")
+
+
+def test_a_backup_that_lost_its_heating_is_refused(filled, empty):
+    """Only an older version may have none."""
+    entries = [e for e in members(saved(filled)) if e[0].name != "heating_readings.copy"]
+
+    def without_heating(manifest):
+        tables = manifest["tables"]
+        manifest["tables"] = [table for table in tables if table["name"] != "heating_readings"]
+
+    data = with_manifest(packed(entries), without_heating)
+    with pytest.raises(BackupError, match="does not have the tables of its version"):
+        backup.load(empty, opened(data), PASSWORDS)
 
 
 # --- What a developer can forget ---

@@ -156,6 +156,15 @@ class Climate(BaseModel):
     mould_risk: Literal["low", "medium", "high"] | None
 
 
+# What the thermostats report. It is separate from the humidity sensor of the room.
+class Heating(BaseModel):
+    measured_at: Time
+    temperature: float
+    target_temperature: float | None
+    valve_position: int | None
+    status: Literal["ok", "silent"]
+
+
 class HumidityLimits(BaseModel):
     open_above: float
     close_below: float
@@ -178,8 +187,10 @@ class Room(BaseModel):
     id: int
     name: str
     status: Literal["ok", "silent", "suspicious", "no_data"]
+    had_sensor: bool
     latest: Reading | None
     climate: Climate
+    heating: Heating | None
     limits: HumidityLimits
     open_ticket: OpenTicket | None
 

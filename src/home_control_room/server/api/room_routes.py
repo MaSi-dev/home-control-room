@@ -8,6 +8,7 @@ from home_control_room.server import climate, readings, rooms, tickets
 from home_control_room.server.api.access import Admin, Database, Resident
 from home_control_room.server.api.models import (
     Climate,
+    Heating,
     History,
     HistoryPoint,
     HistoryRange,
@@ -20,7 +21,7 @@ from home_control_room.server.api.models import (
 )
 from home_control_room.server.errors import Refused
 from home_control_room.server.humidity import Limits
-from home_control_room.server.room_status import RoomStatus, room_status
+from home_control_room.server.room_status import SILENCE_LIMIT, RoomStatus, room_status
 
 router = APIRouter()
 
@@ -43,12 +44,27 @@ def _room(row: dict) -> Room:
         id=row["id"],
         name=row["name"],
         status=status,
+        had_sensor=row["had_sensor"],
         latest=None if row["measured_at"] is None else Reading.model_validate(row),
         climate=_climate(row),
+        heating=_heating(row),
         limits=HumidityLimits.model_validate(row),
         open_ticket=None
         if row["ticket_id"] is None
         else OpenTicket(id=row["ticket_id"], number=row["ticket_number"]),
+    )
+
+
+def _heating(row: dict) -> Heating | None:
+    if row["heating_at"] is None:
+        return None
+    is_silent = row["server_time"] - row["heating_at"] >= SILENCE_LIMIT
+    return Heating(
+        measured_at=row["heating_at"],
+        temperature=row["heating_temperature"],
+        target_temperature=row["target_temperature"],
+        valve_position=row["valve_position"],
+        status="silent" if is_silent else "ok",
     )
 
 

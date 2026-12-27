@@ -215,6 +215,20 @@
   list-style: disc;
 }
 
+.heating-panel {
+  margin-top: 1.5rem;
+}
+
+.heating-panel > .explain,
+.heating-panel > .quiet {
+  max-width: 44rem;
+  margin-top: 1rem;
+}
+
+.heating-panel .facts {
+  margin-top: 1rem;
+}
+
 .plate-foot {
   display: flex;
   flex-wrap: wrap;
@@ -266,7 +280,7 @@
 
 .facts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
   gap: 1rem;
   margin-top: 1.5rem;
 }

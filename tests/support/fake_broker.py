@@ -26,6 +26,7 @@ class FakeBroker:
         self.confirming = True  # confirm published messages
         self.refused_topics = set()
         self.refuse_subscription = False
+        self.topics = []  # of all subscriptions
         self.subscribed = False  # there is a lasting subscription. Without it, nothing waits
         self.waiting = {}  # message ID: (topic, payload), for a subscriber
         self.confirmed = []  # payloads that the subscriber confirmed
@@ -152,8 +153,14 @@ class FakeBroker:
             connection.sendall(b"\x40\x02" + message_id.to_bytes(2, "big"))
 
     def _subscribe(self, connection, body):
-        code = 0x80 if self.refuse_subscription else 1
-        connection.sendall(b"\x90\x03" + body.number().to_bytes(2, "big") + bytes([code]))
+        message_id = body.number()
+        codes = b""
+        while body.has_more():
+            self.topics.append(body.text())
+            body.byte()  # the options
+            codes += b"\x80" if self.refuse_subscription else b"\x01"
+        answer = message_id.to_bytes(2, "big") + codes
+        connection.sendall(bytes([0x90, len(answer)]) + answer)
         if not self.refuse_subscription:
             self._subscriber = connection
             self.subscribed = True
@@ -193,6 +200,9 @@ class Body:
 
     def skip_properties(self):
         self.take(self.byte())
+
+    def has_more(self):
+        return self._position < len(self._data)
 
     def rest(self):
         return self._data[self._position :]

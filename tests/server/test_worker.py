@@ -12,7 +12,7 @@ from support.fake_broker import wait_until
 from home_control_room.mqtt import SettingsError
 from home_control_room.server import humidity_check, rooms
 from home_control_room.server import worker as worker_module
-from home_control_room.server.readings import Reading, Rejection
+from home_control_room.server.readings import HeatingReading, Reading, Rejection
 from home_control_room.server.store import ReadingStore
 from home_control_room.server.worker import ClockWatch, Worker, load_retention
 
@@ -871,7 +871,64 @@ def test_somebody_hears_about_readings_that_cannot_be_deleted(start, broker, sto
         assert caplog.messages.count(text) == count
 
 
+def heating_message(second, room="bedroom", *, now=NOW, **changes):
+    time = (now - timedelta(hours=1) + timedelta(seconds=second)).isoformat()
+    values = {"temperature": 19.5, "target_temperature": 21.0, "valve_position": 35}
+    return json.dumps({"time": time, "room": room} | values | changes).encode()
+
+
+HEATING = "hcr/heating/bosch"
+
+
+def test_the_worker_gets_readings_and_heating(start, broker, store):
+    start()
+    wait_until(lambda: broker.subscribed)
+    assert broker.topics == ["hcr/readings/#", "hcr/heating/#"]
+    broker.deliver(heating_message(0), topic=HEATING)
+    broker.deliver(message(0))
+    wait_until(lambda: len(broker.confirmed) == 2)
+    assert [type(saved) for saved in store.saved] == [HeatingReading, Reading]
+
+
+def test_the_topic_decides_what_a_message_is(start, broker, store, caplog):
+    start()
+    wait_until(lambda: broker.subscribed)
+    broker.deliver(message(0), topic=HEATING)
+    broker.deliver(heating_message(0))
+    broker.deliver(heating_message(0, valve_position="secret"), topic=HEATING)
+    wait_until(lambda: len(broker.confirmed) == 3)
+    assert store.saved == []
+    assert sum("skipping an invalid message" in text for text in caplog.messages) == 3
+    assert "secret" not in caplog.text
+
+
+def test_heating_waits_in_the_broker_while_the_database_is_down(start, broker, store):
+    store.available = False
+    start()
+    wait_until(lambda: broker.subscribed)
+    broker.deliver(heating_message(0), topic=HEATING)
+    time.sleep(0.1)
+    assert broker.confirmed == []
+    store.available = True
+    wait_until(lambda: len(broker.confirmed) == 1)
+    assert len(store.saved) == 1
+
+
 # --- With the real database ---
+
+
+def test_heating_opens_no_ticket(start_real, broker, owner, monkeypatch):
+    """Also in a room without a humidity sensor."""
+    monkeypatch.setattr(worker_module, "HUMIDITY_INTERVAL", 0.01)
+    now = datetime.now(UTC)
+    start_real(utc_now=lambda: now)
+    wait_until(lambda: broker.subscribed)
+    broker.deliver(*[heating_message(60 * n, now=now) for n in range(50)], topic=HEATING)
+    rows = "SELECT count(*) FROM heating_readings"
+    wait_until(lambda: owner.execute(rows).fetchone() == (50,))
+    time.sleep(0.1)
+    assert owner.execute("SELECT count(*) FROM tickets").fetchone() == (0,)
+    assert owner.execute("SELECT count(*) FROM readings").fetchone() == (0,)
 
 
 @pytest.fixture
@@ -1000,22 +1057,25 @@ def home(worker_db, owner, start, store, broker, monkeypatch):
             values = {"temperature": 20.5, "humidity": humidity, "battery": 100, "rssi": -60}
             return json.dumps({"time": time_, "room": "bedroom"} | values).encode()
 
-        def shown(self):
-            """The humidity that the app shows now."""
+        def heating(self, second, target):
+            """The room has a thermostat whose valve is not known."""
+            return heating_message(second + 3600, target_temperature=target, valve_position=None)
+
+        def shown(self, value="humidity"):
+            """What the app shows now."""
             query = rooms._ROOMS.replace("statement_timestamp()", "%(now)s::timestamptz")
             assert query != rooms._ROOMS
-            query = f"SELECT humidity FROM ({query}) AS rooms"  # noqa: S608
+            query = f"SELECT {value} FROM ({query}) AS rooms"  # noqa: S608
             return owner.execute(query, {"now": self.clocks.utc}).fetchone()[0]
 
-        def send(self, *messages):
+        def send(self, *messages, **options):
             count = len(broker.confirmed) + len(messages)
-            broker.deliver(*messages)
+            broker.deliver(*messages, **options)
             wait_until(lambda: len(broker.confirmed) == count)
 
-        def seconds(self, *, marked):
-            rows = owner.execute(
-                "SELECT measured_at FROM readings WHERE clock_was_wrong = %s ORDER BY 1", [marked]
-            )
+        def seconds(self, *, marked, table="readings"):
+            query = f"SELECT measured_at FROM {table} WHERE clock_was_wrong = %s"  # noqa: S608
+            rows = owner.execute(f"{query} ORDER BY 1", [marked])
             return [(time_ - NOW) / timedelta(seconds=1) for (time_,) in rows]
 
     owner.execute(
@@ -1148,6 +1208,87 @@ def test_a_wrong_reading_is_never_shown_as_the_current_one(home, owner, broker, 
     wait_until(lambda: home.seconds(marked=True) == [3910])
     home.pass_time(30 - locked_for)  # to 3630
     assert home.shown() == (43 if locked_for else 42)
+
+
+def heating_seconds(home, *, marked):
+    return home.seconds(marked=marked, table="heating_readings")
+
+
+def test_a_redelivery_never_brings_wrong_heating_back(home):
+    home.start()
+    times = [7200 + 60 * n for n in range(31)]
+    wrong = [home.heating(second, 30) for second in times]
+    home.send(*wrong, topic=HEATING)
+    home.pass_time(3601)
+    wait_until(lambda: heating_seconds(home, marked=True) == times)
+    home.start()
+    home.send(*wrong, topic=HEATING)
+    home.pass_time(5600)  # to 9201, and the clock is trusted again
+    home.send(*wrong, topic=HEATING)
+    assert heating_seconds(home, marked=True) == times
+    assert home.shown("target_temperature") is None
+    home.send(home.heating(9000, 20), home.heating(9200, 21), topic=HEATING)  # these are real
+    assert heating_seconds(home, marked=True) == times[:-1]
+    assert heating_seconds(home, marked=False) == [9000, 9200]
+    assert home.shown("target_temperature") == 21
+
+
+@pytest.mark.parametrize("problem", ["lock", "outage"])
+def test_wrong_heating_is_the_same_if_it_is_marked_later(home, owner, caplog, problem):
+    """The clock can be trusted after 3600 seconds, but the marking works only 400 seconds later. In
+    the meantime, the time of wrong values comes, and real ones are stored."""
+    home.start()
+    wrong = [home.heating(second, 30) for second in (3590, 3601, 3602, 3999, 20_000)]
+    home.send(*wrong, topic=HEATING)
+    real = [home.heating(second, 20) for second in (3602, 3700)]
+    if problem == "lock":
+        with owner.transaction():
+            owner.execute("SELECT FROM rooms FOR NO KEY UPDATE")
+            home.pass_time(3600)
+            wait_until(lambda: any("LockNotAvailable" in line for line in caplog.messages))
+            home.pass_time(400)
+            home.send(*real, topic=HEATING)
+        home.pass_time(1)
+    else:
+        home.pass_time(3500)
+        home.send(home.message(3480, 50))
+        home.database.down = True
+        home.pass_time(100)
+        wait_until(lambda: any("no connection" in line for line in caplog.messages))
+        home.pass_time(400)
+        home.database.down = False
+        home.send(*real, topic=HEATING)
+    wait_until(lambda: heating_seconds(home, marked=True) == [3601, 3999, 20_000])
+    assert heating_seconds(home, marked=False) == [3590, 3602, 3700]
+    assert home.shown("target_temperature") == 20
+
+
+def test_wrong_heating_is_never_shown_as_the_current_one(home):
+    home.start()
+    home.send(home.heating(3595, 20), home.heating(3602, 30), topic=HEATING)
+    home.pass_time(3599)
+    assert home.shown("target_temperature") == 20
+    home.pass_time(1)
+    wait_until(lambda: heating_seconds(home, marked=True) == [3602])
+    home.pass_time(5)
+    assert home.shown("target_temperature") == 20
+
+
+def test_late_heating_from_a_wrong_clock_never_counts_after_the_marking(home):
+    """It was sent before the clock was corrected, and its time comes in 2 minutes. A sensor may be
+    ahead by 5 minutes, but the thermostats use the clock of this computer."""
+    home.start()
+    home.send(home.heating(3700, 30), topic=HEATING)  # nobody knows yet that its time is wrong
+    home.pass_time(3600)
+    wait_until(lambda: heating_seconds(home, marked=True) == [3700])
+    home.send(home.heating(3720, 30), home.heating(3700, 29), topic=HEATING)
+    assert heating_seconds(home, marked=False) == []
+    assert heating_seconds(home, marked=True) == [3700]
+    home.pass_time(120)
+    assert home.shown("target_temperature") is None
+    home.send(home.heating(3700, 20), home.heating(3720, 21), topic=HEATING)  # these are real
+    assert heating_seconds(home, marked=False) == [3700, 3720]
+    assert home.shown("target_temperature") == 21
 
 
 def test_a_new_change_of_the_clock_begins_again(home, owner, caplog):

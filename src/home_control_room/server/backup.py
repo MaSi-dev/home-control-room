@@ -51,6 +51,7 @@ SAVED = {
     "rooms": 1,
     "users": 2,
     "readings": 1,
+    "heating_readings": 7,
     "tickets": 4,
     "ticket_history": 4,
     "audit_log": 2,
@@ -77,6 +78,7 @@ COLUMNS = {
             "humidity_reset_at timestamp with time zone",
             "humidity_paused_until timestamp with time zone",
         ],
+        7: ["had_sensor boolean"],
     },
     "users": {
         2: [
@@ -102,6 +104,16 @@ COLUMNS = {
             "rssi smallint",
         ],
         4: ["clock_was_wrong boolean"],
+    },
+    "heating_readings": {
+        7: [
+            "room_id integer",
+            "measured_at timestamp with time zone",
+            "temperature numeric(4,1)",
+            "target_temperature numeric(4,1)",
+            "valve_position smallint",
+            "clock_was_wrong boolean",
+        ],
     },
     "tickets": {
         4: [
