@@ -257,7 +257,8 @@ def test_tickets_from_before_the_reopening_stay_and_can_be_reopened(
             "(4, 'closed', NULL, NULL, '2030-01-05Z'), (5, 'closed', NULL, 1, '2030-01-04Z')"
         )
         everything = (
-            "SELECT (SELECT json_agg(to_jsonb(t) - 'reopened_at' - 'counts_from' ORDER BY id) "
+            "SELECT (SELECT json_agg("
+            "to_jsonb(t) - '{reopened_at,counts_from,highest_before}'::text[] ORDER BY id) "
             "FROM tickets t)::text, "
             "(SELECT json_agg(h ORDER BY id) FROM ticket_history h)::text"
         )
