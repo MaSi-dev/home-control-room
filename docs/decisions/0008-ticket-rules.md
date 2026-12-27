@@ -69,6 +69,17 @@ time of 60 minutes for the bathroom, the ten minutes with a wide open window do 
 - If the check cannot begin again at once, for example because the database is busy, the worker tries it
   each minute and remembers the highest humidity until then. If the worker is stopped in this minute, it
   forgets it.
+- **The highest humidity of a ticket can be wrong in three rare cases.** The Product Owner accepted them on
+  2026-12-27. In all three, the clock of the Pi was set, and the correction after it could not run at once,
+  because the database was busy. Only this one number is wrong, in the ticket and in the audit log. The
+  readings are right, and the ticket opens and closes as it should.
+  - **Too low:** a reading that arrives more than 60 seconds late in this time is forgotten.
+  - **Of a reading that was not stored:** if two readings of a room have the same time, the database keeps only
+    the first one. The worker can still count the second one.
+  - **From after the closing:** a reading with a time up to a minute in the future can count, although the
+    ticket closes before this time.
+- After the clock was set back, an old high reading can also count if its time is exactly the one from which
+  the counting begins again.
 - If the old readings with a wrong time cannot be marked at once, for example because the database is busy,
   a few of them can count in the first 5 minutes after this hour. The worker tries it again each minute.
 - If a ticket stays open for longer than the readings are kept, a high value from the deleted readings
