@@ -1,7 +1,8 @@
 name: CI
 # Temporary: looks for the reason why one web test failed once. Never merge this.
 on:
-  pull_request:
+  push:
+    branches: [tmp/find-web-test]
 permissions:
   contents: read
 jobs:
