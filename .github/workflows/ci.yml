@@ -63,15 +63,22 @@ jobs:
         run: tests/deploy/in_throwaway_system.sh test_service.sh ${{ matrix.part }}
 
   server:
-    name: Test the server on Debian 13
+    name: Test the server on Debian 13 (${{ matrix.test }})
+    strategy:
+      matrix:
+        test:
+          - test_server.sh
+          - test_update.sh updates
+          - test_update.sh restores
+          - test_update.sh interruptions
     runs-on: ubuntu-24.04-arm # the same processor type as the Pi
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install, break, save, restore and uninstall the server
-        run: tests/deploy/in_throwaway_system.sh test_server.sh
+      - name: Install, break, update, save, restore and uninstall the server
+        run: tests/deploy/in_throwaway_system.sh ${{ matrix.test }}
 
   web:
     name: Web app
@@ -131,4 +138,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 0 # the full history
       - name: Search all versions of all files
-        run: python3 tests/privacy/scan.py
+        run: python3 tests/privacy/scan.py HEAD "$BRANCH"
+        env: # never directly in the command, because anyone can choose the name of a branch
+          BRANCH: ${{ github.head_ref || github.ref_name }}

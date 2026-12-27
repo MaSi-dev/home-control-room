@@ -1,9 +1,13 @@
 """Bring the database to the version that this program needs.
 
-Each file in `migrations` is one step. It runs once, in one transaction, and must never be
-changed after that. To change the tables, add a file with the next number.
+Each file in `migrations` is one step. It runs once and must never be changed after that. To change
+the tables, add a file with the next number. All missing steps run in one transaction, so an update
+that fails changes nothing.
+
+`status` only prints two numbers: the version of the tables and how many steps are missing.
 """
 
+import argparse
 import hashlib
 import importlib.resources
 import logging
@@ -61,6 +65,14 @@ def load_migrations(folder: Traversable | None = None) -> list[Migration]:
     return migrations
 
 
+def role_passwords(environment: Mapping[str, str]) -> dict[str, str]:
+    """Return all roles of the programs, with the passwords from their files."""
+    return {
+        API_ROLE: read_secret(environment, "HCR_DB_API_PASSWORD_FILE"),
+        WORKER_ROLE: read_secret(environment, "HCR_DB_WORKER_PASSWORD_FILE"),
+    }
+
+
 def set_up_roles(connection: psycopg.Connection, passwords: Mapping[str, str]) -> None:
     """Create the roles of the programs if they are missing, and set their passwords."""
     with connection.transaction():
@@ -80,28 +92,17 @@ def set_up_roles(connection: psycopg.Connection, passwords: Mapping[str, str]) -
 
 
 def retire_old_role(connection: psycopg.Connection) -> None:
-    """Nobody can log in with it any more. Only after the migration, which can still fail."""
+    """Nobody can log in with it any more. The older migrations still need it."""
     connection.execute(
         sql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(sql.Identifier(OLD_ROLE))
     )
 
 
 def migrate(connection: psycopg.Connection, migrations: Sequence[Migration]) -> int:
-    """Run all migrations that are missing in the database. Return their number."""
-    connection.execute("SELECT pg_advisory_lock(%s)", [LOCK])
-    try:
-        applied = _applied(connection)
-        _check(applied, migrations)
-        missing = migrations[len(applied) :]
-        for migration in missing:
-            _apply(connection, migration)
-        return len(missing)
-    finally:
-        connection.execute("SELECT pg_advisory_unlock(%s)", [LOCK])
-
-
-def _applied(connection: psycopg.Connection) -> list[tuple[int, str]]:
+    """Run all migrations that are missing in the database, or none. Return their number."""
     with connection.transaction():
+        connection.execute("SELECT pg_advisory_xact_lock(%s)", [LOCK])
+        missing = missing_migrations(connection, migrations)
         connection.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(SCHEMA)))
         connection.execute(
             sql.SQL(
@@ -115,52 +116,79 @@ def _applied(connection: psycopg.Connection) -> list[tuple[int, str]]:
                 """
             ).format(_TABLE)
         )
-    return connection.execute(
-        sql.SQL("SELECT version, checksum FROM {} ORDER BY version").format(_TABLE)
+        for migration in missing:
+            _apply(connection, migration)
+        return len(missing)
+
+
+def missing_migrations(
+    connection: psycopg.Connection, migrations: Sequence[Migration]
+) -> Sequence[Migration]:
+    """Check that the migrations fit to the database, and return those that it does not have yet."""
+    applied = _applied(connection)
+    check_history(applied, migrations, of="the database")
+    return migrations[len(applied) :]
+
+
+def _applied(connection: psycopg.Connection) -> list[str]:
+    """Return the checksums of all migrations that already ran, in their order."""
+    (table,) = connection.execute(
+        "SELECT to_regclass(%s)", [_TABLE.as_string(connection)]
+    ).fetchone()
+    if table is None:
+        return []
+    rows = connection.execute(
+        sql.SQL("SELECT checksum FROM {} ORDER BY version").format(_TABLE)
     ).fetchall()
+    return [checksum for (checksum,) in rows]
 
 
-def _check(applied: Sequence[tuple[int, str]], migrations: Sequence[Migration]) -> None:
+def check_history(applied: Sequence[str], migrations: Sequence[Migration], *, of: str) -> None:
+    """Raise an error if other or newer migrations ran there. `applied` has their checksums."""
     if len(applied) > len(migrations):
         raise MigrationError(
-            f"the database has version {len(applied)}, but this program knows only version "
-            f"{len(migrations)}. Install a newer version of the program."
+            f"{of} has tables of version {len(applied)}, but this version of the server knows only "
+            f"version {len(migrations)}. Install a newer version of the server."
         )
-    for (version, checksum), migration in zip(applied, migrations, strict=False):
-        if (version, checksum) != (migration.version, migration.checksum):
+    for checksum, migration in zip(applied, migrations, strict=False):
+        if checksum != migration.checksum:
             raise MigrationError(
-                f"{migration.name} was changed after it ran in this database. "
+                f"{migration.name} was changed after it ran in {of}. "
                 "Undo the change and add a new file instead."
             )
 
 
 def _apply(connection: psycopg.Connection, migration: Migration) -> None:
-    with connection.transaction():
-        connection.execute(sql.SQL("SET LOCAL search_path = {}").format(sql.Identifier(SCHEMA)))
-        connection.execute(migration.script)
-        connection.execute(
-            sql.SQL("INSERT INTO {} (version, name, checksum) VALUES (%s, %s, %s)").format(_TABLE),
-            [migration.version, migration.name, migration.checksum],
-        )
+    connection.execute(sql.SQL("SET LOCAL search_path = {}").format(sql.Identifier(SCHEMA)))
+    connection.execute(migration.script)
+    connection.execute(
+        sql.SQL("INSERT INTO {} (version, name, checksum) VALUES (%s, %s, %s)").format(_TABLE),
+        [migration.version, migration.name, migration.checksum],
+    )
     logger.info("applied %s", migration.name)
 
 
 _TABLE = sql.Identifier(SCHEMA, "schema_migrations")
 
 
-def main() -> int:
+def main(arguments: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Bring the tables up to date.")
+    parser.add_argument("command", nargs="?", choices=["migrate", "status"], default="migrate")
+    command = parser.parse_args(arguments).command
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     try:
         migrations = load_migrations()
-        passwords = {
-            API_ROLE: read_secret(os.environ, "HCR_DB_API_PASSWORD_FILE"),
-            WORKER_ROLE: read_secret(os.environ, "HCR_DB_WORKER_PASSWORD_FILE"),
-        }
         with psycopg.connect(**connection_options(os.environ)) as connection:
-            set_up_roles(connection, passwords)
-            count = migrate(connection, migrations)
-            retire_old_role(connection)
+            if command == "status":
+                missing = len(missing_migrations(connection, migrations))
+                print(len(migrations) - missing, missing)
+                return 0
+            passwords = role_passwords(os.environ)
+            with connection.transaction():
+                set_up_roles(connection, passwords)
+                count = migrate(connection, migrations)
+                retire_old_role(connection)
     except (MigrationError, SettingsError, psycopg.Error) as error:
         logger.error("%s", error)
         return 1

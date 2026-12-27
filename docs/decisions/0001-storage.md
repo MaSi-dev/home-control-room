@@ -25,7 +25,8 @@ Details that are easy to break:
   waiting messages of the worker.
 - The worker subscribes before it opens the database. A new broker drops messages until then.
 - A restore fills and migrates a second database. Two renames in one transaction replace the
-  real one at the end.
+  real one. The old one is deleted only after all programs run, see
+  [0009](0009-backup-and-update.md).
 - Everything that reads readings must ignore those with `clock_was_wrong`, and those from more than 5
   minutes in the future. The second become the first when the clock was not set for an hour, see
   [0006](0006-humidity-tickets.md).

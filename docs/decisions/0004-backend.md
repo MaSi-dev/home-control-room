@@ -41,7 +41,7 @@ owner of the tables, `hcr_owner`.
 of a login or the status of a new ticket. A program that needs one more column needs a migration.
 
 Until version 4 of the database, both used the role `hcr_app`. It stays without a login and without
-rights, because older backups contain rights for it. PostgreSQL would refuse them without the role.
+rights, because the first migrations give it rights. PostgreSQL would refuse them without the role.
 
 ## Known limits
 

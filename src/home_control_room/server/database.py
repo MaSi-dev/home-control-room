@@ -7,7 +7,7 @@ from home_control_room.mqtt import read_secret
 SCHEMA = "hcr"  # our own schema, so that a restore can replace everything in one step
 API_ROLE = "hcr_api"
 WORKER_ROLE = "hcr_worker"
-# All programs used it before version 5. Older backups still contain rights for it.
+# All programs used it before version 5. The first migrations still need it.
 OLD_ROLE = "hcr_app"
 
 

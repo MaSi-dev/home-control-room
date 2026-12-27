@@ -1,0 +1,9 @@
+# Added to compose.yaml by deploy/server.sh while it checks a new version or a restored backup. All
+# programs run, but nothing that they would store can get lost if the script then goes back.
+
+services:
+  api:
+    ports: !reset [] # nobody can log in
+  worker:
+    environment:
+      HCR_CLOSED: "yes" # all readings stay in the broker

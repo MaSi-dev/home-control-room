@@ -6,6 +6,9 @@
 #        tests/deploy/in_throwaway_system.sh test_service.sh updates
 #        tests/deploy/in_throwaway_system.sh test_service.sh old-version
 #        tests/deploy/in_throwaway_system.sh test_server.sh
+#        tests/deploy/in_throwaway_system.sh test_update.sh updates
+#        tests/deploy/in_throwaway_system.sh test_update.sh restores
+#        tests/deploy/in_throwaway_system.sh test_update.sh interruptions
 
 set -euo pipefail
 
@@ -18,7 +21,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 NAME=throwaway-$$
 PACKAGES=
 # The versions of Debian, as on the Pi.
-if [[ $1 == test_server.sh ]]; then PACKAGES="docker.io docker-cli docker-compose"; fi
+if [[ $1 != test_service.sh ]]; then PACKAGES="docker.io docker-cli docker-compose iproute2"; fi
 
 clean_up() {
     docker rm --force --volumes "$NAME"

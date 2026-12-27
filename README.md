@@ -341,20 +341,70 @@ and restart the Pi. The server also runs without the limits.
 | Is it running, and how many readings are stored? | `deploy/server.sh status` |
 | Messages of the worker, live | `sudo docker logs -f home-control-room-worker-1` |
 | Save the database in `data/backups/` | `deploy/server.sh backup` |
-| Go back to a backup | `deploy/server.sh restore data/backups/FILE` |
-| Update, or use changed settings | `git pull`, then `deploy/server.sh install` |
+| Go back to a [backup](#backup-and-restore) | `deploy/server.sh restore data/backups/FILE` |
+| [Update](#update-the-server) | `git pull`, then `deploy/server.sh install` |
+| Use changed settings from `.env` | `deploy/server.sh install` |
 | Give a user a temporary password | `deploy/server.sh reset-password USERNAME` |
 
-- A **backup** contains all readings, room names, limits, tickets with their comments, users and
-  the audit log, so treat it as private. Passwords are only in it as hashes, and sessions are not in it. Copy it to another
-  place, because the SD card can fail. Old backups are not deleted.
-- A **restore** replaces all data, also the tickets, the users with their passwords and the audit
-  log. Everyone must log in again. It fills a second database first and swaps them only if
-  everything worked, so for a moment it needs the space of the database twice. If something
-  fails, the old data stays. New readings wait and are stored afterwards. On a new Pi, run
-  `install` first. If the Pi loses power during a restore, run `install` to clean up.
-- To go back to an older version of the server, restore a backup from that time. A newer
-  database does not work with an older version.
+### Backup and restore
+
+A **backup** contains all readings, room names, limits, tickets with their comments, users and the
+audit log. Passwords are only in it as hashes. Sessions and network addresses are not in it. Copy it to
+another place, because the SD card can fail. Old backups are not deleted.
+
+**Keep backups as safe as the Pi itself.** Whoever can read one sees all data. Whoever can change one
+can change the data, for example add an admin, and you would not notice it after a restore. But a backup
+can never run commands, because it contains only data.
+
+A **restore** replaces all data, also the tickets, the users with their passwords and the audit log.
+Everyone must log in again. On a new Pi, run `install` first.
+
+- The backup goes into a second database. Then all programs run with it, but closed: nobody can open the
+  web app, and new readings wait. Only if everything works does the backup become the active data. If
+  something fails before, the script returns to the old data and starts the programs again.
+- After this moment, nothing is undone any more. The web app opens, and the old data is deleted.
+- For this, the Pi needs space for both databases and a copy of the backup. The script checks this first.
+- If the Pi loses power during a restore, run `deploy/server.sh install`. It continues with the old data,
+  or with the backup if it was already the active data. It says which one.
+
+### Update the server
+
+```sh
+git pull
+deploy/server.sh install
+```
+
+The script builds the new version while the old one runs. If the update changes the tables of the
+database, it first saves them in `data/backups/before-update-DATE.tar.gz`. The new version also starts
+closed, and opens only if everything works. If the update fails, the script says what happened:
+
+- **If the tables are still the same,** the old version runs again, with all data and its old settings.
+- **If the tables were already changed,** the old version cannot use them. The server stays stopped, and
+  readings wait in the broker. Solve the problem and run `install` again, or go back to the old version.
+- **If only one of the last steps failed,** for example opening the web app, the new version is already
+  final and nothing is undone. No data is lost. Solve the problem and run `install` again.
+
+If the Pi loses power during an update, run `deploy/server.sh install` again. Until then, the programs
+can stay stopped, or the web app closed.
+
+To **go back to an older version**, also some time after an update, restore the backup from before the
+update with the older version. After a failed update, the script prints these commands with the right
+names, also after several failed updates. If `.env` has changed since the last version that ran, it also
+prints how to get the old settings back:
+
+```sh
+git switch --detach OLD_VERSION
+deploy/server.sh restore data/backups/before-update-DATE.tar.gz
+```
+
+This installs the older version and its data. **Everything after the backup is lost:** readings, changes
+of tickets, users and limits, new passwords, and entries of the audit log. To keep a copy of it, run
+`deploy/server.sh backup` first, before `git switch`. Only the newer version can read this copy. Later,
+`git switch BRANCH` and `deploy/server.sh install` update again.
+
+This works with every version since `docs/decisions/0009-backup-and-update.md` exists. Backups from before
+that, which end with `.dump`, need the version that made them. The reasons are in
+[decision 0009](docs/decisions/0009-backup-and-update.md).
 
 ### Web app on the server
 
@@ -544,10 +594,18 @@ uv run python -m home_control_room.server.api.openapi
 
 GitHub Actions runs the same checks for every pull request. It also installs, updates and
 uninstalls the [collector service](tests/deploy/test_service.sh) and the
-[server](tests/deploy/test_server.sh) on throwaway Debian 13 systems. Never run these two tests
-directly on your Pi. On another computer with Docker, this script creates such a system and
-removes it again. It needs a privileged container:
+[server](tests/deploy/test_server.sh), and lets [updates and restores](tests/deploy/test_update.sh)
+fail, on throwaway Debian 13 systems. Never run these tests directly on your Pi. On another computer
+with Docker, this script creates such a system and removes it again. It needs a privileged container:
 
 ```sh
 tests/deploy/in_throwaway_system.sh test_server.sh
+tests/deploy/in_throwaway_system.sh test_update.sh updates
+tests/deploy/in_throwaway_system.sh test_update.sh restores
+tests/deploy/in_throwaway_system.sh test_update.sh interruptions
 ```
+
+A new table in the database needs a decision: is its content part of a backup? Add it to one of the two
+lists in [backup.py](src/home_control_room/server/backup.py), with the number of its migration. A test
+fails until you have done this. A new right of a program, or a new column that it can read, needs a
+statement in [self_test.py](src/home_control_room/server/self_test.py).

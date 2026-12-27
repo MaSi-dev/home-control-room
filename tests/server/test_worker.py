@@ -171,6 +171,32 @@ def test_readings_are_stored_and_then_confirmed(start, broker, store):
     assert len(store.saved) == 250
 
 
+def test_a_closed_worker_leaves_all_readings_in_the_broker(
+    start, broker, store, healthy_file, caplog
+):
+    """deploy/server.sh can still throw the database away, for example after a failed restore."""
+    worker, thread, errors = start(closed=True)
+    wait_until(healthy_file.exists)
+    broker.deliver(*[message(second) for second in range(150)])
+    time.sleep(0.2)
+    assert (broker.confirmed, store.saved, store.steps, store.limits) == ([], [], [], [])
+    assert caplog.messages == ["connected, but closed: all readings stay in the broker"]
+    worker.stop()
+    thread.join(timeout=5)
+    assert errors == []
+    start()
+    wait_until(lambda: len(broker.confirmed) == 150)
+    assert len(store.saved) == 150
+
+
+def test_a_closed_worker_notices_an_outage(start, broker, store, healthy_file, monkeypatch):
+    monkeypatch.setattr(worker_module, "CHECK_INTERVAL", 0.01)
+    start(closed=True)
+    wait_until(healthy_file.exists)
+    store.available = False
+    wait_until(lambda: not healthy_file.exists())
+
+
 def test_waiting_messages_are_stored_in_batches(start, broker, store):
     subscribe_once(start, broker)
     broker.deliver(*[message(second) for second in range(250)])
@@ -969,7 +995,8 @@ def test_a_wrong_reading_is_never_shown_as_the_current_one(home, owner, broker, 
                 home.pass_time(1)
                 home.send(home.message(3600 + second, 43))  # does not wait for the lock
             assert home.seconds(marked=True) == []
-        assert sum("LockNotAvailable" in line for line in caplog.messages) == 1
+        # It tried, but not again for each message.
+        assert 0 < sum("LockNotAvailable" in line for line in caplog.messages) < locked_for
     home.pass_time(1)
     wait_until(lambda: home.seconds(marked=True) == [3910])
     home.pass_time(30 - locked_for)  # to 3630
