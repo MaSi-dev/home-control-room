@@ -101,6 +101,7 @@ export const test = base.extend<Fixtures, Options & { server: AppServer }>({
       if (serviceWorkers === "block") {
         expected.push(
           /registration blocked by Playwright/,
+          /Cannot read properties of undefined \(reading 'update'\)/,
           /undefined is not an object .*\.update'/,
         );
       }
