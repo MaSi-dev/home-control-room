@@ -160,7 +160,7 @@ class Climate(BaseModel):
 class Heating(BaseModel):
     measured_at: Time
     temperature: float
-    target_temperature: float
+    target_temperature: float | None
     valve_position: int | None
     status: Literal["ok", "silent"]
 

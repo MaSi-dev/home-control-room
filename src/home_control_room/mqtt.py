@@ -25,6 +25,9 @@ ALL_HEATING = HEATING + "#"
 
 # The server rejects longer names, so the collector must not accept them either.
 MAX_ROOM_LENGTH = 100
+# °C, the lowest and the highest target of a thermostat. Bosch documents them. For other values, the
+# collector sends that the target is not known.
+TARGET_TEMPERATURES = (5, 30)
 
 # Six pairs of hexadecimal digits, with any separators or none, or the name of a Govee sensor.
 _DEVICE = re.compile(r"[0-9a-f]{2}([\W_]*[0-9a-f]{2}){5}|GVH[\W_]*\d", re.IGNORECASE)

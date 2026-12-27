@@ -31,7 +31,13 @@ CONTROL = "roomClimateControl_hz_1"
 
 
 def device(name, room="hz_1", **values):
-    return {"@type": "device", "id": name, "roomId": room, "status": "AVAILABLE", **values}
+    """A thermostat, and only the control of a room has this name."""
+    document = {"@type": "device", "id": name, "roomId": room, "status": "AVAILABLE"}
+    if name == CONTROL:
+        kind = {"deviceModel": "ROOM_CLIMATE_CONTROL", "deviceServiceIds": ["RoomClimateControl"]}
+    else:
+        kind = {"deviceModel": "TRV_GEN2", "deviceServiceIds": ["ValveTappet"]}
+    return document | kind | values
 
 
 def target(value, name=CONTROL):
@@ -84,6 +90,22 @@ def test_the_target_temperature_can_be_text(home):
     assert home.rooms()["bedroom"].target_temperature == 5
 
 
+@pytest.mark.parametrize("value", [-30, 4.9, 30.1, 99, "99", "", None])
+def test_an_impossible_target_is_unknown_and_the_rest_stays(home, value):
+    """Bosch documents 5 to 30 °C."""
+    home.apply(target(value))
+    assert home.rooms() == {"bedroom": RoomHeating(19.0, None, 35)}
+    for limit in (5, 30):
+        home.apply(target(limit))
+        assert home.rooms() == {"bedroom": RoomHeating(19.0, limit, 35)}
+
+
+def test_without_a_target_the_rest_stays(home):
+    home.apply({"@type": "DeviceServiceData", "id": "RoomClimateControl", "deviceId": CONTROL,
+                "deleted": True})  # fmt: skip
+    assert home.rooms() == {"bedroom": RoomHeating(19.0, None, 35)}
+
+
 def test_a_room_without_valves_has_no_position(home):
     for name in ("valve_1", "valve_2"):
         home.apply({"@type": "DeviceServiceData", "id": "ValveTappet", "deviceId": name,
@@ -97,14 +119,68 @@ def test_a_closed_valve_is_not_an_unknown_one(home):
     assert home.rooms()["bedroom"].valve_position == 0
 
 
-def test_a_deleted_thermostat_no_longer_counts(home):
-    home.apply({"@type": "device", "id": "valve_2", "deleted": True})
-    assert home.rooms()["bedroom"].valve_position == 10
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"@type": "device", "id": "valve_2", "deleted": True},
+        {"@type": "device", "id": CONTROL, "deleted": True},
+        device("valve_2", room="hz_9"),
+        device("valve_2", room=None),
+        {"@type": "room", "id": "hz_1", "deleted": True},
+    ],
+)
+def test_a_room_that_loses_a_device_is_unknown_until_everything_was_read(home, event):
+    """Nobody knows whether the values of the controller still belong to something."""
+    assert not home.is_outdated
+    home.apply(event)
+    home.apply(temperature(19))
+    assert (home.is_outdated, home.rooms()) == (True, {})
+    home.replace([device(CONTROL), device("valve_1")], [target(20), temperature(19), valve(10)])
+    assert (home.is_outdated, home.rooms()) == (False, {"bedroom": RoomHeating(19, 20, 10)})
 
 
-def test_a_thermostat_in_another_room_no_longer_counts(home):
-    home.apply(device("valve_2", room="hz_9"))
-    assert home.rooms()["bedroom"].valve_position == 10
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"@type": "room", "id": "hz_1", "name": "Invented"},
+        {"@type": "room", "id": "hz_9", "deleted": True},
+        {"@type": "room", "id": ["hz_1"], "deleted": True},
+        {"@type": "device", "id": "lamp", "deleted": True},
+        device("lamp", deviceModel="LAMP", deviceServiceIds=["PowerSwitch"]),
+        device("valve_9", room="hz_9"),
+    ],
+)
+def test_other_devices_and_rooms_change_nothing(home, event):
+    before = home.rooms()
+    home.apply(event)
+    assert (home.is_outdated, home.rooms()) == (False, before)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        {"deviceServiceIds": ["BatteryLevel"]},  # only its model says that it is one
+        {"deviceModel": "RTH2_230", "deviceServiceIds": []},
+        {"deviceModel": "NEW", "deviceServiceIds": ["ValveTappet"]},
+        {"deviceModel": None, "deviceServiceIds": ["ValveTappet"]},
+        {"deviceModel": "THB", "deviceServiceIds": None},
+    ],
+)
+def test_a_thermostat_counts_also_without_a_temperature_of_its_own(kind):
+    """The control of the room still has an old one if the thermostat cannot be reached."""
+    home = Home({"hz_1": "bedroom"})
+    services = [target(20), temperature(19)]
+    home.replace([device(CONTROL), device("one", **kind)], services)
+    assert home.rooms() == {"bedroom": RoomHeating(19, 20, None)}
+    home.apply(device("one", status="UNAVAILABLE", **kind))
+    assert home.rooms() == {}
+
+
+def test_a_control_without_any_thermostat_has_no_current_temperature(home):
+    """Also not if another device of the room measures one."""
+    smoke = device("smoke", deviceModel="TWINGUARD", deviceServiceIds=["TemperatureLevel"])
+    home.replace([device(CONTROL), smoke], [target(20), temperature(19), temperature(19, "smoke")])
+    assert home.rooms() == {}
 
 
 def test_a_new_thermostat_counts(home):
@@ -130,14 +206,13 @@ def test_a_room_whose_thermostats_all_cannot_be_reached_is_unknown(home):
 @pytest.mark.parametrize(
     "event",
     [
-        {"@type": "DeviceServiceData", "id": "RoomClimateControl", "deviceId": CONTROL,
-         "deleted": True},
         {"@type": "DeviceServiceData", "id": "TemperatureLevel", "deviceId": CONTROL,
          "deleted": True},
-        {"@type": "device", "id": CONTROL, "deleted": True},
+        device(CONTROL, status="UNAVAILABLE"),
+        device(CONTROL, status=None),
     ],
 )  # fmt: skip
-def test_without_temperature_or_target_the_room_is_unknown(home, event):
+def test_without_a_current_temperature_the_room_is_unknown(home, event):
     home.apply(event)
     assert home.rooms() == {}
 
@@ -264,6 +339,23 @@ def test_news_that_were_lost_with_the_connection_are_read_again(controller, foll
     wait_until(lambda: len(confirmed) >= 3)
     assert set(confirmed) == {25.5}
     assert reads(controller) == 2
+
+
+def test_a_deleted_thermostat_leads_to_a_complete_read(controller, follow, caplog):
+    """The control of the room keeps its values, and nobody measures them any more."""
+    follower = follow()
+    wait_until(lambda: follower.latest)
+    room = controller.rooms[0]
+    (_, thermostat) = room.devices()
+    room.valves = 0
+    controller.send({"@type": "device", "id": thermostat["id"], "deleted": True})
+    wait_until(lambda: "bedroom" not in follower.latest.rooms)
+    assert set(follower.latest.rooms) == {"living_room", "bathroom"}
+    assert reads(controller) == 2
+    assert caplog.text.count("bedroom: the controller has no current temperature") == 1
+    room.valves = 1
+    controller.send(thermostat, *room.services())
+    wait_until(lambda: "bedroom" in follower.latest.rooms)
 
 
 def test_values_that_have_not_changed_are_still_confirmed(follow):

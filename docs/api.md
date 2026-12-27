@@ -167,7 +167,8 @@ those of the example. `open_ticket` is `null` without an open ticket.
 them.
 
 - `temperature` and `target_temperature` are in °C. The first one is measured at the thermostat, so it can be
-  different from the one in `latest`. It never replaces it.
+  different from the one in `latest`. It never replaces it. The target is from 5 to 30, or `null` if it is
+  not known.
 - `valve_position` is from 0 (closed) to 100 % (open). With several thermostats, it is the highest one. It is
   `null` if no thermostat has reported it.
 - `status` is `silent` if `measured_at` is 10 minutes old or older. Otherwise it is `ok`.

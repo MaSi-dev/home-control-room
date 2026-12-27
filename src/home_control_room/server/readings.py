@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from home_control_room.mqtt import MAX_ROOM_LENGTH, names_a_device
+from home_control_room.mqtt import MAX_ROOM_LENGTH, TARGET_TEMPERATURES, names_a_device
 
 # The clocks of the sender and the server may differ a little.
 MAX_FUTURE = timedelta(minutes=5)
@@ -43,7 +43,7 @@ class HeatingReading:
     room: str
     measured_at: datetime
     temperature: float  # °C
-    target_temperature: float  # °C
+    target_temperature: float | None  # °C
     valve_position: int | None  # %
 
 
@@ -102,14 +102,16 @@ def parse_rejection(payload: bytes) -> Rejection:
 
 def parse_heating(payload: bytes) -> HeatingReading:
     document = _document(payload)
-    position = None
+    target = position = None
+    if document.get("target_temperature", "missing") is not None:
+        target = _number(document, "target_temperature", *TARGET_TEMPERATURES)
     if document.get("valve_position", "missing") is not None:
         position = _whole_number(document, "valve_position", 0, 100)
     return HeatingReading(
         room=_room(document),
         measured_at=_time(document),
         temperature=_number(document, "temperature", -100, 100),
-        target_temperature=_number(document, "target_temperature", -100, 100),
+        target_temperature=target,
         valve_position=position,
     )
 

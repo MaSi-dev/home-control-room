@@ -98,7 +98,7 @@ _MARK_HEATING = """
     UPDATE heating_readings SET clock_was_wrong = true
     WHERE room_id IN (SELECT id FROM rooms) AND measured_at > %s AND NOT clock_was_wrong
 """
-# The position of the valve can be unknown, and `=` is never true then.
+# The target and the position of the valve can be unknown, and `=` is never true then.
 _KEEP_HEATING = """
     UPDATE heating_readings SET clock_was_wrong = false FROM rooms
     WHERE rooms.id = room_id AND name = %(room)s AND measured_at = %(measured_at)s

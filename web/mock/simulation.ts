@@ -41,7 +41,7 @@ export interface SimulatedRoom {
 
 export interface SimulatedHeating {
   temperature: number;
-  target: number;
+  target: number | null;
   valve: number | null;
   /** How old the last message was at `START`, in milliseconds. Without it, there are new ones. */
   silentFor?: number;

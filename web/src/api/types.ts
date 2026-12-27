@@ -80,7 +80,7 @@ export interface Climate {
 export interface Heating {
   measured_at: Time;
   temperature: number;
-  target_temperature: number;
+  target_temperature: number | null;
   valve_position: number | null;
   status: HeatingStatus;
 }

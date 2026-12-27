@@ -130,7 +130,7 @@ export const de: Dictionary = {
     valve: "Ventil",
     valveOpen: (position) => `${position} offen`,
     valveClosed: "geschlossen",
-    valveUnknown: "nicht bekannt",
+    unknown: "nicht bekannt",
     lastMessage: "Letzte Meldung",
     silent: "Die Heizung hat seit 10 Minuten oder länger nichts gemeldet. Diese Werte sind alt.",
     note: "Die App zeigt diese Werte nur an und kann sie nicht ändern. Das geht am Thermostat oder in der App des Herstellers. Ein Thermostat sitzt oft nah am Heizkörper und kann deshalb eine andere Temperatur zeigen als der Sensor.",

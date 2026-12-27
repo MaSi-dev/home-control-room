@@ -29,7 +29,7 @@ def get(resident, name="bedroom"):
 def test_the_latest_values_of_the_heating(resident, add):
     add(3, temperature=5, target=6, valve=7)
     add(2)
-    add(2, room="attic", valve=None)
+    add(2, room="attic", target=None, valve=None)
     heating = get(resident)["heating"]
     assert datetime.fromisoformat(heating.pop("measured_at")).tzinfo
     assert heating == {
@@ -38,7 +38,8 @@ def test_the_latest_values_of_the_heating(resident, add):
         "valve_position": 35,
         "status": "ok",
     }
-    assert get(resident, "attic")["heating"]["valve_position"] is None
+    unknown = get(resident, "attic")["heating"]
+    assert unknown["target_temperature"] is unknown["valve_position"] is None
 
 
 def test_a_room_can_exist_only_through_its_heating(resident, add):
