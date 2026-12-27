@@ -244,6 +244,28 @@ def test_everything_is_read_again_after_an_hour(controller, follow):
     assert controller.subscriptions == 1
 
 
+def test_news_that_were_lost_with_the_connection_are_read_again(controller, follow):
+    """The controller gives them only once. The old values must never be confirmed after that."""
+    follower = follow()
+    wait_until(lambda: follower.latest)
+    confirmed = []
+    real_confirm = follower._confirm
+
+    def confirm():
+        real_confirm()
+        if not controller.loses_news:
+            confirmed.append(follower.latest.rooms["bedroom"].target_temperature)
+
+    room = controller.rooms[0]
+    room.target = 25.5
+    controller.loses_news = True
+    follower._confirm = confirm
+    controller.send(*room.services())
+    wait_until(lambda: len(confirmed) >= 3)
+    assert set(confirmed) == {25.5}
+    assert reads(controller) == 2
+
+
 def test_values_that_have_not_changed_are_still_confirmed(follow):
     follower = follow()
     wait_until(lambda: follower.latest)
