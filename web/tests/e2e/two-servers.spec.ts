@@ -6,6 +6,9 @@ import { expect, logIn, test } from "./fixtures.ts";
 
 const WEB = fileURLToPath(new URL("../..", import.meta.url));
 
+// It sets the server back, also the passwords that another test has changed.
+test.beforeEach(({ mock: _ }) => {});
+
 test("the demo and a real server do not end each other's login", async ({
   page,
   context,

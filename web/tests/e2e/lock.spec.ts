@@ -1,6 +1,6 @@
 import type { BrowserContext, Page } from "@playwright/test";
 import { LOGINS } from "../../mock/api.ts";
-import { expect, logIn, setVisible, test } from "./fixtures.ts";
+import { expect, holdAnswer, logIn, setVisible, test } from "./fixtures.ts";
 
 /**
  * All tabs share one cookie, and the browser stores a new one before any script runs. So two tabs
@@ -248,6 +248,63 @@ test("the message about an interrupted change comes before the next turn", async
   const notes = () => page.evaluate(() => (window as unknown as { notes: string[] }).notes);
   await expect.poll(notes).toEqual(["password", "end of the turn"]);
   expect(await whoIsLoggedIn(context)).toBe("Alex");
+});
+
+/** The server does what it is asked, but this page never hears of it. */
+async function loseAnswer(page: Page, change: Change) {
+  const [method, path] = REQUEST[change];
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() !== method) return route.fallback();
+    await route.fetch();
+    await route.abort();
+  });
+}
+
+test("a page that lost its answer does not disturb the next login", async ({
+  page,
+  context,
+  become,
+  holdHeaders,
+  expectProblem,
+}) => {
+  expectProblem(/ERR_FAILED/);
+  await become("admin");
+  const other = await context.newPage();
+  await page.goto("/#/account");
+  await loseAnswer(page, "password");
+  const held = holdHeaders(...REQUEST.password);
+  await start.password(page);
+  await held.arrived;
+  await other.goto("/");
+  await logIn(other, wrong);
+  await expect(other.getByRole("button", { name: "Logging in…" })).toBeVisible();
+  const late = await holdAnswer(page, "**/api/session");
+  held.release();
+  await expect(other.getByRole("alert")).toHaveText("User name or password is wrong.");
+  await late.arrived;
+  await late.release();
+  await shows(page, null);
+  await other.waitForTimeout(200); // long enough for a message
+  await expect(other.getByRole("alert")).toHaveText("User name or password is wrong.");
+});
+
+test("a logout is told to the other tabs, even if no answer ever comes", async ({
+  page,
+  context,
+  become,
+  expectProblem,
+}) => {
+  expectProblem(/ERR_FAILED/);
+  await become("admin");
+  const other = await context.newPage();
+  await other.goto("/");
+  await shows(other, "admin");
+  await page.goto("/#/account");
+  await expect(page.getByRole("button", { name: "Log out" })).toBeVisible();
+  await loseAnswer(page, "logout");
+  page.on("requestfailed", async () => page.route("**/api/session", (route) => route.abort()));
+  await start.logout(page);
+  await shows(other, null);
 });
 
 for (const [what, disturb] of [
