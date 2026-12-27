@@ -256,11 +256,12 @@ def test_wrong_values_about_heating(changes):
         parse_changed_heating(**changes)
 
 
-def test_the_time_of_heating_follows_the_same_rules():
+def test_the_time_of_heating_is_never_in_the_future():
+    """Its collector uses the same clock as the server."""
     message = parse_changed_heating()
     for offset, problem in (
         (timedelta(0), None),
-        (timedelta(minutes=-6), "its time is in the future"),
+        (timedelta(seconds=-1), "its time is in the future"),
         (timedelta(days=40), "its time is too long ago"),
     ):
         now = message.measured_at + offset

@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from home_control_room.mqtt import MAX_ROOM_LENGTH, TARGET_TEMPERATURES, names_a_device
 
-# The clocks of the sender and the server may differ a little.
+# The clocks of a sensor's collector and the server may differ a little.
 MAX_FUTURE = timedelta(minutes=5)
 
 # No clock of this project was ever right outside of this time.
@@ -116,13 +116,22 @@ def parse_heating(payload: bytes) -> HeatingReading:
     )
 
 
+def max_future(message: Message) -> timedelta:
+    """Return how far the clock of the sender may be ahead of ours.
+
+    Only the collector of the sensors can run on another computer. All others use our clock, so
+    what they really measured is never in the future.
+    """
+    return MAX_FUTURE if isinstance(message, Reading | Rejection) else timedelta(0)
+
+
 def problem_with_time(message: Message, *, now: datetime, max_age: timedelta) -> str | None:
     """Return why the time of a message does not fit to `now`, or None.
 
     The message can still be right, because the clock that says `now` can be wrong.
     """
     time = message.rejected_at if isinstance(message, Rejection) else message.measured_at
-    if time > now + MAX_FUTURE:
+    if time > now + max_future(message):
         return "its time is in the future"
     if time < now - max_age:
         return "its time is too long ago"

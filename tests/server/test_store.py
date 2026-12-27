@@ -285,9 +285,9 @@ def test_only_heating_that_can_be_real_replaces_a_marked_one(save, worker_db, ch
     save([heating(0)])
     worker_db.execute("UPDATE heating_readings SET clock_was_wrong = true")
     other = dataclasses.replace(heating(0), **change)
-    save([other], minute=-5.01)
+    save([other], minute=-0.01)
     assert [row[-1] for row in heating_rows(worker_db)] == [True]
-    save([other], minute=-5)
+    save([other], minute=0)
     assert [row[-1] for row in heating_rows(worker_db)] == [False]
 
 
