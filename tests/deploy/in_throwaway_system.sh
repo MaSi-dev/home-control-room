@@ -26,7 +26,7 @@ NAME=throwaway-$$
 PACKAGES=
 # The versions of Debian, as on the Pi.
 if [[ $1 != test_service.sh ]]; then PACKAGES="docker.io docker-cli docker-compose iproute2"; fi
-if [[ $1 == test_https.sh ]]; then PACKAGES+=" iptables ufw"; fi
+if [[ $1 == test_https.sh ]]; then PACKAGES+=" curl iptables ufw"; fi
 
 clean_up() {
     docker rm --force --volumes "$NAME"

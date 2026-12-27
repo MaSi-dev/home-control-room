@@ -114,7 +114,14 @@ test_firewall() {
     sudo systemd-run --quiet --collect --unit=other-ssh python3 -m http.server 22
     sudo systemd-run --quiet --collect --unit=other-program python3 -m http.server 9000
     expect "without the firewall, other programs are open" wait_for 10 is_open home "$PI:9000"
+    sudo ufw allow 22/tcp # as somebody could have done it before
     expect "the commands work" quietly bash -euc "$commands"
+    expect "an old rule still lets everyone in" test "$(sudo ufw status numbered | grep -c Anywhere)" = 2
+    expect "also from the internet" is_open internet "$PUBLIC:22"
+    # The command from the README, with this rule.
+    expect "it can be deleted" quietly bash -euc \
+        "$(grep -E '^ *sudo ufw delete allow OpenSSH$' "$REPO/README.md" | sed "s|OpenSSH|22/tcp|")"
+    refuse "together with the one for IPv6" grep -qE "Anywhere|v6" <(sudo ufw status numbered)
     sudo ufw status verbose
 
     mapfile -t places < <(private_places "$PI")
@@ -220,6 +227,30 @@ test_login_limit() {
         quietly log_in "$ADDRESS" alex "$ADMIN_PASSWORD"
     NETWORK=home SERVER=$PI CLIENT=$TABLET expect "another device still can" \
         quietly log_in "$ADDRESS" alex "$ADMIN_PASSWORD"
+}
+
+# Many large uploads at once. Without a limit in the proxy, they need more than its 128 MB of memory.
+test_uploads() {
+    echo "== 60 uploads of 20 MB at the same moment"
+    local proxy started version number answers
+    proxy=$(container caddy)
+    started=$(in_docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' "$proxy")
+    truncate -s 20M "$WORK/upload"
+    head -c 66000 /dev/zero >"$WORK/small"
+    for version in --http1.1 --http2; do
+        answers=$(for number in {1..60}; do upload "$version" "$WORK/upload" & done; wait)
+        expect "the proxy refuses all of them ($version)" test "$(sort -u <<<"$answers")" = 413
+        expect "the API still answers for a little too much" test "$(upload "$version" "$WORK/small")" = 400
+    done
+    echo "The proxy needed at most $(($(in_docker exec "$proxy" cat /sys/fs/cgroup/memory.peak) >> 20)) MB."
+    expect "Linux did not end the proxy" test "$started" = \
+        "$(in_docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' "$proxy")"
+    NETWORK=home SERVER=$PI expect "a phone reaches the web app" answers 200 "$ADDRESS" GET /
+}
+upload() { # upload VERSION FILE   prints the status of the answer
+    sudo ip netns exec home curl --silent --output /dev/null --write-out '%{http_code}\n' --max-time 30 \
+        "$1" --cacert "$WORK/authority.crt" --resolve "$ADDRESS:443:$PI" \
+        --header "Origin: https://$ADDRESS" --data-binary "@$2" "https://$ADDRESS/api/session" || true
 }
 
 # --- The certificate authority ---
@@ -495,6 +526,7 @@ if [[ $PART == network ]]; then
     test_without_firewall
     test_proxy
     test_login_limit
+    test_uploads
     test_firewall
 else
     install_interrupter
