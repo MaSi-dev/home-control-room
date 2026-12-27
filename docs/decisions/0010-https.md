@@ -65,7 +65,7 @@ Measured on 2026-12-26 on a virtual Debian 13 arm64 machine with 4 GB. The limit
 | 200 clients at once | 35 MB |
 | 1000 open connections | 64 MB |
 | 1000 connections that each send 15 KB of a request and stop | 97 MB |
-| 60 uploads of 20 MB at the same moment | above the limit: Linux ends Caddy, and Docker starts it again within a second |
+| 60 uploads of 20 MB at the same moment | 19 MB, measured on 2026-12-27 in the automatic test. Before Caddy had a limit for uploads: more than 128 MB, so Linux ended it and Docker started it again |
 
 ## Known limits
 
