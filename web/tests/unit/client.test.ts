@@ -453,38 +453,39 @@ describe("changes of the session", () => {
   });
 
   it.each([
-    ["the rest of the answer was lost", new TypeError("invented")],
-    ["the answer makes no sense", new Response("<html>")],
-  ])("are found out if %s", async (_, answer) => {
-    // The browser already has the new cookie.
-    const { client, onSession, onChange } = setUp(
-      json(session()),
-      json(session()),
-      answer,
-      json(session(1, "invented-b")),
-    );
-    await client.loadSession();
-    await failure(client.changePassword(words));
-    await vi.waitFor(() => expect(onChange.mock.calls).toEqual([["password"]]));
-    expect(onSession).toHaveBeenLastCalledWith(session(1, "invented-b"), false);
+    ["the rest of the answer was lost", () => new TypeError("invented")],
+    ["the answer makes no sense", () => new Response("<html>")],
+    ["the proxy got no answer", () => new Response("<html>", { status: 502 })],
+  ])("are told to the other tabs once and before their turn if %s", async (_, answer) => {
+    for (const start of [
+      (client: Client) => client.changePassword(words),
+      (client: Client) => client.logout(),
+    ]) {
+      // The browser already has the new cookie. Or even the question after it gets no answer.
+      for (const after of [json(session(1, "invented-b")), new TypeError("invented")]) {
+        const { client, calls, hasLock, onSession, onChange } = setUp(
+          json(session()),
+          json(session()),
+          answer(),
+          after,
+        );
+        const withLock: boolean[] = [];
+        onChange.mockImplementation(() => withLock.push(hasLock()));
+        await client.loadSession();
+        await failure(start(client));
+        await vi.waitFor(() => expect(calls).toHaveLength(4));
+        await new Promise((done) => setTimeout(done, 10));
+        expect(withLock).toEqual([true]);
+        const found = after instanceof Error ? session() : session(1, "invented-b");
+        expect(onSession).toHaveBeenLastCalledWith(found, false);
+      }
+    }
   });
 
-  it("are no reason to hide the other tabs if nothing changed", async () => {
-    const { client, calls, onChange } = setUp(
-      json(session(1)),
-      json(session(1)),
-      new TypeError("invented"),
-      json(session(1)),
-      json(session(1)),
-      new TypeError("invented"),
-      new TypeError("invented"),
-    );
+  it("are no reason to disturb the other tabs if the server refused them", async () => {
+    const { client, onChange } = setUp(json(session()), json(session()), refusal(400, "invalid"));
     await client.loadSession();
-    for (const count of [4, 7]) {
-      expect((await failure(client.changePassword(words))).code).toBe("network");
-      await vi.waitFor(() => expect(calls).toHaveLength(count));
-    }
-    await new Promise((done) => setTimeout(done, 10));
+    expect((await failure(client.changePassword(words))).code).toBe("invalid");
     expect(onChange).not.toHaveBeenCalled();
   });
 });

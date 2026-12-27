@@ -4,6 +4,8 @@ import { expect, NO_CONNECTION, setVisible, test } from "./fixtures.ts";
 
 test.use({ serviceWorkers: "allow" });
 
+test.use({ serviceWorkers: "allow" });
+
 /** Waits until the service worker has stored the app. */
 async function installed(page: Page) {
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);

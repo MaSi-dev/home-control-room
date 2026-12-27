@@ -1,9 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import type { Page } from "@playwright/test";
 import { AppServer } from "../../mock/server.ts";
 import { expect, logIn, test } from "./fixtures.ts";
 
 const WEB = fileURLToPath(new URL("../..", import.meta.url));
+
+// It sets the server back, also the passwords that another test has changed.
+test.beforeEach(({ mock: _ }) => {});
 
 test("the demo and a real server do not end each other's login", async ({
   page,
@@ -23,10 +27,15 @@ test("the demo and a real server do not end each other's login", async ({
   const other = await context.newPage();
   await page.goto("/");
   await other.goto(demo.url);
-  for (const one of [page, other]) await logIn(one);
+  const isLoggedIn = (one: Page) =>
+    expect(one.getByRole("navigation", { name: "Main menu" })).toBeVisible();
+  for (const one of [page, other]) {
+    await logIn(one);
+    await isLoggedIn(one); // a page that is loaded again too early never gets the answer
+  }
   for (const one of [page, other, page]) {
     await one.reload();
-    await expect(one.getByRole("navigation", { name: "Main menu" })).toBeVisible();
+    await isLoggedIn(one);
   }
   // A logout in one of them does not touch the other one.
   await other.goto(`${demo.url}/#/account`);
