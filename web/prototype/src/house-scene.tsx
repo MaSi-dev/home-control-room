@@ -1,10 +1,12 @@
 import type { ComponentChildren } from "preact";
-import { land, line, type Point, scatter } from "./shapes.ts";
+import type { DayTime } from "./demo.ts";
+import { land, type Point, scatter } from "./shapes.ts";
 import type { HomeView, RoomView } from "./view.ts";
 
 /*
- * Our own drawing: a wide valley, and a house that is cut open. Each window of the house is a real
- * room. The page only shows a part of the valley: `--at` in house.css says where the house stands.
+ * Our own drawing: a house on a hill that is cut open, so each window is a real room. Everything in
+ * it says something: the sky is the time, mist is humid air, dashed is unknown, and a flag is an
+ * open ticket. `--at` and `--s` in home.css say where the house stands and how large it is.
  */
 const WIDTH = 3400;
 const HEIGHT = 640;
@@ -12,240 +14,159 @@ const HOUSE_X = 2300;
 const HOUSE_WIDTH = 420;
 const FLOOR = 566;
 const GAP = 8;
+const CELL_WIDTH = 124;
 const CELL_HEIGHT = 88;
 
 const FAR: Point[] = [
-  [0, 392],
-  [240, 340],
-  [520, 398],
-  [800, 318],
-  [1090, 384],
-  [1360, 306],
-  [1640, 376],
-  [1880, 322],
-  [2120, 372],
-  [2440, 292],
-  [2720, 362],
-  [3020, 312],
-  [3400, 372],
-];
-const MIDDLE: Point[] = [
-  [0, 452],
-  [300, 408],
-  [620, 470],
-  [960, 398],
-  [1290, 462],
-  [1600, 392],
-  [1900, 452],
-  [2250, 404],
-  [2620, 452],
-  [2920, 392],
-  [3400, 446],
+  [0, 470],
+  [520, 438],
+  [1000, 486],
+  [1480, 424],
+  [1900, 476],
+  [2180, 452],
+  [2560, 414],
+  [2960, 470],
+  [3400, 436],
 ];
 const NEAR: Point[] = [
-  [0, 512],
-  [350, 474],
-  [760, 528],
-  [1150, 462],
-  [1500, 520],
-  [1840, 476],
-  [2200, 508],
-  [2600, 488],
-  [3000, 520],
-  [3400, 480],
+  [0, 530],
+  [620, 500],
+  [1240, 548],
+  [1820, 498],
+  [2160, 532],
+  [2620, 520],
+  [3020, 494],
+  [3400, 528],
 ];
 const FRONT: Point[] = [
-  [0, 596],
-  [500, 566],
-  [1000, 604],
-  [1500, 578],
-  [1850, 588],
-  [2080, 560],
+  [0, 604],
+  [900, 584],
+  [1700, 600],
+  [2060, 566],
   [2300, 556],
-  [2520, 560],
-  [2800, 590],
-  [3400, 572],
+  [2540, 566],
+  [2860, 594],
+  [3400, 580],
 ];
 
-const TREES: [x: number, y: number, size: number][] = [
-  [1010, 604, 0.9],
-  [1190, 594, 1.25],
-  [1262, 596, 0.8],
-  [1420, 586, 1],
-  [1560, 584, 1.35],
-  [1640, 588, 0.85],
-  [1890, 586, 1.1],
-  [2040, 572, 0.8],
-  [2562, 570, 1.15],
-  [2632, 578, 0.75],
-  [2810, 592, 1.3],
-  [2950, 588, 0.9],
-  [3110, 584, 1.2],
-];
+/** The sky, the hills and the ground. The weather belongs to the rooms, so it is optional. */
+function Valley(props: {
+  time: DayTime;
+  mist?: boolean;
+  /** Where the stars begin, so that none stands behind the menu. */
+  stars: number;
+  children: ComponentChildren;
+}) {
+  const { time, mist = false, stars, children } = props;
+  return (
+    <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} aria-hidden="true" focusable="false">
+      <Paints />
+      {time === "night" && <Stars from={stars} />}
+      <g class={`light ${time}`}>
+        <circle class="glow" r="120" fill="url(#glow)" />
+        {time === "night" ? (
+          <path class="moon" d="M14 -30A32 32 0 1 0 30 14 26 26 0 0 1 14 -30Z" />
+        ) : (
+          <circle class="sun" r="32" />
+        )}
+      </g>
+      <path class="land far" d={land(FAR, HEIGHT)} />
+      {mist && (
+        <g class="mist slow">
+          <ellipse cx="1700" cy="470" rx="620" ry="52" fill="url(#mist)" />
+          <ellipse cx="2560" cy="456" rx="560" ry="54" fill="url(#mist)" />
+        </g>
+      )}
+      <path class="land near" d={land(NEAR, HEIGHT)} />
+      {mist && (
+        <g class="mist">
+          <ellipse cx="1900" cy="548" rx="420" ry="40" fill="url(#mist)" />
+          <ellipse cx="2800" cy="548" rx="440" ry="42" fill="url(#mist)" />
+        </g>
+      )}
+      {/* The hill goes far down, because a large screen shows more of it. */}
+      <path class="land front" d={land(FRONT, HEIGHT + 400)} />
+      {children}
+    </svg>
+  );
+}
+
+function Paints() {
+  return (
+    <defs>
+      <radialGradient id="mist">
+        <stop class="mist-inside" offset="0" />
+        <stop class="mist-inside soft" offset="0.55" />
+        <stop class="mist-outside" offset="1" />
+      </radialGradient>
+      <radialGradient id="glow">
+        <stop class="glow-inside" offset="0" />
+        <stop class="glow-outside" offset="1" />
+      </radialGradient>
+      <pattern
+        id="unknown"
+        width="9"
+        height="9"
+        patternUnits="userSpaceOnUse"
+        patternTransform="rotate(45)"
+      >
+        <path class="hatch" d="M0 0v9" />
+      </pattern>
+    </defs>
+  );
+}
+
+function Stars({ from }: { from: number }) {
+  return (
+    <g class="stars">
+      {Array.from({ length: 70 }, (_, index) => {
+        const x = Math.round(scatter(index + 3) * WIDTH);
+        const y = Math.round(from + scatter(index + 211) * (430 - from));
+        return <circle key={index} cx={x} cy={y} r={1 + scatter(index + 97) * 1.2} />;
+      })}
+    </g>
+  );
+}
 
 export function HouseScene({ home }: { home: HomeView }) {
-  const { lost, ticket, time } = home;
-  // A room keeps its place in the house in every language. The cards are sorted by name.
+  const { lost, open, chosen } = home;
+  // A room keeps its place in the house in every language. The list is sorted by name.
   const rooms = home.rooms.toSorted((a, b) => a.room.id - b.room.id);
   const humid = rooms.some((one) => one.humid);
   return (
     <div class={`scene ${lost ? "sketch" : ""}`} aria-hidden="true">
-      <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} aria-hidden="true" focusable="false">
-        <defs>
-          <radialGradient id="mist">
-            <stop class="mist-inside" offset="0" />
-            <stop class="mist-inside soft" offset="0.55" />
-            <stop class="mist-outside" offset="1" />
-          </radialGradient>
-          <radialGradient id="glow">
-            <stop class="glow-inside" offset="0" />
-            <stop class="glow-outside" offset="1" />
-          </radialGradient>
-          <pattern
-            id="unknown"
-            width="9"
-            height="9"
-            patternUnits="userSpaceOnUse"
-            patternTransform="rotate(45)"
-          >
-            <path class="hatch" d="M0 0v9" />
-          </pattern>
-        </defs>
-
-        {time === "night" && !lost && <Stars />}
-        {!lost && (
-          <g class={`light ${time}`}>
-            <circle class="glow" r="150" fill="url(#glow)" />
-            {time === "night" ? (
-              <path class="moon" d="M14 -30A32 32 0 1 0 30 14 26 26 0 0 1 14 -30Z" />
-            ) : (
-              <circle class="sun" r="34" />
-            )}
-          </g>
-        )}
-        {(time === "morning" || time === "midday") && !lost && !humid && <Birds />}
-
-        <path class="land far" d={land(FAR, HEIGHT)} />
-        <path class="land middle" d={land(MIDDLE, HEIGHT)} />
-        <Orchard />
-        <path class="land near" d={land(NEAR, HEIGHT)} />
-        <Fields />
-        {humid && (
-          <g class="mist slow">
-            <ellipse cx="1500" cy="446" rx="620" ry="62" fill="url(#mist)" />
-            <ellipse cx="2560" cy="410" rx="620" ry="70" fill="url(#mist)" />
-            <ellipse cx="2060" cy="470" rx="380" ry="62" fill="url(#mist)" />
-          </g>
-        )}
-        <path class="land front" d={land(FRONT, HEIGHT + 4)} />
-        <path
-          class="path"
-          d="M2286 562c-6 14 34 18 22 34s-66 18-60 48h62c-2-24 46-30 54-50 6-16-36-18-40-32Z"
+      <Valley time={chosen.time} mist={humid} stars={275}>
+        <House
+          rooms={rooms}
+          flag={open.length > 0}
+          night={chosen.time === "night" || chosen.time === "sunset"}
         />
-        {TREES.map(([x, y, size]) => (
-          <Tree key={x} x={x} y={y} size={size} />
-        ))}
-        <House rooms={rooms} flag={ticket !== null} night={time === "night" || time === "sunset"} />
-        {humid && (
-          <>
-            <g class="mist">
-              <ellipse cx="1240" cy="556" rx="560" ry="54" fill="url(#mist)" />
-              <ellipse cx="1860" cy="556" rx="330" ry="50" fill="url(#mist)" />
-              <ellipse cx="2950" cy="552" rx="440" ry="56" fill="url(#mist)" />
-            </g>
-            <g class="mist slow">
-              <ellipse cx="1720" cy="598" rx="520" ry="42" fill="url(#mist)" />
-              <ellipse cx="2420" cy="602" rx="420" ry="34" fill="url(#mist)" />
-            </g>
-          </>
-        )}
-      </svg>
+      </Valley>
     </div>
   );
 }
 
-function Stars() {
+/** For the login: the shutters are closed, because nobody may see the home before the login. */
+export function ClosedHouse({ time }: { time: DayTime }) {
+  const height = CELL_HEIGHT + 2 * GAP;
   return (
-    <g class="stars">
-      {Array.from({ length: 90 }, (_, index) => {
-        const x = Math.round(scatter(index + 3) * WIDTH);
-        const y = Math.round(scatter(index + 211) * 290);
-        const size = 1 + scatter(index + 97) * 1.5;
-        return <circle key={index} class={index % 7 === 0 ? "blink" : ""} cx={x} cy={y} r={size} />;
-      })}
-    </g>
-  );
-}
-
-function Birds() {
-  return (
-    <g class="birds">
-      <path d="M1880 268q10-11 19 0 10-11 19 0M1942 242q8-9 15 0 8-9 15 0M1846 232q7-8 13 0 7-8 13 0" />
-    </g>
-  );
-}
-
-/** Rows of small trees on the hill behind. */
-function Orchard() {
-  return (
-    <g class="orchard">
-      {Array.from({ length: 21 }, (_, index) => {
-        const row = index % 3;
-        const x = 1500 + Math.floor(index / 3) * 34 + row * 12;
-        return (
-          <circle key={index} cx={x} cy={420 + row * 18 + Math.abs(x - 1610) * 0.1} r={7 + row} />
-        );
-      })}
-      {Array.from({ length: 15 }, (_, index) => {
-        const row = index % 3;
-        const x = 2880 + Math.floor(index / 3) * 36 + row * 12;
-        return (
-          <circle key={index} cx={x} cy={420 + row * 18 + Math.abs(x - 2940) * 0.1} r={7 + row} />
-        );
-      })}
-    </g>
-  );
-}
-
-/** Furrows that follow the hill. */
-function Fields() {
-  const rows = [0, 1, 2, 3];
-  return (
-    <g class="fields">
-      {rows.map((row) => (
-        <path
-          key={row}
-          d={line([
-            [960 - row * 20, 512 + row * 15],
-            [1150, 480 + row * 17],
-            [1330 + row * 14, 514 + row * 14],
-          ])}
-        />
-      ))}
-      {rows.map((row) => (
-        <path
-          key={row}
-          d={line([
-            [2560 + row * 14, 502 + row * 13],
-            [2700, 506 + row * 14],
-            [2900 - row * 16, 520 + row * 12],
-          ])}
-        />
-      ))}
-    </g>
-  );
-}
-
-function Tree({ x, y, size }: { x: number; y: number; size: number }) {
-  return (
-    <g class="tree" transform={`translate(${x} ${y}) scale(${size})`}>
-      <path class="trunk" d="M0 2V-34M0-16l9-10" />
-      <path
-        class="crown"
-        d="M0-88c14 0 21 9 21 19 9 3 13 10 13 18 0 13-13 21-34 21s-34-8-34-21c0-8 4-15 13-18 0-10 7-19 21-19Z"
-      />
-      <path class="crown-light" d="M-3-82c8-3 17 2 18 12 7 2 11 7 12 13-14-6-29-8-30-25Z" />
-    </g>
+    <div class="scene" aria-hidden="true">
+      <Valley time={time} stars={0}>
+        <g class="house" transform={`translate(${HOUSE_X - HOUSE_WIDTH / 2} ${FLOOR - height})`}>
+          <path class="roof" d={`M-26 0 34-72h${HOUSE_WIDTH - 68}l60 72Z`} />
+          <rect class="wall" x="0" y="0" width={HOUSE_WIDTH} height={height} />
+          {[34, 106, 276, 348].map((x) => (
+            <g key={x} class="shutter" transform={`translate(${x} 26)`}>
+              <rect width="38" height="46" rx="3" />
+              <path d="M19 4v38M6 14h8M6 23h8M6 32h8M24 14h8M24 23h8M24 32h8" />
+            </g>
+          ))}
+          <path class="door" d={`M186 ${height}V38a24 24 0 0 1 48 0v${height - 38}Z`} />
+          <circle class="wall" cx="224" cy="70" r="3" />
+          <rect class="step" x="-12" y={height - 2} width={HOUSE_WIDTH + 24} height="7" rx="2" />
+        </g>
+      </Valley>
+    </div>
   );
 }
 
@@ -254,22 +175,15 @@ function House({ rooms, flag, night }: { rooms: RoomView[]; flag: boolean; night
   const columns = Math.max(1, Math.ceil(rooms.length / rows));
   const cell = (HOUSE_WIDTH - GAP * (columns + 1)) / columns;
   const height = rows * (CELL_HEIGHT + GAP) + GAP;
-  const middle = HOUSE_WIDTH / 2;
   return (
-    <g class="house" transform={`translate(${HOUSE_X - middle} ${FLOOR - height})`}>
-      <path class="chimney" d="M232 0v-104h30V0ZM227-110h40v9h-40Z" />
+    <g class="house" transform={`translate(${HOUSE_X - HOUSE_WIDTH / 2} ${FLOOR - height})`}>
       {flag && (
         <g class="flag">
-          <path class="flag-pole" d="M330-30v-112" />
-          <g class="flag-cloth">
-            <path d="M330-140h70v15a9 9 0 0 0 0 18v15h-70Z" />
-            <path class="flag-line" d="M382-134v38" />
-            <path class="flag-text" d="M343-124h24M343-113h28M343-102h16" />
-          </g>
+          <path class="flag-pole" d="M330-60v-76" />
+          <path class="flag-cloth" d="M330-136h58l-13 18 13 18h-58Z" />
         </g>
       )}
       <path class="roof" d={`M-26 0 34-72h${HOUSE_WIDTH - 68}l60 72Z`} />
-      <path class="roof-light" d="M34-72h352l8 10H26ZM10-44h400M-8-22h436" />
       <rect class="wall" x="0" y="0" width={HOUSE_WIDTH} height={height} />
       {rooms.map((one, index) => (
         <Cell
@@ -286,9 +200,24 @@ function House({ rooms, flag, night }: { rooms: RoomView[]; flag: boolean; night
   );
 }
 
+/** The same room, large, on its own page. */
+export function RoomScene({ view, night }: { view: RoomView; night: boolean }) {
+  return (
+    <svg
+      class={`room-scene ${view.unknown ? "unknown" : ""}`}
+      viewBox={`0 0 ${CELL_WIDTH} ${CELL_HEIGHT}`}
+      aria-hidden="true"
+      focusable="false"
+    >
+      <Paints />
+      <Cell view={view} night={night} width={CELL_WIDTH} x={0} y={0} />
+    </svg>
+  );
+}
+
 function Cell(props: { view: RoomView; x: number; y: number; width: number; night: boolean }) {
   const { view, x, y, width, night } = props;
-  const { room, unknown, humid, lit, ticket } = view;
+  const { room, unknown, humid, lit, hasTicket } = view;
   const drawing = FURNITURE[room.name] ?? FURNITURE.other;
   return (
     <g class={`cell ${night ? (lit ? "lit" : "dark") : ""}`} transform={`translate(${x} ${y})`}>
@@ -300,7 +229,7 @@ function Cell(props: { view: RoomView; x: number; y: number; width: number; nigh
       ) : (
         <>
           <rect class={`cell-paint tint-${room.id}`} width={width} height={CELL_HEIGHT} rx="4" />
-          <g transform={`translate(${(width - 124) / 2} 0)`}>{drawing}</g>
+          <g transform={`translate(${(width - CELL_WIDTH) / 2} 0)`}>{drawing}</g>
         </>
       )}
       {humid && (
@@ -313,7 +242,7 @@ function Cell(props: { view: RoomView; x: number; y: number; width: number; nigh
           </g>
         </svg>
       )}
-      {ticket && (
+      {hasTicket && (
         <rect class="cell-ticket" x="-2" y="-2" width={width + 4} height={CELL_HEIGHT + 4} rx="6" />
       )}
     </g>

@@ -1,7 +1,7 @@
 export type Point = readonly [x: number, y: number];
 
 /** A soft line through the middle of each pair of points. */
-export function line(points: readonly Point[]): string {
+function line(points: readonly Point[]): string {
   const [first = [0, 0]] = points;
   let path = `M${first[0]} ${first[1]}`;
   for (let index = 1; index < points.length - 1; index++) {

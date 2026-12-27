@@ -50,8 +50,8 @@ export const FlagIcon = () => (
     <path d="M5.5 21V4M5.5 5h13l-2.5 4 2.5 4h-13" />
   </Icon>
 );
-export const HeatingIcon = () => (
+export const NextIcon = () => (
   <Icon>
-    <path d="M6 8v10M10 8v10M14 8v10M18 8v10M3.5 10.5h17M3.5 15.5h17M6 18v2M18 18v2M9 5c0-1 1-1 1-2M14 5c0-1 1-1 1-2" />
+    <path d="m9 5 7 7-7 7" />
   </Icon>
 );

@@ -1,20 +1,38 @@
-/* Looks different from both directions on purpose, because it is not part of the app. */
+/* Looks different from the app on purpose, because it is not part of it. */
 .demo-bar {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.35rem 0.6rem;
-  padding: 0.5rem 0.75rem;
-  background: #17181a;
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  right: 0;
   color: #f2f2f2;
   font:
-    0.8125rem / 1.3 system-ui,
+    0.9375rem / 1.3 system-ui,
     sans-serif;
+}
+.demo-bar summary {
+  width: max-content;
+  min-height: 2.75rem;
+  margin-left: auto;
+  padding: 0.75rem 0.9rem;
+  border-radius: 0 0 0 0.9rem;
+  background: #17181a;
+  list-style: none;
+}
+.demo-bar summary::-webkit-details-marker {
+  display: none;
+}
+.demo-bar form {
+  display: grid;
+  gap: 0.6rem;
+  width: min(100vw, 20rem);
+  padding: 0.75rem;
+  background: #17181a;
 }
 .demo-bar label {
   display: grid;
   gap: 0.15rem;
 }
-.demo-bar span {
+.demo-bar label span {
   color: #b9bcc0;
 }
 .demo-bar select {
@@ -23,6 +41,8 @@
   padding: 0 0.5rem;
   border: 1px solid #6b7076;
   border-radius: 0.4rem;
+  /* Safari ignores the height of its own select. */
+  appearance: none;
   background: #26282b;
   color: inherit;
   font-family: inherit;
@@ -30,32 +50,22 @@
 }
 .demo-bar :focus-visible {
   outline-color: #fff;
-}
-.later {
-  position: fixed;
-  z-index: 9;
-  bottom: 6rem;
-  left: 50%;
-  padding: 0.75rem 1.1rem;
-  border-radius: 2rem;
-  background: #17181a;
-  color: #fff;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(-50%, 0.5rem);
-  transition:
-    opacity 0.2s,
-    transform 0.2s;
-}
-.later.shown {
-  opacity: 1;
-  transform: translate(-50%, 0);
+  outline-offset: -3px;
 }
 @media (min-width: 56rem) {
   .demo-bar {
+    position: static;
+    background: #17181a;
+  }
+  .demo-bar summary {
+    display: none;
+  }
+  .demo-bar form {
     display: flex;
     justify-content: center;
     gap: 1.25rem;
+    width: auto;
+    padding: 0.5rem;
   }
   .demo-bar label {
     display: flex;

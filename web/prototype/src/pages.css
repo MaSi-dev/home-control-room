@@ -1,0 +1,412 @@
+/* All pages except the home screen: a thin strip of the same sky, and then the content. */
+.top {
+  padding: calc(0.6rem + env(safe-area-inset-top)) 1rem 0.6rem;
+  background: var(--sky-top);
+}
+.page {
+  max-width: 78rem;
+  margin-inline: auto;
+  padding: 0.5rem 0.75rem calc(6rem + env(safe-area-inset-bottom));
+}
+.narrow {
+  max-width: 46rem;
+  margin-inline: auto;
+  padding-top: 0.75rem;
+}
+.stack,
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  align-content: start;
+}
+.page h1 {
+  font-size: 2.25rem;
+  line-height: 1.05;
+}
+.page-head {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0 0.35rem 0.35rem;
+}
+.narrow > h1 {
+  padding: 0 0.35rem 0.35rem;
+}
+.back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.75rem;
+  padding-right: 1rem;
+  text-decoration: none;
+}
+.panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.8rem;
+  align-content: start;
+  padding: 1.1rem 1.1rem 1.2rem;
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.panel > .button {
+  justify-self: start;
+}
+details.panel {
+  display: block;
+}
+.panel.chart {
+  display: block;
+}
+.toast:empty {
+  display: none;
+}
+.toast {
+  font-weight: 600;
+}
+.notice {
+  display: grid;
+  gap: 0.5rem;
+  padding: 2rem 1.1rem;
+  text-align: center;
+}
+.choices.row .options {
+  max-width: none;
+  border-color: transparent;
+  background: var(--panel);
+}
+
+/* One room: its paint, its drawing, and what is true now. */
+.room-head {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42%;
+  gap: 0.35rem 0.75rem;
+  padding: 1.1rem;
+  border-radius: var(--radius);
+  background: var(--paint);
+}
+.room-head h1,
+.room-head .room-state,
+.room-head dl,
+.room-last {
+  grid-column: 1;
+}
+.room-head h1 {
+  hyphens: manual;
+}
+.room-head dl,
+.room-last {
+  padding-top: 0.7rem;
+}
+.room-scene {
+  align-self: center;
+  grid-row: 1 / span 3;
+  grid-column: 2;
+  width: 100%;
+  overflow: visible;
+}
+/* A window of the house, with a piece of its wall. */
+.room-scene:not(.unknown) {
+  border: 0.4rem solid var(--wall);
+  border-radius: 0.6rem;
+  overflow: hidden;
+}
+.room-head dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1.4rem;
+}
+.room-head dl > div {
+  display: grid;
+}
+.room-head dt {
+  order: 2;
+  font-size: 0.875rem;
+}
+.room-head dd {
+  font-size: 1.875rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.room-last {
+  display: grid;
+  font-weight: 600;
+}
+.room-last span {
+  font-weight: 400;
+}
+
+/* On its own page, the frame around the head already marks the open ticket. */
+.room-scene .cell-ticket {
+  display: none;
+}
+
+/* A chart without a fresh reading: the large number would look like now. It comes back while a
+   person reads single values with the finger, the mouse or the arrow keys. */
+.past .chart:not(:has(.cursor)) :is(.chart-value, .chart-when) {
+  visibility: hidden;
+}
+.chart .legend {
+  gap: 0.25rem 1.25rem;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  gap: 0.9rem 1rem;
+}
+.facts dt {
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+.facts dd {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.facts dd.none {
+  font-weight: 400;
+}
+.facts small {
+  display: block;
+  color: var(--ink-soft);
+  font-weight: 400;
+}
+.light-state,
+.mould {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.mould-panel ul {
+  display: grid;
+  gap: 0.4rem;
+  padding-left: 1.1rem;
+  list-style: disc;
+}
+
+/* Tickets */
+.ticket-list {
+  display: grid;
+  gap: 0.6rem;
+}
+.ticket-list li {
+  position: relative;
+  display: grid;
+  gap: 0.55rem;
+  padding: 1rem 1.1rem;
+  border-left: 0.6rem solid var(--paint);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.ticket-list a {
+  text-decoration: none;
+}
+.ticket-list a::after {
+  position: absolute;
+  inset: 0 0 0 -0.6rem;
+  border-radius: var(--radius);
+  content: "";
+}
+.ticket-list a:focus-visible {
+  outline: none;
+}
+.ticket-list a:focus-visible::after {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+}
+.times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+.ticket-list .quiet {
+  font-size: 0.9375rem;
+}
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.tag,
+.overdue {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1rem 0.7rem;
+  border: 1px solid var(--edge);
+  border-radius: 1rem;
+  font-size: 0.9375rem;
+}
+.tag.urgent,
+.tag.new,
+.overdue {
+  border-color: transparent;
+  background: var(--alert-fill);
+  color: var(--on-alert);
+  font-weight: 600;
+}
+.target p {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 1rem;
+  font-variant-numeric: tabular-nums;
+}
+.panel > .target strong {
+  font-size: 1.25rem;
+}
+.target svg {
+  width: 100%;
+  height: 8px;
+  margin-top: 0.4rem;
+}
+.target-track {
+  fill: var(--track);
+}
+.target-used {
+  fill: var(--alert-mark);
+}
+.verdict {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.verdict.missed {
+  color: var(--alert);
+  font-weight: 600;
+}
+.handling {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 1rem;
+}
+.history li {
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.history li:first-child {
+  padding-top: 0;
+}
+.history .quiet {
+  font-size: 0.9375rem;
+}
+/* Only text, with the lines as the person typed them. */
+.comment {
+  margin-top: 0.5rem;
+  padding: 0.6rem 0.9rem;
+  border-radius: var(--radius-small);
+  background: var(--well);
+  white-space: pre-wrap;
+}
+
+/* Audit log */
+.log h2 {
+  padding: 0.75rem 0.35rem 0.5rem;
+  font-size: 1.375rem;
+}
+.log ol {
+  padding: 0.25rem 1.1rem;
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.log li {
+  display: grid;
+  grid-template-columns: 3.25rem minmax(0, 1fr);
+  gap: 0.5rem;
+  padding: 0.8rem 0;
+  overflow-wrap: anywhere;
+}
+.log li + li {
+  border-top: 1px solid var(--line);
+}
+.log time {
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.log a {
+  display: inline-block;
+  padding-block: 0.7rem;
+  margin-block: -0.7rem;
+}
+
+/* Login */
+.gate {
+  display: grid;
+  min-height: 100dvh;
+  align-content: start;
+}
+.gate-main {
+  display: grid;
+  gap: 1.1rem;
+  width: min(100%, 26rem);
+  margin-inline: auto;
+  padding: 1rem 1rem 2rem;
+}
+.gate h1 {
+  font-size: 2.5rem;
+  line-height: 1.05;
+}
+
+@media (min-width: 56rem) {
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 1.1rem max(2.5rem, (100% - 78rem) / 2);
+  }
+  .page {
+    padding: 1rem 2.5rem 3rem;
+  }
+  @media (min-width: 83rem) {
+    .page {
+      padding-inline: 0;
+    }
+  }
+  .page h1 {
+    font-size: 3.25rem;
+  }
+  .split {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+  }
+  /* The third part comes last on a phone, and here it fills the space under the charts. */
+  .split.three {
+    grid-template-rows: auto 1fr;
+  }
+  .split.three > :nth-child(2) {
+    grid-row: 1 / span 2;
+    grid-column: 2;
+  }
+  .stack {
+    gap: 1rem;
+  }
+  .panel {
+    padding: 1.4rem 1.5rem 1.5rem;
+  }
+  .room-head {
+    grid-template-columns: minmax(0, 1fr) 16rem;
+    padding: 1.4rem 1.5rem;
+  }
+  .gate {
+    grid-template-columns: 1.4fr 1fr;
+    align-content: stretch;
+  }
+  .gate .hero {
+    --h: 100%;
+    --at: 50%;
+    --below: 22%;
+    --s: 0.075rem;
+  }
+  .gate .hero-bar {
+    width: auto;
+    padding: 1.5rem 2rem;
+  }
+  .gate-main {
+    align-content: center;
+    padding: 2rem;
+  }
+}

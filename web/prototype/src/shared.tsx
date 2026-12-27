@@ -1,6 +1,10 @@
+import type { ComponentChildren } from "preact";
 import type { Ticket } from "../../src/api/types.ts";
+import { roomName } from "../../src/lib/rooms.ts";
+import { href } from "../../src/lib/router.ts";
 import {
   AccountIcon,
+  BackIcon,
   LogIcon,
   Mark,
   NoDataIcon,
@@ -9,7 +13,15 @@ import {
   UsersIcon,
 } from "../../src/ui/icons.tsx";
 import type { DayTime } from "./demo.ts";
-import { ClearIcon, FlagIcon, LowSunIcon, MistIcon, MoonIcon, SunIcon } from "./icons.tsx";
+import {
+  ClearIcon,
+  FlagIcon,
+  LowSunIcon,
+  MistIcon,
+  MoonIcon,
+  NextIcon,
+  SunIcon,
+} from "./icons.tsx";
 import type { HomeView } from "./view.ts";
 
 const TIME_ICONS = {
@@ -19,33 +31,28 @@ const TIME_ICONS = {
   night: MoonIcon,
 } satisfies Record<DayTime, unknown>;
 
+export type Section = "overview" | "tickets" | "users" | "audit" | "account";
+
+const SECTIONS = [
+  { section: "overview", link: "#/", Sign: RoomsIcon },
+  { section: "tickets", link: "#/tickets", Sign: TicketIcon },
+  { section: "users", link: "#/users", Sign: UsersIcon },
+  { section: "audit", link: "#/audit", Sign: LogIcon },
+  { section: "account", link: "#/account", Sign: AccountIcon },
+] as const;
+
 /** The same menu with the same addresses as in the real app. */
-export function Menu({ home }: { home: HomeView }) {
-  const { t } = home;
-  const open = home.ticket ? 1 : 0;
+export function Menu({ home, current }: { home: HomeView; current: Section }) {
+  const { t, open } = home;
   return (
     <nav class="menu" aria-label={t.nav.label}>
-      <a href="#/" aria-current="page">
-        <RoomsIcon />
-        <span>{t.nav.overview}</span>
-      </a>
-      <a href="#/tickets">
-        <TicketIcon />
-        <span>{t.nav.tickets}</span>
-        {open > 0 && <b class="menu-count">{open}</b>}
-      </a>
-      <a href="#/users">
-        <UsersIcon />
-        <span>{t.nav.users}</span>
-      </a>
-      <a href="#/audit">
-        <LogIcon />
-        <span>{t.nav.audit}</span>
-      </a>
-      <a href="#/account">
-        <AccountIcon />
-        <span>{t.nav.account}</span>
-      </a>
+      {SECTIONS.map(({ section, link, Sign }) => (
+        <a key={section} href={link} aria-current={section === current ? "page" : undefined}>
+          <Sign />
+          <span>{t.nav[section]}</span>
+          {section === "tickets" && open.length > 0 && <b class="menu-count">{open.length}</b>}
+        </a>
+      ))}
     </nav>
   );
 }
@@ -60,35 +67,89 @@ export function Brand({ home }: { home: HomeView }) {
 }
 
 /** Says in words what the picture says with light, weather and flags. */
-export function Legend({ home, sign }: { home: HomeView; sign: "flag" | "beacon" }) {
-  const { own, rooms, ticket, lost, time } = home;
-  const Time = TIME_ICONS[time];
-  const humid = rooms.some((one) => one.humid);
-  const clear = !lost && !humid && !rooms.some((one) => one.unknown);
-  const count = ticket ? 1 : 0;
+export function Legend({ home }: { home: HomeView }) {
+  const { own, rooms, open, lost, chosen } = home;
+  const Time = TIME_ICONS[chosen.time];
+  const humid = rooms.filter((one) => one.humid).length;
+  const unknown = rooms.filter((one) => one.unknown).length;
   return (
-    <ul class="legend" aria-label={own.picture}>
-      <li>
-        <Time />
-        {own.time[time]}
-      </li>
-      <li class={clear ? "" : "strong"}>
-        {clear ? <ClearIcon /> : humid ? <MistIcon /> : <NoDataIcon />}
-        {home.air}
-      </li>
-      {!lost && (
-        <li class={count > 0 ? "strong" : ""}>
-          {count > 0 ? <FlagIcon /> : <TicketIcon />}
-          {count > 0 ? (sign === "flag" ? own.tickets : own.beacons)(count) : own.noTicket}
+    <section class="picture">
+      <h2>{own.picture}</h2>
+      <ul>
+        <li>
+          <Time />
+          {own.sky(own.time[chosen.time])}
         </li>
-      )}
-    </ul>
+        {!lost && (
+          <li>
+            {humid > 0 ? <MistIcon /> : <ClearIcon />}
+            {humid > 0 ? own.mist(humid) : own.clear}
+          </li>
+        )}
+        {unknown > 0 && (
+          <li>
+            <NoDataIcon />
+            {lost ? own.sketch : own.dashed(unknown)}
+          </li>
+        )}
+        {!lost && (
+          <li>
+            <FlagIcon />
+            {open.length > 0 ? own.flag(open.length) : own.noFlag}
+          </li>
+        )}
+      </ul>
+    </section>
   );
 }
 
-/** "15:00", with the day if it is not today. */
-export function dueTime({ format, now }: HomeView, ticket: Ticket): string {
-  const due = Date.parse(ticket.due_at);
-  const today = format.shortDate(due) === format.shortDate(now);
-  return today ? format.time(due) : format.weekdayAndTime(due);
+/** Room, reason and target time. The whole card is one link to the ticket. */
+export function TicketCard(props: {
+  ticket: Ticket;
+  home: HomeView;
+  title: (link: ComponentChildren) => ComponentChildren;
+}) {
+  const { ticket, home, title } = props;
+  const { t, clock, left } = home;
+  const link = (
+    <a href={href({ page: "ticket", id: ticket.id })}>
+      {t.tickets.subject(roomName(ticket.room.name, t.roomNames))}
+    </a>
+  );
+  return (
+    <div class="ticket-card">
+      <FlagIcon />
+      <div>
+        {title(link)}
+        <p class="ticket-due">{t.tickets.dueAt(clock(ticket.due_at))}</p>
+        <p>
+          {left(ticket)}, {ticket.number}
+        </p>
+      </div>
+      <NextIcon />
+    </div>
+  );
+}
+
+export function Back({ link, children }: { link: string; children: ComponentChildren }) {
+  return (
+    <a class="back" href={link}>
+      <BackIcon />
+      {children}
+    </a>
+  );
+}
+
+/** On every page with data: the server does not answer, and since when. */
+export function LostNote({ home }: { home: HomeView }) {
+  const { t, lost, summary } = home;
+  if (!lost) return null;
+  return (
+    <p class="explain lost">
+      <NoDataIcon />
+      <span>
+        <strong>{t.connection.lost}.</strong> {summary}
+      </span>
+    </p>
+  );
 }

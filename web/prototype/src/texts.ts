@@ -1,43 +1,51 @@
 import type { Language } from "../../src/lib/settings.ts";
-import type { Air, DayTime, Design } from "./demo.ts";
+import type { Air, DayTime, RoomCount } from "./demo.ts";
 
 /** Only the texts that the real app does not have yet. All others come from `src/i18n`. */
 const en = {
+  fine: "Fine",
+  noValue: "No current value",
+  lastAt: (time: string) => `Last reading ${time}`,
+  lastAnswer: (time: string, age: string) => `Last answer at ${time}, ${age}`,
+  whileFresh: "The charts end at the last reading.",
+  moreTickets: (count: number) => (count === 1 ? "1 more open ticket" : `${count} more tickets`),
+  left: (hours: number, minutes: number) =>
+    hours > 0 ? `${hours} h ${minutes} min left` : `${minutes} min left`,
+  rule: (priority: string, hours: number) =>
+    `Target for priority “${priority.toLowerCase()}”: ${hours} hours`,
+  met: "Target time met",
+  missed: "Target time missed",
+  more: "More from the rooms",
+  readOnly: "Heating and lights are display only.",
+  target: (value: string) => `set to ${value}`,
+  valve: (value: string) => `valve ${value} open`,
+  lightsOn: (count: number) => `${count} on`,
+  lightsOff: "all off",
+  away: (count: number) => `${count} not reachable`,
+  none: "none",
+  batteryThen: "Battery at the last reading",
   picture: "What the picture shows",
   time: { morning: "Morning", midday: "Midday", sunset: "Sunset", night: "Night" } satisfies Record<
     DayTime,
     string
   >,
-  clear: "Clear: the air is fine in all rooms",
-  mist: (count: number) =>
-    count === 1 ? "Mist: 1 room is too humid" : `Mist: ${count} rooms are too humid`,
-  unknown: (count: number) =>
-    count === 1 ? "Dashed: 1 room has no fresh data" : `Dashed: ${count} rooms have no fresh data`,
+  sky: (time: string) => `Sky: ${time.toLowerCase()}`,
+  clear: "Clear air: no room is too humid",
+  mist: (count: number) => (count === 1 ? "Mist: 1 room is too humid" : `Mist: ${count} rooms`),
+  dashed: (count: number) =>
+    count === 1 ? "Dashed: 1 room without fresh data" : `Dashed: ${count} rooms without fresh data`,
   sketch: "Only a sketch: no fresh data",
-  noTicket: "No open ticket",
-  tickets: (count: number) => (count === 1 ? "Flag: 1 open ticket" : `Flag: ${count} open tickets`),
-  beacons: (count: number) =>
-    count === 1 ? "Beacon: 1 open ticket" : `Beacon: ${count} open tickets`,
-  inRange: "Fine",
-  last: "Last known",
-  lastFrom: (age: string) => `Old value, ${age}`,
-  readOnly: "Display only",
-  thermostats: (count: number) =>
-    count === 1 ? "1 thermostat reports" : `${count} thermostats report`,
-  valves: (count: number) => (count === 1 ? "1 valve is open" : `${count} valves are open`),
-  valvesClosed: "All valves are closed",
-  lightsOn: (count: number) => (count === 1 ? "1 light is on" : `${count} lights are on`),
-  lightsOff: "All lights are off",
-  unreachable: (count: number) => `${count} not reachable`,
-  oldState: "Old state, may be wrong now",
-  openTicket: "Open the ticket",
+  noFlag: "No flag: no open ticket",
+  flag: (count: number) => (count === 1 ? "Flag: 1 open ticket" : `Flag: ${count} open tickets`),
+  /** What the invented people have typed. */
+  typed: {
+    aired: "Window wide open for ten minutes. It is getting better.",
+    towels: "Two wet towels were still hanging there. They are gone now.",
+  } as Record<string, string>,
+  signedOut: "You are logged out.",
   demo: {
+    button: "Demo",
     label: "Demo controls, not part of the app",
-    design: "Direction",
-    designs: { house: "A: House on the hill", ridges: "B: Ridges" } satisfies Record<
-      Design,
-      string
-    >,
     time: "Time",
     air: "Home",
     airs: {
@@ -46,43 +54,56 @@ const en = {
       silent: "One sensor silent",
       lost: "No fresh data",
     } satisfies Record<Air, string>,
+    rooms: "Rooms",
+    counts: { three: "3", six: "6" } satisfies Record<RoomCount, string>,
     language: "Language",
-    later: "This page comes in step 2.",
+    login: "Invented login for this demo:",
+    users: "This page is not part of the prototype. The real app has it already.",
   },
 };
 
 const de: typeof en = {
+  fine: "Gut",
+  noValue: "Kein aktueller Wert",
+  lastAt: (time) => `Letzte Messung ${time}`,
+  lastAnswer: (time, age) => `Letzte Antwort um ${time}, ${age}`,
+  whileFresh: "Die Diagramme enden bei der letzten Messung.",
+  moreTickets: (count) =>
+    count === 1 ? "1 weiteres offenes Ticket" : `${count} weitere offene Tickets`,
+  left: (hours, minutes) =>
+    hours > 0 ? `noch ${hours} Std. ${minutes} Min.` : `noch ${minutes} Min.`,
+  rule: (priority, hours) => `Ziel bei Priorität „${priority.toLowerCase()}“: ${hours} Stunden`,
+  met: "Zielzeit eingehalten",
+  missed: "Zielzeit verpasst",
+  more: "Mehr aus den Räumen",
+  readOnly: "Heizung und Lampen werden nur angezeigt.",
+  target: (value) => `Soll ${value}`,
+  valve: (value) => `Ventil ${value} offen`,
+  lightsOn: (count) => `${count} an`,
+  lightsOff: "alle aus",
+  away: (count) => `${count} nicht erreichbar`,
+  none: "keine",
+  batteryThen: "Batterie bei der letzten Messung",
   picture: "Was das Bild zeigt",
   time: { morning: "Morgen", midday: "Mittag", sunset: "Sonnenuntergang", night: "Nacht" },
-  clear: "Klar: Die Luft ist in allen Räumen gut",
-  mist: (count) =>
-    count === 1 ? "Nebel: 1 Raum ist zu feucht" : `Nebel: ${count} Räume sind zu feucht`,
-  unknown: (count) =>
+  sky: (time) => `Himmel: ${time}`,
+  clear: "Klare Luft: Kein Raum ist zu feucht",
+  mist: (count) => (count === 1 ? "Nebel: 1 Raum ist zu feucht" : `Nebel: ${count} Räume`),
+  dashed: (count) =>
     count === 1
       ? "Gestrichelt: 1 Raum ohne frische Daten"
       : `Gestrichelt: ${count} Räume ohne frische Daten`,
   sketch: "Nur eine Skizze: keine frischen Daten",
-  noTicket: "Kein offenes Ticket",
-  tickets: (count) => (count === 1 ? "Fahne: 1 offenes Ticket" : `Fahne: ${count} offene Tickets`),
-  beacons: (count) =>
-    count === 1 ? "Leuchtfeuer: 1 offenes Ticket" : `Leuchtfeuer: ${count} offene Tickets`,
-  inRange: "Gut",
-  last: "Zuletzt bekannt",
-  lastFrom: (age) => `Alter Wert, ${age}`,
-  readOnly: "Nur Anzeige",
-  thermostats: (count) =>
-    count === 1 ? "1 Thermostat meldet sich" : `${count} Thermostate melden sich`,
-  valves: (count) => (count === 1 ? "1 Ventil ist offen" : `${count} Ventile sind offen`),
-  valvesClosed: "Alle Ventile sind geschlossen",
-  lightsOn: (count) => (count === 1 ? "1 Lampe ist an" : `${count} Lampen sind an`),
-  lightsOff: "Alle Lampen sind aus",
-  unreachable: (count) => `${count} nicht erreichbar`,
-  oldState: "Alter Stand, kann jetzt falsch sein",
-  openTicket: "Ticket öffnen",
+  noFlag: "Keine Fahne: kein offenes Ticket",
+  flag: (count) => (count === 1 ? "Fahne: 1 offenes Ticket" : `Fahne: ${count} offene Tickets`),
+  typed: {
+    aired: "Fenster zehn Minuten ganz geöffnet. Es wird schon besser.",
+    towels: "Da hingen noch zwei nasse Handtücher. Jetzt sind sie weg.",
+  },
+  signedOut: "Du bist abgemeldet.",
   demo: {
+    button: "Demo",
     label: "Steuerung der Demo, nicht Teil der App",
-    design: "Richtung",
-    designs: { house: "A: Haus am Hang", ridges: "B: Bergrücken" },
     time: "Zeit",
     air: "Zuhause",
     airs: {
@@ -91,8 +112,11 @@ const de: typeof en = {
       silent: "Ein Sensor still",
       lost: "Keine frischen Daten",
     },
+    rooms: "Räume",
+    counts: { three: "3", six: "6" },
     language: "Sprache",
-    later: "Diese Seite kommt in Schritt 2.",
+    login: "Erfundener Zugang für diese Demo:",
+    users: "Diese Seite ist nicht Teil des Prototyps. In der echten App gibt es sie schon.",
   },
 };
 
