@@ -187,7 +187,8 @@ JOURNAL_ERROR=
 journal_is_clear() {
     local replaced version
     [[ -e $JOURNAL || -L $JOURNAL ]] || return 0
-    read -r replaced version <"$JOURNAL" && [[ -n $version && $replaced == hcr_replaced_* ]] && return
+    read -r replaced version <"$JOURNAL" && [[ -n $version && $replaced == hcr_replaced_* ]] &&
+        return 0 # with the number, see clean_up
     if [[ -n $JOURNAL_ERROR ]]; then return 1; fi # it was already said
     JOURNAL_ERROR=yes
     echo "$JOURNAL cannot be read. It says which data is the right one after a restore that was"
