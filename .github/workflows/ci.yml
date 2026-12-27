@@ -1,95 +1,19 @@
 name: CI
-
+# Temporary: looks for the reason why one web test failed once. Never merge this.
 on:
-  push:
-    branches: [main, develop]
   pull_request:
-
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  test:
-    name: Lint and test
+  look:
+    name: Look (${{ matrix.workers }} workers, ${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        workers: [2, 4, 6]
+        part: [1, 2, 3]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    services:
-      # The same version as in compose.yaml, for the database tests.
-      postgres:
-        image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust # only for this job
-        ports: ["127.0.0.1:5432:5432"]
-        options: >-
-          --health-cmd "pg_isready --host=127.0.0.1" --health-interval 2s --health-retries 30
-    steps:
-      # Actions are pinned to a commit, because tags can be moved.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.14.0"
-      - name: Install Python and dependencies
-        run: uv sync --locked
-      - name: Check code style
-        run: uv run --locked ruff check --output-format=github .
-      - name: Check formatting
-        run: uv run --locked ruff format --check .
-      - name: Check the shell scripts
-        run: shellcheck deploy/*.sh deploy/mosquitto/*.sh tests/deploy/*.sh
-      - name: Run tests
-        run: uv run --locked pytest
-        env:
-          TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
-
-  service:
-    name: Test the service on Debian 13 (${{ matrix.part }})
-    strategy:
-      matrix:
-        part: [basics, updates, old-version]
-    runs-on: ubuntu-24.04-arm # the same processor type as the Pi
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0 # one part installs an old version
-      - name: Install, update, roll back and uninstall the service
-        run: tests/deploy/in_throwaway_system.sh test_service.sh ${{ matrix.part }}
-
-  server:
-    name: Test the server on Debian 13 (${{ matrix.test }})
-    strategy:
-      fail-fast: false # one failure must not hide the others
-      matrix:
-        test:
-          - test_server.sh
-          - test_https.sh
-          - test_browsers.sh
-          - test_bosch.sh
-          - test_ikea.sh
-          - test_update.sh updates
-          - test_update.sh restores
-          - test_update.sh old-port
-    runs-on: ubuntu-24.04-arm # the same processor type as the Pi
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0 # one part installs an old version
-      - name: Install, break, update, save, restore and uninstall the server
-        run: tests/deploy/in_throwaway_system.sh ${{ matrix.test }}
-
-  web:
-    name: Web app
-    runs-on: ubuntu-latest # with Google Chrome
-    timeout-minutes: 15
+    timeout-minutes: 12
     defaults:
       run:
         working-directory: web
@@ -100,66 +24,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.24.0"
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
-      - name: Check types
-        run: npm run types
-      - name: Check code style
-        run: npm run lint
-      - name: Run unit tests
-        run: npm test
-      - name: Build
-        run: npm run build
-      - name: Test in the browser
-        run: npm run test:e2e
-      - name: Start the demo of the server
-        run: ../deploy/server.sh demo --quiet-logins # this log is public
-      - name: Test the web app with the real server
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: google-chrome --version
+      - name: Repeat
         run: |
-          HCR_PASSWORD=$(<../secrets/demo/demo_admin_password)
-          echo "::add-mask::$HCR_PASSWORD"
-          export HCR_PASSWORD
-          npm run test:e2e
-        env:
-          HCR_BASE_URL: http://127.0.0.1:8081
-          HCR_USERNAME: alex
-
-  browsers:
-    name: Web app in ${{ matrix.browser }}
-    strategy:
-      matrix:
-        browser: [webkit, firefox] # the job above uses Chrome
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.24.0"
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
-      - name: Build
-        run: npm run build
-      - name: Install the browser
-        run: npx playwright install --with-deps ${{ matrix.browser }}
-      - name: Test in the browser
-        run: npm run test:${{ matrix.browser }}
-
-  privacy:
-    name: Search for private data
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0 # the full history
-      - name: Search all versions of all files
-        run: python3 tests/privacy/scan.py HEAD "$BRANCH"
-        env: # never directly in the command, because anyone can choose the name of a branch
-          BRANCH: ${{ github.head_ref || github.ref_name }}
+          timeout 420 npx --no-install playwright test --project=desktop look.spec --workers=${{ matrix.workers }} --repeat-each=250 --reporter=dot > look.log 2>&1 || true
+          grep -a RESULT look.log | sed 's/^.*RESULT/RESULT/' | cut -d'|' -f1 | sort | uniq -c
+          grep -a "RESULT BAD" look.log | sed 's/^.*RESULT/RESULT/' | head -12
+          grep -a "RESULT good" look.log | sed 's/^.*RESULT/RESULT/' | head -2
+          tail -3 look.log
