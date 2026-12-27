@@ -31,7 +31,8 @@ program waits for it, and tickets, limits and airing advice never need it.
 
 | Program | May read | May write | Keys and network |
 |---|---|---|---|
-| Context builder and checker | the data listed below, released devices, limits | requests and proposals, audit log | none |
+| Context builder | only the data listed below, and which rooms are excluded | the context | none |
+| Checker | the answer of the adviser, released devices, limits, the stored target temperature. It never gives any of this to the adviser | requests and proposals, audit log | none |
 | Adviser | only the prepared context | only its answer | the key of the AI service, and only this one address |
 | Backend | proposals and results | approvals, emergency stop, audit log | none |
 | Action service | proposals, approvals, limits, the stop, latest readings and room status, status and `version` of the ticket, whether the approver is still active and has the role | executions and results, audit log, through one fixed function in the database: a comment, a new ticket, or a new priority | device keys, only the addresses of the devices |
@@ -146,11 +147,11 @@ advance or "always".
 
 The action service takes these steps:
 
-1. **Claim.** In one transaction, with a lock for the device: the approval was not used and is not
-   expired (time of the database), the approver is still active and still has the role, the stop is
-   off, no other change is running in this room, the data is younger than 10 minutes and the room is
-   not `suspicious`, the ticket is unchanged. It then saves "started". A second worker finds the
-   approval used.
+1. **Claim.** In one transaction, with one lock for the room (a room can have several thermostats) or
+   for the ticket: the approval was not used and is not expired (time of the database), the approver is
+   still active and still has the role, the stop is off, no other change is running in this room, the
+   data is younger than 10 minutes and the room is not `suspicious`, the ticket is unchanged. It then
+   saves "started". A second worker finds the approval used.
 2. **Compare.** It reads the device. If it does not have the old value of the proposal, somebody else
    changed it: stop, nothing is sent.
 3. **Send once.** Directly before sending, it takes the lock of the emergency stop, checks that the
@@ -158,7 +159,7 @@ The action service takes these steps:
    a short time limit, and only then gives the lock back. It never sends again by itself.
 4. **Check.** It reads the device again and saves the result: done, failed, or **unknown**, for example
    after a power failure in between. Unknown is never repeated. It is shown to people, and new actions
-   for this device wait until a person has looked at it.
+   for this room wait until a person has looked at it.
 
 **Going back** is first of all the job of the device: a temporary change of the heating is only offered
 if the device ends it by itself, also when our server is off or the stop is on. If the simulator and
@@ -199,7 +200,7 @@ not contain this table, so it really ends after this time. The audit log keeps o
 | ITIL practice | Here |
 |---|---|
 | Incident management | The ticket. The adviser may explain it and suggest a next step or a priority. These are normal work on an incident, not a change, but they still need a click because the AI suggested them. Closing stays with rules and people |
-| Problem management | A later step: "the third ticket in this bathroom this month" as a fixed rule, with a text by the AI |
+| Problem management | A later step: "the third ticket in this bathroom this month", as a fixed rule with a fixed text of our own. The AI hears nothing about it |
 | Change enablement | A proposal for a device is a request for change, with risk, approval, time and result. All of them are **normal changes**: each one is assessed and approved. ITIL also has **standard changes**, which are approved in advance. We do not use them, because AGENTS.md asks for a human approval each time. An **emergency change** is done by hand at the device and written down afterwards |
 | Risk management | The risk class of each action, fixed limits, and a review of the list twice a year. The table below is the beginning of a risk register |
 | Service configuration management | The released devices with their limits, seen as configuration items |
