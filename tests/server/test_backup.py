@@ -345,6 +345,22 @@ def test_a_damaged_database_is_not_saved(filled, table):
         saved(filled)
 
 
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("ALTER TABLE readings DROP COLUMN rssi", "columns of its version in readings"),
+        ("ALTER TABLE rooms ADD COLUMN note text", "columns of its version in rooms"),
+        ("ALTER TABLE users RENAME COLUMN role TO kind", "columns of its version in users"),
+        ("CREATE TABLE without_columns ()", "whether a backup contains without_columns"),
+    ],
+)
+def test_a_database_that_somebody_has_changed_is_not_saved(filled, change, reason):
+    """The backup would be complete, but no version of the server could restore it."""
+    filled.execute(change)
+    with pytest.raises(BackupError, match=reason):
+        saved(filled)
+
+
 def test_a_database_without_a_saved_default_is_not_saved(filled):
     filled.execute("ALTER TABLE rooms ALTER COLUMN humidity_checked_until DROP DEFAULT")
     with pytest.raises(BackupError, match=r"rooms\.humidity_checked_until does not have"):
@@ -443,11 +459,15 @@ def test_other_columns_and_names_are_refused(filled, empty):
     def without_default(manifest):
         manifest["defaults"] = {}
 
-    refused(empty, with_manifest(data, without_column), "columns of its version")
-    empty.execute("DROP SCHEMA hcr CASCADE")
-    refused(empty, with_manifest(data, with_sql), "columns of its version")
-    empty.execute("DROP SCHEMA hcr CASCADE")
-    refused(empty, with_manifest(data, without_default), "settings of its version")
+    for change, reason in [
+        (without_column, "columns of its version"),
+        (with_sql, "columns of its version"),
+        (without_default, "settings of its version"),
+    ]:
+        # Already before deploy/server.sh stops the programs.
+        with pytest.raises(BackupError, match=reason):
+            backup.check(opened(with_manifest(data, change)))
+        refused(empty, with_manifest(data, change), reason)
 
 
 @pytest.mark.parametrize(
@@ -486,6 +506,7 @@ def test_the_lists_say_since_when_each_table_exists(database_url):
             }
             lists = backup.SAVED | backup.LEFT_OUT
             assert tables == {name for name, since in lists.items() if since <= version}
+            backup._columns(connection, version)  # fails if COLUMNS is not up to date
 
 
 @pytest.mark.parametrize("version", range(backup.OLDEST_VERSION))
