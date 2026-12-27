@@ -323,11 +323,25 @@ def test_real_heating_replaces_a_marked_one(save, worker_db):
     ]
 
 
-@pytest.mark.parametrize("position", [-1, 101])
-def test_the_database_refuses_impossible_heating(save, worker_db, position):
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"valve_position": -1},
+        {"valve_position": 101},
+        {"target_temperature": 4.9},
+        {"target_temperature": 30.1},
+    ],
+)
+def test_the_database_refuses_impossible_heating(save, worker_db, change):
     with pytest.raises(psycopg.errors.CheckViolation):
-        save([reading(0), heating(0, position=position)])
+        save([reading(0), dataclasses.replace(heating(0), **change)])
     assert count(worker_db) == 0
+
+
+def test_the_database_accepts_every_target_that_is_possible(save, worker_db):
+    targets = [5, 30, None]
+    save([dataclasses.replace(heating(n), target_temperature=t) for n, t in enumerate(targets)])
+    assert [row[3] for row in heating_rows(worker_db)] == targets
 
 
 def test_old_heating_is_deleted_in_batches_also_without_a_humidity_check(store, save, worker_db):
