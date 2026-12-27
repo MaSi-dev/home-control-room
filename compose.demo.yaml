@@ -1,8 +1,21 @@
 # Added to compose.yaml by `deploy/server.sh demo`: invented sensors instead of real ones, an
 # invented history, and two invented users. Somebody imitates the sensor of the bedroom, so that
 # the web app also shows a suspicious room.
+#
+# The web app has a port without HTTPS here, only for this computer. In the network of an old Docker,
+# neighbours could reach it, but all its data is invented.
 
 services:
+  api:
+    networks: [internal, web]
+    ports: ["127.0.0.1:${HCR_HTTP_PORT}:8080"]
+    volumes: !reset []
+    environment:
+      HCR_API_SOCKET: ""
+      HCR_PUBLIC_ORIGINS: ${HCR_PUBLIC_ORIGINS}
+
+  caddy: !reset null
+
   simulator:
     extends:
       file: compose.yaml
@@ -68,6 +81,13 @@ services:
       migrate: {condition: service_completed_successfully}
     healthcheck: !override
       disable: true
+
+networks:
+  # Only for the port of the API. Docker does not translate addresses here, so no answer from
+  # the internet can come back.
+  web:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
 
 secrets:
   demo_admin_password:

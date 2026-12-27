@@ -13,12 +13,14 @@ test("the demo and a real server do not end each other's login", async ({
   page,
   context,
   baseURL,
+  browserName,
   expectProblem,
 }) => {
+  test.skip(browserName === "webkit", "The demo has no HTTPS, so Safari does not keep its login.");
   expectProblem(/request to another server: http:\/\/127\.0\.0\.1:/);
   const settings = await readFile(`${WEB}../deploy/demo.env`, "utf8");
   const address = /^HCR_PUBLIC_ORIGINS=(.+)$/m.exec(settings)?.[1] ?? "http://localhost:8081";
-  const demo = new AppServer(`${WEB}dist`, new URL(address).hostname);
+  const demo = new AppServer(`${WEB}dist`, { host: new URL(address).hostname });
   await demo.start(0);
   expect(new URL(baseURL ?? "").hostname).toBe("localhost"); // like the real server
 

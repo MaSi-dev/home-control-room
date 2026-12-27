@@ -109,6 +109,35 @@ def test_headers_cannot_change_the_address_of_the_client(browser):
     assert problem(browser.try_login("somebody")) == (429, "too_many_attempts")
 
 
+def guess(browser, count, address=None):
+    """Try wrong passwords for different names, and return the last status."""
+    headers = {"X-Forwarded-For": address} if address else {}
+    for number in range(count):
+        body = {"username": f"nobody{number}", "password": "invented but wrong"}
+        status = browser.post("/api/session", body, headers=headers).status_code
+    return status
+
+
+def test_the_proxy_says_the_address_of_the_client(api, add_user):
+    """A connection through the Unix socket has no address of its own."""
+    add_user("alex", "admin")
+    proxy = Browser(api, address=None)
+    assert guess(proxy, 20, "192.0.2.7") == 401
+    assert guess(proxy, 1, "192.0.2.7") == 429
+    # This device cannot block the others.
+    body = {"username": "alex", "password": password_of("alex")}
+    answer = proxy.post("/api/session", body, headers={"X-Forwarded-For": "192.0.2.8"})
+    assert answer.status_code == 200
+
+
+def test_without_a_clear_address_all_clients_share_one_counter(api):
+    proxy = Browser(api, address=None)
+    assert guess(proxy, 10) == 401
+    assert guess(proxy, 10, "192.0.2.1, 192.0.2.2") == 401
+    assert guess(proxy, 1, "not an address") == 429
+    assert guess(proxy, 1) == 429
+
+
 def test_a_new_login_replaces_the_session_of_this_browser(api, admin, owner):
     first = token_of(admin)
     other = Browser(api).log_in("alex")

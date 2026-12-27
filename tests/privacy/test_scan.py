@@ -49,6 +49,7 @@ def test_private_data_is_found(text, kind):
         "2030-01-01T12:00:00Z",
         "10.0.28000.3231",
         "127.0.0.1",
+        "192.168.77.1",
         "/home/tester",
         'password = "invented password"',
         "password = request.password",

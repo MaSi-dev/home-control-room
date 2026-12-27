@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs the server in containers: MQTT broker, database and our own programs.
+# Runs the server in containers: MQTT broker, database, our own programs and a proxy for HTTPS.
 # Run it as your normal user. It uses sudo only for the steps that need it.
 #
 #   secrets/          random passwords, created once
@@ -15,6 +15,7 @@
 # An update or restore first prepares everything, starts it closed, and checks it. Then it changes the
 # link data/installed, which is one step that happens or does not. Before it, each error and each
 # interruption leads back. After it, nothing is undone: the server opens, and what is old is removed.
+# The certificate authority belongs to the version, see authority.sh, so this is also true for it.
 #
 # This must also work with the old bash 3.2 of a Mac, for the demo.
 
@@ -43,6 +44,8 @@ TEMPORARY_FILES_TITLE="Temporary files of deploy/server.sh, which it deletes its
 
 # shellcheck source=deploy/collector-account.sh
 source "$ROOT/deploy/collector-account.sh"
+# shellcheck source=deploy/authority.sh
+source "$ROOT/deploy/authority.sh"
 BROKER_UID=1883 # the user mosquitto in the container
 # shellcheck source=deploy/pairing.sh
 source "$ROOT/deploy/pairing.sh"
@@ -67,6 +70,11 @@ Usage: deploy/server.sh COMMAND
 
   create-admin               create the first user of the web app
   reset-password USERNAME    give a user a temporary password
+
+  certificate                copy the certificate for the phones, and show its fingerprint
+  backup-authority [FILE]    save the certificate authority with its key, encrypted
+  restore-authority FILE     use a saved certificate authority again
+  replace-authority [--yes]  create a new one, for example if the key was stolen
 
   demo [--quiet-logins]      start a second server with invented sensors; can hide the passwords
   demo-logins                show the address and the logins of the demo again
@@ -116,6 +124,19 @@ start_services() {
         fail "the server does not start."
     fi
 }
+
+# Nobody may get in while something changes, so this comes first. It does not use Compose, because a
+# version from before HTTPS does not know the proxy.
+stop_proxy() {
+    local container
+    container=$("${DOCKER[@]}" ps --quiet --filter label=com.docker.compose.service=caddy \
+        --filter label=com.docker.compose.oneoff=False \
+        --filter "label=com.docker.compose.project=$PROJECT") || return 1
+    [[ -z $container ]] || "${DOCKER[@]}" stop "$container" >/dev/null
+}
+
+# New readings wait in the MQTT broker.
+close_server() { stop_proxy && compose stop "${PROGRAMS[@]}"; }
 
 # Which version the commands above use. The demo uses the files in this folder.
 use_checkout() { COMPOSE_OPTIONS=(--project-directory "$ROOT" --file "$ROOT/compose.yaml"); }
@@ -237,7 +258,7 @@ undo_replacement() {
         names=$(admin_query --command="SELECT datname FROM pg_database") || return 1
     if grep -qx "$JOURNAL_REPLACED" <<<"$names"; then
         echo "Going back to the data from before"
-        compose stop "${PROGRAMS[@]}" && admin_query --command="SELECT count(pg_terminate_backend(pid))
+        close_server && admin_query --command="SELECT count(pg_terminate_backend(pid))
             FROM pg_stat_activity WHERE datname = 'hcr'" >/dev/null &&
             rename_databases hcr hcr_restore "$JOURNAL_REPLACED" hcr || return 1
     elif ! grep -qx hcr_restore <<<"$names"; then
@@ -292,32 +313,16 @@ check_space() {
 
 docker_folder() { "${DOCKER[@]}" info --format '{{.DockerRootDir}}'; }
 
-# Print the text with this name out of JSON from Docker Compose, which has one name in each line.
-json_text() { sed -n "s/^ *\"$1\": \"\(.*\)\",*\$/\1/p"; }
-
 # Whether something else already uses the address. If it is only noticed after the last check, the new
 # version is final and cannot be opened.
 check_port() {
-    local settings address port ours used other
-    # From Docker Compose, because it also understands quotation marks and comments in .env.
-    { settings=$(use_version "$NEW" && compose config --format json api) &&
-        port=$(json_text published <<<"$settings") && [[ -n $port ]]; } ||
-        fail "cannot read the port of the web app from .env. $NOTHING_CHANGED"
-    address=$(json_text host_ip <<<"$settings")
-    address=${address:-0.0.0.0}
-    if [[ $address == *:* ]]; then address="[$address]"; fi # as in the output of ss
-    ours=$(compose port api 8080 2>/dev/null) || ours=
-    used=$(ss --listening --tcp --numeric --no-header "sport = :$port") ||
-        fail "cannot find out who uses the port $port. $NOTHING_CHANGED"
-    while read -r _ _ _ other _; do
-        if [[ -z $other || $other == "$ours" ]]; then continue; fi
-        case "$address ${other%:*}" in
-        "$address $address" | "0.0.0.0 "* | "[::] "* | *" 0.0.0.0" | *" *" | *" [::]")
-            fail "another program uses the port $port. Stop it, or change HCR_HTTP_PORT in .env." \
-                "$NOTHING_CHANGED"
-            ;;
-        esac
-    done <<<"$used"
+    local ours used
+    { ours=$(compose ps --quiet --status running caddy) &&
+        used=$(ss --listening --tcp --numeric --no-header "sport = :443"); } ||
+        fail "cannot find out who uses the port 443. $NOTHING_CHANGED"
+    if [[ -z $ours && -n $used ]]; then
+        fail "another program uses the port 443. Stop it first. $NOTHING_CHANGED"
+    fi
 }
 
 build() {
@@ -333,7 +338,7 @@ new_version() {
     NEW=$(basename "$folder")
     mkdir "$folder/deploy"
     cp "$ROOT/compose.yaml" "$ROOT/compose.closed.yaml" "$folder/"
-    cp -R "$ROOT/deploy/mosquitto" "$folder/deploy/"
+    cp -R "$ROOT/deploy/mosquitto" "$ROOT/deploy/caddy" "$folder/deploy/"
     cp "$ROOT/.env" "$folder/settings"
     {
         cat "$folder/settings"
@@ -341,19 +346,22 @@ new_version() {
         echo "SECRETS_DIR='$SECRETS_DIR'"
         echo "HCR_IMAGE_TAG=$NEW"
         echo "HCR_SOURCE='$ROOT'"
+        echo "HCR_AUTHORITY=$AUTHORITY"
     } >"$folder/.env"
     git -C "$ROOT" rev-parse --short HEAD >"$folder/commit" 2>/dev/null || rm "$folder/commit"
 }
 
 # Everything that can be found out before something changes.
 prepare_version() {
+    set_hostname
+    if [[ -z $AUTHORITY ]]; then choose_authority "$(setting HCR_HOSTNAME)"; fi
     new_version
     settle
     use_version "$NEW" closed
     check_space "$(docker_folder)" 1000000000
     build
     # Otherwise the server would be closed during the download, or stay closed if it fails.
-    compose pull --quiet --policy missing db mqtt ||
+    compose pull --quiet --policy missing db mqtt caddy ||
         fail "the images of the other programs could not be downloaded. $NOTHING_CHANGED"
     check_port
 }
@@ -384,7 +392,7 @@ start_version() {
 
 # Each program was healthy after its start, but maybe not for long. This only looks: a command like
 # `compose up` would start a dead container again and hide the problem.
-check_version() {
+check_programs() {
     local service now
     for service in db mqtt "${PROGRAMS[@]}"; do
         now=$(state "$service")
@@ -397,10 +405,28 @@ check_version() {
         fail "the API does not answer any more."
 }
 
-# Let everybody in. Only this makes the web app reachable, and the worker store readings.
+# An error of the proxy would otherwise only appear when nothing can be undone any more. So this starts
+# it for a moment in a container without a network, and opens the web app from inside. Everything else
+# is real: its settings, the certificate authority and the socket of the API.
+try_proxy() {
+    local messages
+    # shellcheck disable=SC2016 # the variables are those of the container
+    messages=$(compose run --rm -T --no-deps caddy sh -c '
+        caddy run --config /etc/caddy/Caddyfile --adapter caddyfile &
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+            sleep 1
+            if sh /etc/caddy/healthcheck.sh; then exit 0; fi
+            kill -0 $! || exit 1
+        done
+        exit 1' 2>&1) && return
+    echo "$messages" | tail -n 20 >&2
+    return 1
+}
+
+# Let everybody in. Only this starts the proxy, and lets the worker store readings.
 open_version() {
     use_version "$NEW"
-    compose up --detach --wait --no-deps "${PROGRAMS[@]}"
+    compose up --detach --wait --no-deps "${PROGRAMS[@]}" caddy
 }
 
 tables_version() {
@@ -418,15 +444,22 @@ install_version() {
     local name
     start_version
     tables_version >"$VERSIONS/$NEW/tables"
-    check_version
+    check_programs
+    try_proxy || fail "the proxy does not start, or cannot open the web app."
+    sudo touch "$AUTHORITY/used" # from here on, it can become the one that the devices know
+    check_programs # again, because the trial takes some seconds
     point "$INSTALLED" "$NEW"
     # From here on, nothing is undone.
     open_version || fail "the server could not be opened."
     for name in "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
+    # Older versions had a port for the web app, in this network.
+    "${DOCKER[@]}" network rm "${PROJECT}_web" >/dev/null 2>&1 || true
     rm -f "${JOURNAL:?}" "${TRIED:?}"
     remove_replaced
     update_paired_collectors
     remove_remains
+    remove_other_authorities
+    AUTHORITY=
     remove_other_versions
 }
 
@@ -437,14 +470,19 @@ remove_remains() {
     "${DOCKER[@]}" image prune --force --filter label=home-control-room=server >/dev/null
 }
 
+# The folders and files that our containers use, also stopped ones. After an interruption, these can
+# belong to a version that was never installed.
+mounted_paths() {
+    local containers
+    containers=$("${DOCKER[@]}" ps --all --quiet --filter "label=com.docker.compose.project=$PROJECT") &&
+        xargs -r "${DOCKER[@]}" inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' \
+            <<<"$containers"
+}
+
 # Versions that are not in use, with their images.
 remove_other_versions() {
     local folder name image used
-    # After an interruption, a container can still use a file of a version that was never installed.
-    # Without an answer, nobody knows. Then nothing is deleted.
-    used=$("${DOCKER[@]}" ps --all --quiet --filter "label=com.docker.compose.project=$PROJECT") &&
-        used=$(xargs -r "${DOCKER[@]}" inspect \
-            --format '{{range .Mounts}}{{println .Source}}{{end}}' <<<"$used") || return 0
+    used=$(mounted_paths) || return 0 # nobody knows, so nothing is deleted
     for folder in "$VERSIONS"/*/; do
         name=$(basename "$folder")
         image=$PROJECT-server:$name
@@ -461,7 +499,7 @@ remove_other_versions() {
 }
 
 stop_programs() {
-    if compose stop "${PROGRAMS[@]}"; then
+    if close_server; then
         echo "The server is stopped."
     else
         echo "The server could not be stopped."
@@ -534,7 +572,7 @@ PRIVATE_COPY= # of the backup that is restored
 NEW=          # the version that is being installed
 CHANGING=     # the containers are not those of the installed version
 RESTORING=    # hcr_restore may exist
-STARTED=      # see check_version
+STARTED=      # see check_programs
 NOTHING_CHANGED="Nothing was changed."
 
 # In a trap, a `return` without a number returns the error from before the trap.
@@ -542,7 +580,10 @@ clean_up() {
     trap '' INT TERM HUP
     if [[ -n $UNFINISHED_BACKUP ]]; then rm -f "${UNFINISHED_BACKUP:?}"; fi
     if [[ -n $PRIVATE_COPY ]]; then rm -f "${PRIVATE_COPY:?}"; fi
-    if [[ -z $NEW ]]; then return 0; fi
+    if [[ -z $NEW ]]; then
+        if [[ -n $AUTHORITY ]]; then remove_other_authorities || true; fi
+        return 0
+    fi
     if [[ $(version_of "$INSTALLED") == "$NEW" ]]; then
         echo "The new version and its data are complete, and nothing is undone. But the last steps are"
         echo "missing, so the web app can still be closed. Solve the problem and run:"
@@ -557,6 +598,7 @@ clean_up() {
     fi
     if [[ -n $RESTORING ]]; then remove_unfinished_restore || true; fi
     if [[ -n $CHANGING ]]; then return_to_installed || true; fi
+    remove_other_authorities || true
     remove_other_versions || true
 } >&2
 trap clean_up EXIT
@@ -580,6 +622,20 @@ create_secrets() {
         chmod 0644 "$SECRETS_DIR/$name.new"
         mv "$SECRETS_DIR/$name.new" "$SECRETS_DIR/$name"
     done
+}
+
+# The name of the web app in the home network. Its certificate is only valid for this name.
+set_hostname() {
+    local name label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    name=$(setting HCR_HOSTNAME)
+    if [[ -z $name ]]; then
+        # Raspberry Pi OS announces this name in the network (mDNS).
+        name=$(uname -n | cut -d. -f1 | tr '[:upper:]' '[:lower:]').local
+        printf '\n# The web app has the address https://HCR_HOSTNAME\nHCR_HOSTNAME=%s\n' "$name" \
+            >>"$ROOT/.env"
+    fi
+    [[ ${#name} -le 253 && $name =~ ^($label\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] ||
+        fail "HCR_HOSTNAME in .env must be a name like raspberrypi.local, in small letters."
 }
 
 setting() {
@@ -666,7 +722,7 @@ install_server() {
     check_collector
     find_docker
     if [[ ! -e $ROOT/.env ]]; then
-        cp "$ROOT/.env.example" "$ROOT/.env"
+        install -m 0600 "$ROOT/.env.example" "$ROOT/.env"
         echo "Created .env with the default settings"
     fi
     folder=$(setting MQTT_SOCKET_DIR)
@@ -679,16 +735,18 @@ install_server() {
         "$NOTHING_CHANGED To go back to an older version, restore a backup from that time."
     read -r version missing <<<"$status"
     CHANGING=yes
+    stop_proxy
     if ((version > 0 && missing > 0)); then save_before_update "$version"; fi
     if ((missing > 0)); then point "$TRIED" "$NEW"; fi
     tables || fail "the tables could not be updated."
     install_version
     connect_collector "$folder"
     NEW=
-    echo "The server is running."
+    echo "The server is running: https://$(setting HCR_HOSTNAME)"
     if [[ $(query --tuples-only --no-align --command="
         SELECT count(*) FROM hcr.users WHERE active AND role = 'admin'") == 0 ]]; then
         echo "Next, create the first user of the web app: deploy/server.sh create-admin"
+        echo "Then get the certificate for your devices: deploy/server.sh certificate"
     fi
 }
 
@@ -697,7 +755,7 @@ save_before_update() {
     local file
     file=data/backups/before-update-$(date +%Y%m%d-%H%M%S).tar.gz
     echo "The tables will change, so this saves them first"
-    compose stop "${PROGRAMS[@]}" # new readings wait in the MQTT broker
+    close_server
     write_backup "$ROOT/$file"
     # The way back to the installed version. After a failed update, the tables are already newer, and
     # a backup of them does not lead back.
@@ -706,6 +764,86 @@ save_before_update() {
         sync
         mv "$INSTALLED/backup.new" "$INSTALLED/backup"
     fi
+}
+
+# --- The certificate authority ---
+
+# A copy without the key, at a place that the user can reach from another computer.
+certificate() {
+    local folder name dates fingerprint file=$ROOT/data/certificate/home-control-room.crt
+    require_installation
+    folder=$(current_authority) || exit 1
+    { [[ -n $folder ]] && sudo test -e "$folder/root.crt"; } ||
+        fail "there is no certificate yet. Run: deploy/server.sh install"
+    install -d -m 0700 "$ROOT/data" "$ROOT/data/certificate"
+    # Through cat, because openssl does not notice a full disk.
+    { sudo cat "$folder/root.crt" | openssl x509 | cat >"$file" && name=$(authority_name "$folder") &&
+        dates=$(certificate_info "$folder" -startdate -enddate) &&
+        fingerprint=$(authority_fingerprint "$folder"); } || fail "the certificate could not be copied."
+    cat <<TEXT
+Certificate for your devices: $file
+Only valid for:               $name
+$(sed 's/^notBefore=/Valid from:                   /; s/^notAfter=/Valid until:                  /' <<<"$dates")
+SHA-256 fingerprint:
+  $fingerprint
+
+It contains no secret. How to install it: docs/guides/phone.en.md or phone.de.md
+TEXT
+}
+
+backup_authority() {
+    local folder password again file=${1:-$ROOT/data/authority-$(date +%Y%m%d-%H%M%S).pem}
+    require_installation
+    [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
+    [[ ! -e $file && ! -L $file ]] || fail "$file already exists."
+    folder=$(current_authority) || exit 1
+    { [[ -n $folder ]] && sudo test -e "$folder/root.key"; } ||
+        fail "there is no certificate authority yet."
+    UNFINISHED_BACKUP=$(mktemp "$file.unfinished.XXXXXX") || fail "cannot create $file."
+    echo "Choose a password for the file, with at least 5 words. Without it, the file is useless."
+    IFS= read -r -s -p "Password: " password <&3 || fail "no password."
+    echo
+    IFS= read -r -s -p "Repeat the password: " again <&3 || fail "no password."
+    echo
+    [[ $password == "$again" ]] || fail "the passwords are different."
+    ((${#password} >= 12)) || fail "the password needs at least 12 characters."
+    write_authority_backup "$folder" "$UNFINISHED_BACKUP" "$password" ||
+        fail "the backup could not be written, or not be read again. Is the disk full?"
+    mv --no-target-directory --update=none-fail "$UNFINISHED_BACKUP" "$file" ||
+        fail "$file already exists."
+    UNFINISHED_BACKUP=
+    echo "Saved $file"
+}
+
+restore_authority() {
+    [[ -f ${1:-} ]] || fail "which file? Example: deploy/server.sh restore-authority FILE"
+    require_installation
+    only_one_at_a_time
+    [[ -t 3 ]] || fail "run this in a terminal, because it asks for a password."
+    find_docker
+    require_certainty
+    set_hostname
+    read_authority_backup "$1" "$(setting HCR_HOSTNAME)"
+    install_server
+    echo "The server uses the certificate authority from $1."
+}
+
+replace_authority() {
+    local answer
+    require_installation
+    only_one_at_a_time
+    if [[ ${1:-} != --yes ]]; then
+        echo "After this, no device can open the web app until you have installed the new certificate"
+        echo "on it, see docs/guides/. The old key is deleted."
+        read -r -p "Type yes to continue: " answer <&3 || true
+        [[ ${answer:-} == yes ]] || fail "stopped. Nothing was changed."
+    fi
+    find_docker
+    require_certainty
+    set_hostname
+    make_authority "$(setting HCR_HOSTNAME)"
+    install_server
+    certificate
 }
 
 # Asks for passwords, so it needs the real input. The passwords never pass through this script.
@@ -840,7 +978,7 @@ restore() {
         [[ ${answer:-} == yes ]] || fail "stopped. $NOTHING_CHANGED"
     fi
     CHANGING=yes
-    compose stop "${PROGRAMS[@]}" # new readings wait in the MQTT broker
+    close_server
     start_services db
     RESTORING=yes
     backup_tool load <"$PRIVATE_COPY" || fail "the restore failed."
@@ -876,8 +1014,11 @@ uninstall() {
     if [[ -n $delete_data ]]; then
         compose down --remove-orphans --volumes
         for name in "${SECRETS[@]}" "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
+        sudo rm -rf "${AUTHORITIES:?}"
     else
         compose down --remove-orphans
+        # As long as the link says which one is right.
+        if is_installed; then remove_other_authorities || echo "All certificate authorities stay."; fi
     fi
     if [[ -z $pending ]]; then rm -f "${JOURNAL:?}"; fi
     rm -f "${INSTALLED:?}" "${TRIED:?}"
@@ -898,9 +1039,11 @@ uninstall() {
     fi
 
     if [[ -n $delete_data ]]; then
-        echo "The server and its data are removed. Backups and .env are still there."
+        echo "The server, its data and its certificate authority are removed. Backups and .env are"
+        echo "still there. Remove the certificate from your devices, see docs/guides/."
     else
-        echo "The server is removed. The readings, secrets/ and .env are still there."
+        echo "The server is removed. The readings, the certificate authority, secrets/ and .env are"
+        echo "still there."
     fi
 }
 
@@ -987,6 +1130,10 @@ reset-password)
     [[ $# == 1 ]] || fail "which user? Example: deploy/server.sh reset-password alex"
     manage_users reset-password -- "$1" # a name can start with a dash
     ;;
+certificate) certificate ;;
+backup-authority) backup_authority "$@" ;;
+restore-authority) restore_authority "$@" ;;
+replace-authority) replace_authority "$@" ;;
 demo) demo "$@" ;;
 demo-logins)
     use_demo
