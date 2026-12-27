@@ -12,7 +12,7 @@ in [status.md](status.md).
 | 4 | Humidity incidents, risk of mould | Built |
 | 5 | Bosch and IKEA devices, read-only | Built, never tried with real devices |
 | 6 | Camera and trip mode | Planned |
-| 7 | AI adviser with human approval, action service | Design proposed |
+| 7 | AI adviser with human approval, action service | [Design](decisions/0014-ai-adviser.md), nothing built |
 
 "Built" means: tested with simulated data. The tests on the real Pi and the acceptance by the Product
 Owner are still open for all steps.
@@ -66,7 +66,8 @@ Not designed yet.
 ## Step 7: AI adviser and actions
 
 The adviser only suggests. A person approves, and only the action service controls devices, within fixed
-limits. Nothing is built before the Product Owner has accepted a design.
+limits. The [design](decisions/0014-ai-adviser.md) is written. Nothing is built before the Product Owner has
+decided its open points.
 
 ## To check with the real sensors
 
