@@ -127,7 +127,12 @@ export class AppServer {
     }
   }
 
+  /** Temporary: what this server was asked, for the log of a failed test. */
+  readonly look: [number, string][] = [];
+
   async #answer(request: IncomingMessage, response: ServerResponse) {
+    this.look.push([Date.now(), `S:${request.url}`]);
+    response.once("close", () => this.look.push([Date.now(), `S:sent ${request.url}`]));
     const { pathname } = new URL(request.url ?? "/", this.url);
     if (pathname.startsWith("/api/")) return answerApi(this.api, request, response);
     const path = pathname === "/" ? "/index.html" : pathname;

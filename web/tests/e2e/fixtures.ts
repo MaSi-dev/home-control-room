@@ -21,6 +21,7 @@ export const NO_CONNECTION =
 type Person = keyof typeof LOGINS;
 
 interface Fixtures {
+  look: undefined;
   /** Every test fails if the browser reports a problem that it did not expect. */
   expectProblem: (pattern: RegExp) => void;
   mock: MockApi;
@@ -57,6 +58,35 @@ export const test = base.extend<Fixtures, Options & { server: AppServer }>({
     if (!server.running) await server.start();
     await use(server.api);
   },
+
+  look: [
+    async ({ context, server }, use, info) => {
+      const log: [number, string][] = [];
+      const add = (text: string) => log.push([Date.now(), text]);
+      server.look.length = 0;
+      add("begin");
+      context.on("page", (page) => {
+        page.on("load", () => add("P:load"));
+        page.on("framenavigated", (frame) => add(`P:navigated ${frame.url().slice(-12)}`));
+        page.on("websocket", () => add("P:websocket"));
+      });
+      context.on("serviceworker", () => add("P:serviceworker"));
+      const short = (url: string) => new URL(url).pathname;
+      context.on("request", (r) =>
+        add(`P:ask ${short(r.url())}${r.serviceWorker() ? " by the service worker" : ""}`),
+      );
+      context.on("requestfinished", (r) => add(`P:got ${short(r.url())}`));
+      context.on("requestfailed", (r) => add(`P:lost ${short(r.url())}`));
+      await use(undefined);
+      if (info.status === info.expectedStatus) return;
+      const all = [...log, ...server.look].sort((a, b) => a[0] - b[0]);
+      const zero = all[0]?.[0] ?? 0;
+      console.log(
+        `LOOK ${info.project.name} ${info.title}: ${all.map(([at, what]) => `${at - zero} ${what}`).join("; ")}`,
+      );
+    },
+    { auto: true },
+  ],
 
   expectProblem: [
     async ({ context, baseURL, serviceWorkers }, use) => {

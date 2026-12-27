@@ -6,12 +6,11 @@ permissions:
   contents: read
 jobs:
   look:
-    name: Look (${{ matrix.workers }} workers, ${{ matrix.part }})
+    name: Look (${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
-        workers: [2, 4, 6]
-        part: [1, 2, 3]
+        part: [all 1, all 2, all 3, some 1, some 2, some 3, some 4, some 5, some 6]
     runs-on: ubuntu-latest
     timeout-minutes: 12
     defaults:
@@ -29,8 +28,10 @@ jobs:
       - run: google-chrome --version
       - name: Repeat
         run: |
-          timeout 420 npx --no-install playwright test --project=desktop look.spec --workers=${{ matrix.workers }} --repeat-each=250 --reporter=dot > look.log 2>&1 || true
-          grep -a RESULT look.log | sed 's/^.*RESULT/RESULT/' | cut -d'|' -f1 | sort | uniq -c
-          grep -a "RESULT BAD" look.log | sed 's/^.*RESULT/RESULT/' | head -12
-          grep -a "RESULT good" look.log | sed 's/^.*RESULT/RESULT/' | head -2
-          tail -3 look.log
+          case "${{ matrix.part }}" in
+            all*) set -- --repeat-each=2 ;;
+            *) set -- lights.spec heating.spec mould.spec overview.spec room.spec --repeat-each=5 ;;
+          esac
+          timeout 480 npx --no-install playwright test --project=phone --project=desktop "$@" > look.log 2>&1 || true
+          grep -aE "^ +[✘x] |LOOK|unexpected value|Received|^ +[0-9]+ (passed|failed)" look.log | sort | uniq -c | cut -c1-6000 | head -60
+          tail -4 look.log
