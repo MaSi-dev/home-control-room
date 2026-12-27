@@ -91,3 +91,7 @@ A Pi with an SD card is slower.
 - The check cannot open port 443, because the devices could already come in there. If another program
   takes this port in the last seconds, the web app stays closed until the next `install`.
 - Only versions since this decision can be restored this way.
+- A backup needs exactly the tables and columns that our migrations make. If somebody changes the tables by
+  hand, `backup` stops and says so, and an update that needs a backup too.
+- If the file `data/restoring` cannot be read, nobody knows which data is the right one. Then the script stops
+  and deletes nothing, until the file can be read again.

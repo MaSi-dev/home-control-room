@@ -37,7 +37,7 @@ VERSIONS=$ROOT/data/versions
 INSTALLED=$ROOT/data/installed
 TRIED=$ROOT/data/tried
 JOURNAL=$ROOT/data/restoring
-TEMPORARY=$ROOT/data/tmp # nothing of the user is in it, so each command may empty it
+TEMPORARY=$ROOT/data/tmp
 
 # shellcheck source=deploy/collector-account.sh
 source "$ROOT/deploy/collector-account.sh"
@@ -202,11 +202,25 @@ rename_databases() {
         --command="ALTER DATABASE $3 RENAME TO $4"
 }
 
+# Without the journal, nobody knows which database is the right one. So an error while reading it must
+# never look like "there is none".
+JOURNAL_ERROR=
+journal_is_clear() {
+    local replaced version
+    [[ -e $JOURNAL || -L $JOURNAL ]] || return 0
+    read -r replaced version <"$JOURNAL" && [[ -n $version && $replaced == hcr_replaced_* ]] &&
+        return 0 # with the number, see clean_up
+    if [[ -n $JOURNAL_ERROR ]]; then return 1; fi # it was already said
+    JOURNAL_ERROR=yes
+    echo "$JOURNAL cannot be read. It says which data is the right one after a restore that was"
+    echo "interrupted. Nothing was deleted. Make the file readable again and run: deploy/server.sh install"
+    return 1
+} >&2
+
 restore_is_pending() {
     local version
-    [[ -e $JOURNAL ]] || return 1
-    read -r _ version <"$JOURNAL" || fail "$JOURNAL cannot be read, so it is not certain which data is right."
-    [[ $version != "$(version_of "$INSTALLED")" ]]
+    journal_is_clear || exit 1
+    [[ -e $JOURNAL ]] && read -r _ version <"$JOURNAL" && [[ $version != "$(version_of "$INSTALLED")" ]]
 }
 
 # Nobody knows how far a restore came that failed or was interrupted. So this looks.
@@ -267,6 +281,8 @@ check_space() {
 
 docker_folder() { "${DOCKER[@]}" info --format '{{.DockerRootDir}}'; }
 
+# Whether something else already uses the address. If it is only noticed after the last check, the new
+# version is final and cannot be opened.
 check_port() {
     local ours used
     { ours=$(compose ps --quiet --status running caddy) &&
@@ -541,6 +557,7 @@ clean_up() {
         echo "deploy/server.sh install"
         return 0
     fi
+    journal_is_clear || return 0
     if restore_is_pending && ! undo_replacement; then
         echo "The restore failed, and the script could not go back to the data from before it. Nothing was"
         echo "deleted. Solve the problem and run deploy/server.sh install. It tries this again."
@@ -842,16 +859,30 @@ write_backup() {
     echo "Saved $file"
 }
 
-# Files of commands that were killed. Only names that this script gives, and no links.
+# Files of commands that were killed. Only names that this script gives, and no links. So nobody else
+# may use these names, see refuse_temporary_name.
+OWN_BACKUP='(before-update-)?[0-9]{8}-[0-9]{6}\.tar\.gz\.unfinished\.[A-Za-z0-9]{6}'
+OWN_COPY='restore\.[A-Za-z0-9]{6}'
 remove_temporary_files() {
-    local own='(before-update-)?[0-9]{8}-[0-9]{6}\.tar\.gz\.unfinished'
-    rm -rf "${TEMPORARY:?}"
-    if [[ ! -d $BACKUPS ]]; then return; fi
-    find "$BACKUPS" -maxdepth 1 -type f -regextype posix-extended \
-        -regex ".*/$own\.[A-Za-z0-9]{6}" -delete
+    delete_files "$BACKUPS" "$OWN_BACKUP"
+    delete_files "$TEMPORARY" "$OWN_COPY"
+}
+delete_files() { # delete_files FOLDER NAMES
+    if [[ ! -d $1 ]]; then return; fi
+    find "$1" -maxdepth 1 -type f -regextype posix-extended -regex ".*/$2" -delete
+}
+
+# refuse_temporary_name FILE   before the first command deletes it
+refuse_temporary_name() {
+    if [[ $(basename "$1") =~ ^($OWN_BACKUP|$OWN_COPY)$ ||
+        $(basename "$(realpath -m -- "$1")") =~ ^($OWN_BACKUP|$OWN_COPY)$ ]]; then
+        fail "$1 has the name of a temporary file of this script, which deletes such files. Use" \
+            "another name. $NOTHING_CHANGED"
+    fi
 }
 
 backup() {
+    refuse_temporary_name "${1:-}"
     require_installation
     only_one_at_a_time
     find_docker
@@ -880,7 +911,10 @@ restore() {
     done
     [[ -n $file ]] || fail "which file? Example: deploy/server.sh restore data/backups/FILE"
     [[ -f $file ]] || fail "$file does not exist."
+    refuse_temporary_name "$file"
     require_installation
+    # Only `install` makes the folder of the broker and the connection to the collector.
+    is_installed || fail "the server is not installed. Run deploy/server.sh install first, and then this."
     only_one_at_a_time
     find_docker
     # From now on only this copy, which nobody else changes. So what was checked is what is loaded.
@@ -917,7 +951,7 @@ restore() {
 }
 
 uninstall() {
-    local delete_data='' folder name
+    local delete_data='' pending='' folder name
     case ${1:-} in
     '') ;;
     --delete-data) delete_data=yes ;;
@@ -925,6 +959,8 @@ uninstall() {
     esac
     only_one_at_a_time
     find_docker
+    # If a restore is not complete, the next install needs the journal.
+    if [[ -z $delete_data ]] && restore_is_pending; then pending=yes; fi
     if is_installed; then use_installed; fi
 
     if sudo test -e "$SERVER_SETTINGS"; then
@@ -940,8 +976,7 @@ uninstall() {
         # As long as the link says which one is right.
         if is_installed; then remove_other_authorities || echo "All certificate authorities stay."; fi
     fi
-    # If a restore is not complete, the next install needs the journal.
-    if [[ -n $delete_data ]] || ! restore_is_pending; then rm -f "${JOURNAL:?}"; fi
+    if [[ -z $pending ]]; then rm -f "${JOURNAL:?}"; fi
     rm -f "${INSTALLED:?}" "${TRIED:?}"
     remove_other_versions
 
