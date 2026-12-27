@@ -104,6 +104,7 @@ describe("issues", () => {
     id: 1,
     name: "bathroom",
     status: "ok",
+    had_sensor: true,
     latest: { measured_at: "2030-01-01T12:00:00Z", temperature: 21, humidity, battery, rssi: -60 },
     climate: {
       dew_point: 10.2,
@@ -157,10 +158,14 @@ describe("issues", () => {
       valve_position: 35,
       status: "ok",
     } as const;
-    const only = room({ status: "no_data", latest: null, heating });
+    const none = { status: "no_data", latest: null } as const;
+    const only = room({ ...none, had_sensor: false, heating });
     expect(hasOnlyHeating(only)).toBe(true);
     expect(hasOnlyHeating(room({ heating }))).toBe(false);
-    expect(hasOnlyHeating(room({ status: "no_data", latest: null }))).toBe(false);
+    expect(hasOnlyHeating(room({ ...none, had_sensor: false }))).toBe(false);
+    // The readings of a broken sensor are deleted some day, but it is still a fault.
+    expect(hasOnlyHeating(room({ ...none, heating }))).toBe(false);
+    expect(issuesOf(room({ ...none, heating }), NOW)).toEqual(["no_data"]);
     expect(issuesOf(only, NOW)).toEqual([]);
     // But then nothing in the room says anything about now.
     expect(issuesOf(only, OLD)).toEqual(["no_data"]);

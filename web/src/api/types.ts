@@ -97,6 +97,8 @@ export interface Room {
   id: number;
   name: string;
   status: RoomStatus;
+  /** Whether a humidity sensor has ever sent something for this room. */
+  had_sensor: boolean;
   latest: Reading | null;
   climate: Climate;
   heating: Heating | null;

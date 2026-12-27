@@ -43,7 +43,7 @@ export function heatingStatusOf({ heating }: Room, now: number): HeatingStatus |
 
 /** There has never been a humidity sensor in this room, and this is no fault. */
 export function hasOnlyHeating(room: Room): boolean {
-  return room.status === "no_data" && room.heating !== null;
+  return !room.had_sensor && room.heating !== null;
 }
 
 /** Everything that needs attention, the most important first. */
