@@ -56,11 +56,16 @@ def test_all_kinds_of_answers_have_the_headers(admin, browser, owner):
             assert set(answer.json()) == {"error"}
 
 
-def test_too_large_requests_are_refused(admin):
+def test_too_large_requests_are_refused(admin, browser):
     body = json.dumps({"username": "x" * 65_536, "password": "x"}).encode()
-    for content in (body, iter([body[:40_000], body[40_000:]])):  # the second one hides its size
-        answer = admin.request("POST", "/api/session", content=content, headers=JSON)
-        assert problem(answer) == (400, "bad_request")
+    for who, method, path in (
+        (browser, "POST", "/api/session"),
+        (admin, "PUT", "/api/me/password"),
+    ):
+        for content in (body, iter([body[:40_000], body[40_000:]])):  # the second hides its size
+            answer = who.request(method, path, content=content, headers=JSON)
+            assert problem(answer) == (400, "bad_request")
+            assert answer.json()["error"]["message"] == "The request is too large."
     # Also if nobody reads it.
     parts = [b" " * 65_536, b" "]
     assert problem(admin.request("DELETE", "/api/session", content=iter(parts))) == (
@@ -70,7 +75,7 @@ def test_too_large_requests_are_refused(admin):
     assert admin.get("/api/session").status_code == 200
     assert admin.request("DELETE", "/api/session", content=iter(parts[:1])).status_code == 204
     for length in ("-1", "x", "1e9"):
-        answer = admin.request(
+        answer = browser.request(
             "POST", "/api/session", content=b"{}", headers={**JSON, "Content-Length": length}
         )
         assert problem(answer) == (400, "bad_request")
