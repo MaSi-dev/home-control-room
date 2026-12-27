@@ -12,6 +12,12 @@ def test_only_this_computer_by_default():
     settings = load_settings({})
     assert settings.origins == ("http://localhost:8080",)
     assert settings.web_folder is None
+    assert settings.socket is None
+
+
+def test_an_empty_socket_means_a_port():
+    assert load_settings({"HCR_API_SOCKET": ""}).socket is None
+    assert load_settings({"HCR_API_SOCKET": "/run/api/api.sock"}).socket == "/run/api/api.sock"
 
 
 def test_origins_are_written_like_in_a_browser():

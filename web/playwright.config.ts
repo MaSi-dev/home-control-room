@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import type { Options } from "./tests/e2e/fixtures.ts";
 
 /**
  * Normally the tests serve web/dist with the real security policy and the mock API, a server for
@@ -11,9 +12,15 @@ import { defineConfig, devices } from "@playwright/test";
  */
 const realBackend = process.env.HCR_BASE_URL;
 
-export default defineConfig({
+// The Chrome of the computer, so that normally no browser has to be downloaded. There is no Chrome
+// for ARM processors with Linux, so tests/deploy/test_browsers.sh uses Chromium.
+const CHROME = { channel: process.env.HCR_CHROMIUM ? "chromium" : "chrome" };
+const PHONE = { viewport: { width: 360, height: 740 }, hasTouch: true };
+
+export default defineConfig<object, Options>({
   testDir: "tests/e2e",
-  ...(realBackend && { testMatch: "basic.spec.ts", preserveOutput: "never" }),
+  testIgnore: realBackend?.startsWith("https:") ? [] : "https.spec.ts",
+  ...(realBackend && { testMatch: /(basic|https)\.spec\.ts/, preserveOutput: "never" }),
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: 0, // a test that fails sometimes is a bug
@@ -22,8 +29,6 @@ export default defineConfig({
   expect: { timeout: 4_000 },
   reporter: process.env.CI ? [["list"], ["github"]] : "line",
   use: {
-    // The Chrome of the computer, so that no browser has to be downloaded.
-    channel: "chrome",
     locale: "en-GB",
     timezoneId: "Europe/Berlin",
     // Sometimes, Playwright no longer sees the requests of a page after our service worker has taken
@@ -38,15 +43,34 @@ export default defineConfig({
   projects: [
     {
       name: "phone",
-      use: { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true },
+      use: { ...CHROME, ...PHONE, isMobile: true },
     },
     {
       name: "desktop",
       use: {
         ...devices["Desktop Chrome"],
-        channel: "chrome",
+        ...CHROME,
         viewport: { width: 1280, height: 800 },
       },
+    },
+    // These two need `npx playwright install webkit firefox`. WebKit is the browser of the iPhone.
+    // Like Safari, it keeps our cookies only with HTTPS.
+    {
+      name: "phone-webkit",
+      use: {
+        ...PHONE,
+        browserName: "webkit",
+        isMobile: true,
+        // Playwright cannot hold back requests in WebKit while a service worker is there.
+        // pwa.spec.ts turns it on again.
+        serviceWorkers: realBackend ? "allow" : "block",
+        secure: !realBackend,
+        ignoreHTTPSErrors: !realBackend, // only for the certificate of the mock
+      },
+    },
+    {
+      name: "phone-firefox", // it cannot play a mobile device, only its size
+      use: { ...PHONE, browserName: "firefox" },
     },
   ],
 });
