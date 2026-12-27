@@ -570,11 +570,13 @@ def test_the_client_accepts_an_answer_that_is_not_in_a_list(controller, tmp_path
         (200, {"jsonrpc": "2.0", "result": "name"}),
         (200, {"jsonrpc": "2.0", "result": None}),
         (200, {"jsonrpc": "2.0", "result": 5}),
+        (200, {"jsonrpc": "2.0"}),
     ]
     assert client.subscribe() == "name"
     assert client.poll("name") == []
-    with pytest.raises(ControllerError):
-        client.poll("name")
+    for _ in range(2):
+        with pytest.raises(ControllerError):
+            client.poll("name")
     client.close()
 
 

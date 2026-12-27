@@ -92,7 +92,9 @@ class Client:
             if isinstance(error, dict) and error.get("code") == NO_SUBSCRIPTION:
                 raise SubscriptionEnded("the subscription has ended")
             raise ControllerError("it refused a call of long polling")
-        return answer.get("result")
+        if "result" not in answer:  # this is not the same as no news
+            raise ControllerError("its answer is not valid")
+        return answer["result"]
 
     def interrupt(self) -> None:
         self._connection.interrupt()
