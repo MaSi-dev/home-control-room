@@ -398,6 +398,25 @@ def test_many_connections(gateway):
                 open_connection(gateway.port, identity, KEY, limit=0.02)
 
 
+def test_a_new_connection_from_the_port_of_an_old_one(gateway, monkeypatch):
+    """It happened by chance in the test above, and then the simulator never answered."""
+    identity, key = register(gateway)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as free:
+        free.bind(("127.0.0.1", 0))
+        address = free.getsockname()
+
+    class SamePort(socket.socket):
+        def connect(self, to):
+            self.bind(address)
+            super().connect(to)
+
+    monkeypatch.setattr(dtls.socket, "socket", SamePort)
+    with pytest.raises(GatewayError):
+        open_connection(gateway.port, identity, KEY, limit=0.02)
+    for _ in range(2):  # the second one follows a connection that was open
+        open_connection(gateway.port, identity, key, limit=FAILS)
+
+
 def test_the_library_is_complete_or_there_is_a_clear_error(library, monkeypatch):
     openssl.load.cache_clear()
     monkeypatch.setattr(openssl, "NAME", "/nowhere/lib{}.so.3")

@@ -111,6 +111,13 @@ class Request:
     path: tuple[str, ...]
 
 
+def _hello_in(packet: bytes) -> bytes | None:
+    """Return the random bytes with which a client begins a connection, or None. They stay the same
+    if it repeats the packet."""
+    is_hello = packet[:1] == b"\x16" and packet[3:5] == bytes(2) and packet[13:14] == b"\x01"
+    return packet[27:59] if is_hello else None
+
+
 class _Visitor:
     """The connection with one client. OpenSSL reads and writes in memory, not in the network."""
 
@@ -122,6 +129,7 @@ class _Visitor:
         if not (self.ssl and self.arrived and self.to_send):
             raise MemoryError
         library.SSL_set_bio(self.ssl, self.arrived, self.to_send)  # SSL_free frees both
+        self.hello: bytes | None = None  # see `_hello_in`
         self.identity: str | None = None  # known when the connection is open
         self.last: tuple[int, list[bytes]] | None = None  # number of a request, and our answer
         self.next_number = secrets.randbelow(0x10000)
@@ -254,10 +262,16 @@ class Simulator:
         library = self._library
         library.ERR_clear_error()
         visitor = self._visitors.get(client)
+        hello = _hello_in(packet)
+        if visitor and hello and hello != visitor.hello:
+            # Another client got the port of one that went away without a word (RFC 6347, 4.2.8).
+            self._visitors.pop(client).free()
+            visitor = None
         if visitor is None:
             if len(self._visitors) >= MAX_VISITORS:
                 self._visitors.pop(next(iter(self._visitors))).free()
             visitor = self._visitors[client] = _Visitor(library, context)
+            visitor.hello = hello
         library.BIO_write(visitor.arrived, packet, len(packet))
         if visitor.identity is None:
             result = library.SSL_accept(visitor.ssl)
