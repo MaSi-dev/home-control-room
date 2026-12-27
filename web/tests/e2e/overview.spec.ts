@@ -104,8 +104,14 @@ test("tells a problem of the server apart from a missing connection", async ({
   mock.failure = "unavailable";
   await page.clock.runFor(31_000);
   await expect(page.getByText("The control room has a problem.")).toBeVisible();
+  // This page asks once more at once. If that worked, the button would be gone before the click.
+  let answers = 0;
+  page.on("response", (one) => {
+    if (one.url().endsWith("/api/session")) answers += 1;
+  });
   await page.reload();
   await expect(page.getByRole("heading", { name: "The control room has a problem" })).toBeVisible();
+  await expect.poll(() => answers).toBeGreaterThan(1);
   mock.failure = null;
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("5 rooms need a look");
