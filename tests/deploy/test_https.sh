@@ -150,6 +150,58 @@ forged() { # forged ADDRESS   headers that say that a request is from there
     echo "{\"X-Forwarded-For\": \"$1\", \"X-Real-IP\": \"$1\", \"Forwarded\": \"for=$1\"}"
 }
 
+response_headers() {
+    python3 - "$ADDRESS" "$WORK/authority.crt" <<'PYTHON'
+import socket, ssl, sys
+name, authority = sys.argv[1:]
+context = ssl.create_default_context(cafile=authority)
+with context.wrap_socket(socket.create_connection(("127.0.0.1", 443)), server_hostname=name) as connection:
+    connection.sendall(f"GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n".encode())
+    print(connection.makefile("rb").read().partition(b"\r\n\r\n")[0].decode().lower())
+PYTHON
+}
+
+test_proxy() {
+    echo "== The proxy"
+    local settings headers name
+    settings=$(in_docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}
+        {{.HostConfig.CapAdd}} {{.Config.User}} {{.HostConfig.NetworkMode}} {{.HostConfig.Privileged}}
+        {{gt .HostConfig.Memory 0}} {{index .HostConfig.LogConfig.Config "max-size"}}' \
+        "$(container caddy)" | tr -s ' \n' ' ')
+    expect "it has few permissions and limits" test "$settings" = \
+        "true [ALL] [NET_BIND_SERVICE] 10002:10002 host false true 5m "
+    expect "its image has no files that give more" test "$(in_docker exec "$(container caddy)" \
+        find / -xdev -perm /6000 2>/dev/null)" = ""
+    refuse "others in the Pi cannot use the socket of the API" sudo -u nobody test -e \
+        "$(in_docker volume inspect -f '{{.Mountpoint}}' "${PROJECT}_api-socket")/api.sock"
+
+    expect "openssl accepts the certificate" quietly openssl_client "$ADDRESS"
+    expect "with TLS 1.3" says "TLSv1.3"
+    expect "TLS 1.2 works" quietly openssl_client "$ADDRESS" -tls1_2
+    refuse "TLS 1.1 does not" quietly openssl_client "$ADDRESS" -tls1_1 -cipher ALL:@SECLEVEL=0
+    refuse "there is no certificate for another name" quietly openssl_client other.example
+    HOST_NAME=other.example refuse "a request for another name gets no answer" \
+        quietly answers 200 "$ADDRESS" GET /
+
+    headers=$(response_headers)
+    for name in "strict-transport-security: max-age=31536000" "x-content-type-options: nosniff" \
+        "frame-ancestors 'none'" "referrer-policy: no-referrer" "permissions-policy: camera=()"; do
+        expect "the browser gets: $name" grep -qF "$name" <<<"$headers"
+    done
+    refuse "but not which programs answer" grep -qE "^(server|via|alt-svc):" <<<"$headers"
+
+    in_docker stop "$(container api)" >/dev/null
+    expect "without the API there is an error" answers 502 "$ADDRESS" GET "/api/rooms?private=1"
+    headers=$(response_headers)
+    expect "the browser still learns to use HTTPS" grep -q "^strict-transport-security: " <<<"$headers"
+    refuse "but not which program answers" grep -qE "^(server|via):" <<<"$headers"
+    in_docker start "$(container api)" >/dev/null
+    expect "the proxy finds the API again" wait_for 60 quietly answers 200 "$ADDRESS" GET /api/health
+    in_docker logs "$(container caddy)" >"$(output)" 2>&1
+    refuse "the log does not say who asked for what" grep -qE "private|remote_ip" "$(output)"
+    refuse "Caddy has no warnings about its settings" grep -q '"warn".*Caddyfile' "$(output)"
+}
+
 five_tries() { # five_tries ADDRESS
     local number
     for number in {1..5}; do refused_login 401 "$1" alex || failed "attempt $number from $1"; done
