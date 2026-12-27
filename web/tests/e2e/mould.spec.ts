@@ -95,6 +95,7 @@ for (const [language, allFine, neutral] of [
     mock.rooms = mock.rooms.filter((room) => ["living_room", "kitchen"].includes(room.name));
     const kitchen = mock.room("kitchen");
     kitchen.humidity = 45;
+    kitchen.heating = { temperature: 20.4, target: 21, valve: 40 }; // not silent
     await openAs("resident");
     const title = page.getByRole("heading", { level: 1 });
     await expect(title).toHaveText(allFine);

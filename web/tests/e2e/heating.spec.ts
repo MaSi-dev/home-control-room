@@ -65,6 +65,24 @@ test("the heating gets old without a new answer of the server", async ({ page, m
   await expect(panel(page)).toContainText("The heating has reported nothing");
 });
 
+test("not all rooms are fine while a heating is silent", async ({ page, mock, openAs }) => {
+  mock.rooms = mock.rooms.filter(({ name }) => name === "living_room");
+  const title = page.getByRole("heading", { level: 1 });
+  await openAs("resident");
+  await expect(title).toHaveText("All rooms are fine");
+  const heating = mock.room("living_room").heating;
+  if (heating) heating.silentFor = 2 * 60 * 60_000;
+  await page.reload();
+  await expect(title).toHaveText("Nothing urgent");
+});
+
+test("a target that is not known", async ({ page, mock, openAs }) => {
+  const heating = mock.room("living_room").heating;
+  if (heating) heating.target = null;
+  await openAs("resident", "/#/rooms/1");
+  await expect(panel(page)).toContainText("Target temperaturenot knownValve35% open");
+});
+
 test("a room without heating says nothing about it", async ({ page, openAs }) => {
   await openAs("resident", "/#/rooms/2");
   await expect(page.locator(".mould-panel")).toBeVisible();

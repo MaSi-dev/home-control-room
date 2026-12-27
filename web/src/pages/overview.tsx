@@ -3,6 +3,7 @@ import { useLanguage } from "../i18n/index.ts";
 import { useNow } from "../lib/clock.ts";
 import {
   hasOnlyHeating,
+  heatingStatusOf,
   type Issue,
   isFresh,
   issuesOf,
@@ -49,8 +50,14 @@ export function Overview() {
   else if (troubled.length > 1) verdict = t.overview.attention(troubled.length);
   else if (first) verdict = t.overview.oneIssue(first.name, t.issues[first.issues[0] as Issue]);
   // An estimate is no reason for an alarm, and a new sensor has none yet. But then nobody knows
-  // that all rooms are fine.
-  else if (rooms.some((room) => mouldRiskOf(room, now) !== "low")) verdict = t.overview.notUrgent;
+  // that all rooms are fine. The same is true for a heating that reports nothing.
+  else if (
+    rooms.some(
+      (room) => mouldRiskOf(room, now) !== "low" || heatingStatusOf(room, now) === "silent",
+    )
+  ) {
+    verdict = t.overview.notUrgent;
+  }
 
   return (
     <>
