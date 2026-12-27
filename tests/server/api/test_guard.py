@@ -28,21 +28,21 @@ def assert_safe(answer):
     assert "x-powered-by" not in answer.headers
 
 
-def test_all_kinds_of_answers_have_the_headers(admin, owner):
+def test_all_kinds_of_answers_have_the_headers(admin, browser, owner):
     answers = {
         200: admin.get("/api/users"),
         404: admin.get("/nothing"),
         400: admin.get("/", headers={"Host": "other.example"}),
         403: admin.delete("/api/session", headers={"Origin": None}),
-        422: admin.post("/api/session", {}),
-        401: admin.try_login("nobody"),
+        422: browser.post("/api/session", {}),
+        401: browser.try_login("nobody"),
     }
     for path in ("/", "/sw.js", "/assets/index-abc123.js"):
         assert_safe(admin.get(path))
     etag = admin.get("/").headers["etag"]
     answers[304] = admin.get("/", headers={"If-None-Match": etag})
     for _ in range(5):
-        answers[429] = admin.try_login("nobody")
+        answers[429] = browser.try_login("nobody")
     answers[204] = admin.put("/api/users/1/password", {"password": "invented reset word"})
     admin.log_in("alex", "invented reset word")
     owner.execute("DROP TABLE users CASCADE")
@@ -56,11 +56,16 @@ def test_all_kinds_of_answers_have_the_headers(admin, owner):
             assert set(answer.json()) == {"error"}
 
 
-def test_too_large_requests_are_refused(admin):
+def test_too_large_requests_are_refused(admin, browser):
     body = json.dumps({"username": "x" * 65_536, "password": "x"}).encode()
-    for content in (body, iter([body[:40_000], body[40_000:]])):  # the second one hides its size
-        answer = admin.request("POST", "/api/session", content=content, headers=JSON)
-        assert problem(answer) == (400, "bad_request")
+    for who, method, path in (
+        (browser, "POST", "/api/session"),
+        (admin, "PUT", "/api/me/password"),
+    ):
+        for content in (body, iter([body[:40_000], body[40_000:]])):  # the second hides its size
+            answer = who.request(method, path, content=content, headers=JSON)
+            assert problem(answer) == (400, "bad_request")
+            assert answer.json()["error"]["message"] == "The request is too large."
     # Also if nobody reads it.
     parts = [b" " * 65_536, b" "]
     assert problem(admin.request("DELETE", "/api/session", content=iter(parts))) == (
@@ -70,7 +75,7 @@ def test_too_large_requests_are_refused(admin):
     assert admin.get("/api/session").status_code == 200
     assert admin.request("DELETE", "/api/session", content=iter(parts[:1])).status_code == 204
     for length in ("-1", "x", "1e9"):
-        answer = admin.request(
+        answer = browser.request(
             "POST", "/api/session", content=b"{}", headers={**JSON, "Content-Length": length}
         )
         assert problem(answer) == (400, "bad_request")
@@ -146,7 +151,7 @@ def test_after_a_restart_of_the_database(admin, owner):
     """All connections are gone, and the next requests work again."""
     owner.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-        "WHERE usename = 'hcr_app' AND datname = current_database()"
+        "WHERE usename = 'hcr_api' AND datname = current_database()"
     )
     statuses = [admin.get("/api/rooms").status_code for _ in range(8)]
     assert statuses[-1] == 200
@@ -170,7 +175,7 @@ def test_unexpected_errors_tell_nothing(admin, owner, caplog):
     assert secret not in caplog.text
 
 
-def test_logs_and_answers_contain_no_secrets(api, admin, resident, owner, caplog):
+def test_logs_and_answers_contain_no_secrets(browser, admin, resident, owner, caplog):
     caplog.set_level(logging.DEBUG)
     caplog.set_level(logging.WARNING, "httpx2")  # the client, which is not part of us
     texts = []
@@ -179,9 +184,11 @@ def test_logs_and_answers_contain_no_secrets(api, admin, resident, owner, caplog
         texts.append(answer.text)
 
     secrets = [password_of("alex"), "invented typed wrong", "invented first word", "query-secret"]
-    remember(admin.try_login("alex", "invented typed wrong"))
-    remember(admin.request("POST", "/api/session", content=b'{"password": "invented first word'))
-    remember(admin.post("/api/session", {"username": "alex", "password": ["invented first word"]}))
+    remember(browser.try_login("alex", "invented typed wrong"))
+    remember(browser.request("POST", "/api/session", content=b'{"password": "invented first word'))
+    remember(
+        browser.post("/api/session", {"username": "alex", "password": ["invented first word"]})
+    )
     remember(admin.get("/api/audit-log?before=query-secret"))
     remember(admin.get("/api/users?token=query-secret"))
     remember(admin.get("/api/audit-log"))

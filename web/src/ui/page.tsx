@@ -25,6 +25,9 @@ function takeFocus(heading: HTMLElement | null) {
 /**
  * The title of a page. It gets the focus when the page changes, so that a screen reader reads
  * the new page and the Tab key starts at its top. Not at the first page after the start.
+ *
+ * `name` goes into the history of the browser, which others can see after the logout. So it only
+ * says which kind of page this is.
  */
 export function PageTitle({ children, name }: { children: ComponentChildren; name: string }) {
   const { t } = useLanguage();

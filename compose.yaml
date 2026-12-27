@@ -106,8 +106,9 @@ services:
       PGDATABASE: hcr
       PGUSER: hcr_owner
       HCR_DB_PASSWORD_FILE: /run/secrets/db_owner_password
-      HCR_DB_APP_PASSWORD_FILE: /run/secrets/db_app_password
-    secrets: [db_owner_password, db_app_password]
+      HCR_DB_API_PASSWORD_FILE: /run/secrets/db_api_password
+      HCR_DB_WORKER_PASSWORD_FILE: /run/secrets/db_worker_password
+    secrets: [db_owner_password, db_api_password, db_worker_password]
     depends_on:
       db: {condition: service_healthy}
 
@@ -119,13 +120,13 @@ services:
     environment:
       PGHOST: db
       PGDATABASE: hcr
-      PGUSER: hcr_app
-      HCR_DB_PASSWORD_FILE: /run/secrets/db_app_password
+      PGUSER: hcr_worker
+      HCR_DB_PASSWORD_FILE: /run/secrets/db_worker_password
       HCR_MQTT_HOST: mqtt
       HCR_MQTT_USERNAME: worker
       HCR_MQTT_PASSWORD_FILE: /run/secrets/mqtt_worker_password
       READINGS_RETENTION_DAYS: ${READINGS_RETENTION_DAYS:-365}
-    secrets: [db_app_password, mqtt_worker_password]
+    secrets: [db_worker_password, mqtt_worker_password]
     depends_on:
       migrate: {condition: service_completed_successfully}
       mqtt: {condition: service_healthy}
@@ -149,10 +150,10 @@ services:
     environment:
       PGHOST: db
       PGDATABASE: hcr
-      PGUSER: hcr_app
-      HCR_DB_PASSWORD_FILE: /run/secrets/db_app_password
+      PGUSER: hcr_api
+      HCR_DB_PASSWORD_FILE: /run/secrets/db_api_password
       HCR_PUBLIC_ORIGINS: ${HCR_PUBLIC_ORIGINS:-http://localhost:${HCR_HTTP_PORT:-8080}}
-    secrets: [db_app_password]
+    secrets: [db_api_password]
     depends_on:
       migrate: {condition: service_completed_successfully}
     healthcheck:
@@ -187,8 +188,10 @@ volumes:
 secrets:
   db_owner_password:
     file: ${SECRETS_DIR:-./secrets}/db_owner_password
-  db_app_password:
-    file: ${SECRETS_DIR:-./secrets}/db_app_password
+  db_api_password:
+    file: ${SECRETS_DIR:-./secrets}/db_api_password
+  db_worker_password:
+    file: ${SECRETS_DIR:-./secrets}/db_worker_password
   mqtt_collector_password:
     file: ${SECRETS_DIR:-./secrets}/mqtt_collector_password
   mqtt_worker_password:

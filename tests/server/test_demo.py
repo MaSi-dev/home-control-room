@@ -66,12 +66,12 @@ def test_there_is_always_an_open_ticket_in_the_bathroom(hours):
         assert 60 < sensor.typical_humidity < 65
 
 
-def test_the_command_fills_the_database_and_checks_it(app, owner, monkeypatch, tmp_path):
+def test_the_command_fills_the_database_and_checks_it(owner, monkeypatch, tmp_path):
     for name in ("ADMIN", "RESIDENT"):
         (tmp_path / name).write_text("invented demo word", encoding="utf-8")
         monkeypatch.setenv(f"HCR_DEMO_{name}_PASSWORD_FILE", str(tmp_path / name))
     monkeypatch.setenv("HCR_DEMO", "yes")
-    options = {"conninfo": app.info.dsn, "password": app.info.password, "autocommit": True}
+    options = {"conninfo": owner.info.dsn, "password": owner.info.password, "autocommit": True}
     monkeypatch.setattr(demo, "connection_options", lambda _: options)
     tickets = "SELECT status, count(*) FROM tickets GROUP BY status ORDER BY status DESC"
     for _ in range(2):  # the second time changes nothing
@@ -86,26 +86,26 @@ def test_the_command_fills_the_database_and_checks_it(app, owner, monkeypatch, t
     ).fetchone() == ("bathroom",)
 
 
-def test_fill_an_empty_database_once(app, owner):
-    assert demo.fill(app, LOGINS, now=NOW) is True
+def test_fill_an_empty_database_once(owner):
+    assert demo.fill(owner, LOGINS, now=NOW) is True
     users = [
-        (user.username, user.role, user.must_change_password) for user in accounts.all_users(app)
+        (user.username, user.role, user.must_change_password) for user in accounts.all_users(owner)
     ]
     assert users == [("alex", "admin", False), ("sam", "resident", False)]
     before = owner.execute("SELECT count(*), min(measured_at) FROM readings").fetchone()
     assert before[0] > 120_000
-    assert demo.fill(app, LOGINS, now=NOW + timedelta(days=1)) is False
+    assert demo.fill(owner, LOGINS, now=NOW + timedelta(days=1)) is False
     assert owner.execute("SELECT count(*), min(measured_at) FROM readings").fetchone() == before
 
 
 @pytest.mark.parametrize("table", ["rooms", "users"])
-def test_a_real_database_is_never_touched(app, owner, add_user, table):
+def test_a_real_database_is_never_touched(owner, add_user, table):
     if table == "users":
         add_user("robin")
     else:
         owner.execute("INSERT INTO rooms (name) VALUES ('bathroom')")
     with pytest.raises(demo.NotADemo):
-        demo.fill(app, LOGINS, now=NOW)
+        demo.fill(owner, LOGINS, now=NOW)
     counts = "SELECT (SELECT count(*) FROM rooms) + (SELECT count(*) FROM users)"
     assert owner.execute(counts).fetchone() == (1,)
 

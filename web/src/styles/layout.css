@@ -261,6 +261,32 @@ nav a:active .icon {
   width: 15rem;
 }
 
+/* After a break. Invisible things keep their place, so the page does not move. An open dialog needs
+   the rule itself, because the browser makes it visible. */
+.covered,
+.covered dialog {
+  visibility: hidden;
+}
+
+.cover[open] {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 1rem;
+  overflow: auto;
+  border: 0;
+  background: var(--wall);
+  color: var(--ink);
+}
+
+.cover > .gate {
+  min-height: 100%;
+}
+
 .gate-head {
   display: flex;
   align-items: center;

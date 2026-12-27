@@ -20,18 +20,19 @@ RANGES = {
     "30d": Range(timedelta(days=30), timedelta(hours=2)),
 }
 
-# One search per room, because the primary key of the readings starts with the room. The worker
-# accepts times up to 5 minutes in the future. Later ones are from a time in which the clock was
-# wrong, and would hide everything that is new.
+# Readings with `clock_was_wrong` are never shown. This is only noted after the clock was right for
+# an hour. Until then, readings from more than 5 minutes in the future would hide everything new.
+# One search per room, because the primary key of the readings starts with the room.
 _ROOMS = """
     SELECT id, name, measured_at, temperature::float8, humidity::float8, battery, rssi,
-        CASE WHEN last_rejected_at <= now() + interval '5 minutes' THEN last_rejected_at END
-            AS last_rejected_at, now() AS server_time,
+        CASE WHEN last_rejected_at <= statement_timestamp() + interval '5 minutes'
+            THEN last_rejected_at END AS last_rejected_at, statement_timestamp() AS server_time,
         humidity_open_above::float8 AS open_above, humidity_close_below::float8 AS close_below,
         humidity_minutes AS minutes, ticket_id, ticket_number
     FROM rooms LEFT JOIN LATERAL (
         SELECT * FROM readings
-        WHERE room_id = rooms.id AND measured_at <= now() + interval '5 minutes'
+        WHERE room_id = rooms.id AND NOT clock_was_wrong
+            AND measured_at <= statement_timestamp() + interval '5 minutes'
         ORDER BY measured_at DESC LIMIT 1
     ) AS latest ON true
     LEFT JOIN (
@@ -51,6 +52,7 @@ _HISTORY = """
         max(humidity)::float8 AS humidity_max
     FROM readings
     WHERE room_id = %(room)s AND measured_at >= %(start)s AND measured_at < %(end)s
+        AND NOT clock_was_wrong
     GROUP BY 1 ORDER BY 1
 """
 
@@ -70,7 +72,7 @@ def exists(connection: psycopg.Connection, room_id: int) -> bool:
 
 
 def database_time(connection: psycopg.Connection) -> datetime:
-    return connection.execute("SELECT now()").fetchone()[0].astimezone(UTC)
+    return connection.execute("SELECT statement_timestamp()").fetchone()[0].astimezone(UTC)
 
 
 def period(chosen: Range, now: datetime) -> tuple[datetime, datetime]:

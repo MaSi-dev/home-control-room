@@ -76,7 +76,7 @@ export function TicketPage({ id, me }: { id: number; me: SessionUser }) {
     <div class="narrow ticket">
       {back}
       <header class="page-head">
-        <PageTitle name={`${ticket.number} ${subject}`}>{subject}</PageTitle>
+        <PageTitle name={t.tickets.one}>{subject}</PageTitle>
         <p class="page-note">{ticket.number}</p>
       </header>
       {error && <LoadError error={error} onRetry={load} />}

@@ -17,7 +17,9 @@ exec 3<&0 </dev/null
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PROJECT=${COMPOSE_PROJECT_NAME:-home-control-room}
 SECRETS_DIR=$ROOT/secrets
-SECRETS=(db_owner_password db_app_password mqtt_collector_password mqtt_worker_password)
+SECRETS=(db_owner_password db_api_password db_worker_password
+    mqtt_collector_password mqtt_worker_password)
+OLD_SECRETS=(db_app_password) # of older versions
 # All services that use the database. They stop during a restore.
 PROGRAMS=(worker api)
 
@@ -108,6 +110,7 @@ remove_leftovers() {
 }
 
 start_everything() {
+    local name
     echo "Building"
     compose build --quiet
     start_services db
@@ -116,6 +119,7 @@ start_everything() {
     start_services --force-recreate mqtt
     migrate
     start_services "${PROGRAMS[@]}"
+    for name in "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
     # The images that were just replaced.
     "${DOCKER[@]}" image prune --force --filter label=home-control-room=server >/dev/null
 }
@@ -227,6 +231,9 @@ manage_users() {
     compose run --rm --no-deps api python -m home_control_room.server.admin "$@" <&3
 }
 
+# For queries of readings, as in the web app: a clock can be wrong.
+NOT_WRONG="NOT clock_was_wrong AND measured_at <= now() + interval '5 minutes'"
+
 status() {
     require_installation
     find_docker
@@ -234,7 +241,7 @@ status() {
     echo
     query --tuples-only --no-align --command="
         SELECT count(*) || ' readings, the newest one from ' || coalesce(max(measured_at)::text, '-')
-        FROM hcr.readings" || fail "the database does not answer."
+        FROM hcr.readings WHERE $NOT_WRONG" || fail "the database does not answer."
 }
 
 # Whatever happens during a backup or restore, clean up and start the programs again.
@@ -356,7 +363,7 @@ uninstall() {
     fi
     if [[ -n $delete_data ]]; then
         compose down --remove-orphans --volumes
-        for name in "${SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
+        for name in "${SECRETS[@]}" "${OLD_SECRETS[@]}"; do rm -f "${SECRETS_DIR:?}/${name:?}"; done
     else
         compose down --remove-orphans
     fi
@@ -427,7 +434,8 @@ demo() {
     done
     query --command="
         SELECT DISTINCT ON (name) name AS room, temperature, humidity, measured_at
-        FROM hcr.readings JOIN hcr.rooms ON rooms.id = room_id ORDER BY name, measured_at DESC"
+        FROM hcr.readings JOIN hcr.rooms ON rooms.id = room_id
+        WHERE $NOT_WRONG ORDER BY name, measured_at DESC"
     echo "The demo is running with invented data."
     if [[ -z $quiet ]]; then demo_logins; fi
     echo "Show the logins with: deploy/server.sh demo-logins"

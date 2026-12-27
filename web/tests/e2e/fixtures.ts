@@ -20,6 +20,11 @@ interface Fixtures {
   /** Every test fails if the browser reports a problem that it did not expect. */
   expectProblem: (pattern: RegExp) => void;
   mock: MockApi;
+  /**
+   * Keeps back the answer to the next such request on the server, with its headers. So the browser
+   * does not know the new cookie yet. In `holdAnswer` below, it already does.
+   */
+  holdHeaders: (method: string, path: string) => { arrived: Promise<void>; release: () => void };
   /** Changes the cookie of all tabs, as if this person had logged in somewhere. */
   become: (person: Person) => Promise<void>;
   /** Opens a page of the app as this person, without the login form. */
@@ -42,9 +47,26 @@ export const test = base.extend<Fixtures, { server: AppServer }>({
 
   mock: async ({ server }, use) => {
     server.api.reset();
+    server.held = undefined;
     await server.loadFiles();
     if (!server.running) await server.start();
     await use(server.api);
+  },
+
+  holdHeaders: async ({ server, mock: _ }, use) => {
+    const releases: (() => void)[] = [];
+    await use((method, path) => {
+      const [arrived, held] = [signal(), signal()];
+      releases.push(held.give);
+      server.held = (...request) => {
+        if (request[0] !== method || request[1] !== path) return;
+        server.held = undefined;
+        arrived.give();
+        return held.given;
+      };
+      return { arrived: arrived.given, release: held.give };
+    });
+    for (const release of releases) release();
   },
 
   expectProblem: [
@@ -130,7 +152,9 @@ export async function holdAnswer(page: Page, path: string, method = "GET") {
     const response = await route.fetch();
     arrived.give();
     await held.given;
-    await route.fulfill({ response });
+    // The browser stored the cookie when the server answered. Only the script hears of it now.
+    const { "set-cookie": _, ...headers } = response.headers();
+    await route.fulfill({ response, headers });
     delivered.give();
   });
   return {

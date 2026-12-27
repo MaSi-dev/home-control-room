@@ -6,12 +6,13 @@ Every change by a user goes through `change_by`.
 import hashlib
 import hmac
 import secrets
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 
 import psycopg
+from psycopg import sql
 from psycopg.rows import class_row
 
 from home_control_room.server.errors import Refused
@@ -25,7 +26,12 @@ USE_STEP = timedelta(minutes=10)
 # Any fixed number, different from the other locks. See `lock`.
 LOCK = 4_872_115
 
-_ALIVE = "created_at > now() - %(max_age)s AND last_used_at > now() - %(max_idle)s"
+# Not now(), here and in all other queries: that is the begin of the transaction, which can be long
+# ago after waiting for a lock.
+_ALIVE = """
+    created_at > statement_timestamp() - %(max_age)s
+    AND last_used_at > statement_timestamp() - %(max_idle)s
+"""
 _LIFETIME = {"max_age": MAX_AGE, "max_idle": MAX_IDLE}
 
 
@@ -69,8 +75,8 @@ def use(connection: psycopg.Connection, token: str) -> User | None:
     user = find(connection, token)
     if user is not None:
         connection.execute(
-            "UPDATE sessions SET last_used_at = now() "
-            "WHERE token_hash = %(hash)s AND last_used_at < now() - %(step)s",
+            "UPDATE sessions SET last_used_at = statement_timestamp() "
+            "WHERE token_hash = %(hash)s AND last_used_at < statement_timestamp() - %(step)s",
             {"hash": _hash(token), "step": USE_STEP},
         )
     return user
@@ -93,15 +99,25 @@ def require_role(user: User, *roles: str) -> None:
 
 
 @contextmanager
-def change_by(connection: psycopg.Connection, login: Login, *roles: str) -> Iterator[User]:
+def change_by(
+    connection: psycopg.Connection,
+    login: Login,
+    *roles: str,
+    rows: Sequence[tuple[str, int]] = (),
+) -> Iterator[User]:
     """Open the transaction for a change by a user. Every such change must use this.
 
-    A request can take a while, for example for a password. So this checks again that the session
-    still exists and that the user still has one of the roles. Without roles, everyone may do it,
-    also with a temporary password.
+    `rows` are the rows that it is going to change, each with its table and ID. Waiting for them
+    can take a while, and so can the work before, for example for a password. So this first takes
+    all locks. Only then it checks again that the session still exists and that the user still has
+    one of the roles. Without roles, everyone may do it, also with a temporary password.
     """
     with connection.transaction():
         lock(connection)
+        for table, row_id in rows:
+            # The worker can still add readings to a room in the meantime.
+            query = sql.SQL("SELECT FROM {} WHERE id = %s FOR NO KEY UPDATE")
+            connection.execute(query.format(sql.Identifier(table)), [row_id])
         user = find(connection, login.token)
         if user is None:
             raise not_logged_in()

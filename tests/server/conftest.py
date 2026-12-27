@@ -1,7 +1,7 @@
 """Databases for the tests. They need TEST_DATABASE_URL, a PostgreSQL server for tests.
 
 The user in the URL must be allowed to create databases and roles. The tests create their
-own databases and delete them. The role hcr_app stays, because it belongs to the server.
+own databases and delete them. The roles stay, because they belong to the server.
 """
 
 import os
@@ -16,11 +16,11 @@ from psycopg_pool import ConnectionPool
 from support.browser import password_of
 
 from home_control_room.server import accounts
-from home_control_room.server.database import SCHEMA
-from home_control_room.server.migrate import load_migrations, migrate, set_up_app_role
+from home_control_room.server.database import API_ROLE, SCHEMA, WORKER_ROLE
+from home_control_room.server.migrate import load_migrations, migrate, set_up_roles
 from home_control_room.server.passwords import Passwords
 
-APP_PASSWORD = f"invented {secrets.token_hex(8)}"
+PASSWORDS = {role: f"invented {secrets.token_hex(8)}" for role in (API_ROLE, WORKER_ROLE)}
 OPTIONS = f"-c search_path={SCHEMA} -c timezone=UTC"  # as in the programs
 
 
@@ -50,9 +50,9 @@ def migrated_database():
     with new_database() as url:
         server = os.environ["TEST_DATABASE_URL"]
         with psycopg.connect(server, autocommit=True) as lock, connect(url) as connection:
-            # The role belongs to the whole server, and other tests may start at the same time.
+            # The roles belong to the whole server, and other tests may start at the same time.
             lock.execute("SELECT pg_advisory_lock(4872114)")
-            set_up_app_role(connection, APP_PASSWORD)
+            set_up_roles(connection, PASSWORDS)
             migrate(connection, load_migrations())
         yield psycopg.conninfo.conninfo_to_dict(url)["dbname"]
 
@@ -76,8 +76,15 @@ def owner(database_url):
 
 @pytest.fixture
 def app(owner, database_url):
-    """A connection of the programs to the same database."""
-    with connect(database_url, user="hcr_app", password=APP_PASSWORD) as connection:
+    """A connection of the API to the same database."""
+    with connect(database_url, user=API_ROLE, password=PASSWORDS[API_ROLE]) as connection:
+        yield connection
+
+
+@pytest.fixture
+def worker_db(owner, database_url):
+    """A connection of the worker to the same database."""
+    with connect(database_url, user=WORKER_ROLE, password=PASSWORDS[WORKER_ROLE]) as connection:
         yield connection
 
 
@@ -90,7 +97,8 @@ def passwords():
 @pytest.fixture
 def pool(owner, database_url):
     """Closed. The API opens it."""
-    kwargs = {"autocommit": True, "options": OPTIONS, "user": "hcr_app", "password": APP_PASSWORD}
+    login = {"user": API_ROLE, "password": PASSWORDS[API_ROLE]}
+    kwargs = {"autocommit": True, "options": OPTIONS, **login}
     pool = ConnectionPool(
         database_url, kwargs=kwargs, min_size=1, max_size=5, open=False, timeout=5
     )
