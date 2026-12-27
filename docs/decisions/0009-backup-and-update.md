@@ -91,5 +91,8 @@ A Pi with an SD card is slower.
   example of a rule for the values. Then a restore can fail, and the data from before stays.
 - If the file `data/restoring` cannot be read, or its checksum is wrong, nobody knows which data is the right
   one. Then the script stops and deletes nothing, until the file is repaired.
-- The script notes its temporary files in `data/unfinished` and deletes only these. If it is killed in the moment
+- An older version of the script can read the first line of `data/restoring`, but does not check the second
+  one, which is the checksum.
+- The script notes its temporary files in `data/unfinished` and deletes only these. If a file of somebody else
+  has this name, it stays, and the script asks to move it. If it is killed in the moment
   between creating and noting one, an empty file stays.
