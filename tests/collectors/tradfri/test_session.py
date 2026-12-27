@@ -173,10 +173,11 @@ def test_an_error(code, text):
     assert "secret" not in str(error.value)
 
 
-def part(question, number, more, size=16, content=None):
-    block = (coap.BLOCK, encode_block(Block(number, more, size)))
+def part(question, number, more, size=16, content=None, versions=()):
+    options = [(coap.ETAG, version) for version in versions]
+    options.append((coap.BLOCK, encode_block(Block(number, more, size))))
     content = bytes([65 + number]) * size if content is None else content
-    return answer(question, content, options=[block])
+    return answer(question, content, options=options)
 
 
 def test_an_answer_in_parts():
@@ -188,6 +189,65 @@ def test_an_answer_in_parts():
     content, sent = ask(gateway)
     assert content == b"A" * 16 + b"B" * 16 + b"C" * 16
     assert len({message.number for message in sent}) == 3
+
+
+def in_two_parts(*versions):
+    """A gateway that sends these versions one after the other. The letters are different too."""
+
+    def gateway(question, count):
+        number = question.block.number if question.block else 0
+        version = versions[min(count, len(versions)) - 1]
+        letter = version[0][:1] if version else b"-"
+        return [part(question, number, number == 0, content=letter * 16, versions=version)]
+
+    return gateway
+
+
+A, B = (b"a1",), (b"b2",)
+
+
+@pytest.mark.parametrize(
+    ("versions", "content", "questions"),
+    [
+        ([()], b"-", 2),  # the gateway does not say it
+        ([A], b"a", 2),
+        ([A, B], b"b", 4),
+        ([A, ()], b"-", 4),
+        ([(), A], b"a", 4),
+        ([A, B, A, B], b"b", 6),
+        ([A, A + B, B], b"b", 4),
+    ],
+)
+def test_parts_of_different_answers_are_never_mixed(versions, content, questions):
+    result, sent = ask(in_two_parts(*versions))
+    assert result == content * 32
+    assert len(sent) == questions
+    # Each attempt starts with the first part.
+    asked = [message.block.number if message.block else 0 for message in sent]
+    assert asked == [0, 1] * (questions // 2)
+
+
+def test_an_answer_that_became_short_while_we_read_it():
+    def gateway(question, count):
+        if count == 1:
+            return [part(question, 0, True, versions=A)]
+        return [answer(question, b"short", options=[(coap.ETAG, B[0])])]
+
+    content, sent = ask(gateway)
+    assert content == b"short"
+    assert len(sent) == 3
+
+
+def test_an_answer_that_changes_all_the_time():
+    asked = []
+
+    def gateway(question, count):
+        asked.append(question.number)
+        return in_two_parts(*[A, B] * 10)(question, count)
+
+    with pytest.raises(GatewayError, match="changes all the time"):
+        ask(gateway)
+    assert len(asked) == 6  # three attempts
 
 
 @pytest.mark.parametrize(

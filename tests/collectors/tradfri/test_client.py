@@ -8,6 +8,13 @@ from support.tradfri import QUICK, connect
 
 from home_control_room.collectors.tradfri.coap import CONTENT
 from home_control_room.collectors.tradfri.dtls import GatewayError, KeyRefused
+from home_control_room.collectors.tradfri.lights import (
+    IS_ON,
+    IS_REACHABLE,
+    LAMPS,
+    LightState,
+    read_state,
+)
 from home_control_room.collectors.tradfri.session import RequestRefused
 
 LIST, LAMP = ("15001",), ("15001", "65537")
@@ -43,6 +50,26 @@ def test_answers_in_parts_and_later(gateway):
     # Each answer was confirmed, so the gateway need not send it again.
     wait_until(lambda: len(gateway.confirmations) == len(gateway.requests))
     assert len(gateway.requests) > 5
+
+
+@pytest.mark.parametrize("sends_versions", [True, False])
+def test_a_light_that_changes_between_two_parts(gateway, sends_versions):
+    """If the gateway sends no versions, nobody can notice it. This limit is in decision 0013."""
+    client = connect(gateway)
+    gateway.block_size = 16
+    gateway.sends_versions = sends_versions
+    usual = gateway.answer
+
+    def answer(*arguments):
+        if len(gateway.requests) == 8:  # after the part with IS_REACHABLE, before that with IS_ON
+            gateway.devices[65537][IS_REACHABLE] = 0
+            gateway.devices[65537][LAMPS][0][IS_ON] = 0
+        return usual(*arguments)
+
+    gateway.answer = answer
+    state = read_state(use(client, lambda c: c.device(65537)))
+    assert state == LightState(not sends_versions, None if sends_versions else False, None)
+    assert len(gateway.requests) == (18 if sends_versions else 10)
 
 
 def test_all_questions_use_one_connection(gateway):
