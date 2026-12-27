@@ -39,6 +39,7 @@ TRIED=$ROOT/data/tried
 JOURNAL=$ROOT/data/restoring
 TEMPORARY=$ROOT/data/tmp
 TEMPORARY_FILES=$ROOT/data/unfinished
+TEMPORARY_FILES_TITLE="Temporary files of deploy/server.sh, which it deletes itself:"
 
 # shellcheck source=deploy/collector-account.sh
 source "$ROOT/deploy/collector-account.sh"
@@ -194,9 +195,11 @@ rename_databases() {
         --command="ALTER DATABASE $3 RENAME TO $4"
 }
 
-# The last word is a checksum. So a damaged journal is noticed, whatever has changed in it.
+# The second line is a checksum. So a damaged journal is noticed, whatever has changed in it. An older
+# version of this script reads only the first line, so this must stay as it is.
 journal_text() { # journal_text NAME_OF_THE_DATABASE VERSION
-    echo "$1 $2 $(cksum <<<"$1 $2" | tr ' ' -)"
+    echo "$1 $2"
+    echo "checksum $(cksum <<<"$1 $2")"
 }
 
 # Without the journal, nobody knows which database is the right one. So an error while reading it must
@@ -210,7 +213,7 @@ journal_is_clear() {
     JOURNAL_VERSION=
     [[ -e $JOURNAL || -L $JOURNAL ]] || return 0
     text=$(cat "$JOURNAL" 2>/dev/null) || text=
-    read -r JOURNAL_REPLACED JOURNAL_VERSION _ <<<"$text"
+    read -r JOURNAL_REPLACED JOURNAL_VERSION <<<"$text"
     if [[ $text == "$(journal_text "$JOURNAL_REPLACED" "$JOURNAL_VERSION")" ]]; then
         return 0 # with the number, see clean_up
     fi
@@ -754,16 +757,29 @@ write_backup() {
 # Nobody can prepare its random name. The list is for the next command, if this one is killed.
 temporary_file() {
     local file
+    if [[ ! -s $TEMPORARY_FILES && ! -L $TEMPORARY_FILES ]]; then # not there, or without any content
+        echo "$TEMPORARY_FILES_TITLE" >"$TEMPORARY_FILES" || return 1
+    elif ! is_our_list; then
+        echo "$TEMPORARY_FILES is not from this script. Move it to another place." >&2
+        return 1
+    fi
     file=$(mktemp "$(realpath -m -- "$1").XXXXXX") || return 1
     echo "$(stat --format=%i "$file") $file" >>"$TEMPORARY_FILES" || return 1
     echo "$file"
+}
+
+# Somebody can have saved a backup with this name.
+is_our_list() {
+    local title
+    [[ -f $TEMPORARY_FILES && ! -L $TEMPORARY_FILES ]] && read -r title <"$TEMPORARY_FILES" &&
+        [[ $title == "$TEMPORARY_FILES_TITLE" ]]
 }
 
 # Files of commands that were killed. Only those that this script has created, and that nobody has
 # replaced since then. Users can have files with similar names.
 remove_temporary_files() {
     local number file
-    if [[ ! -e $TEMPORARY_FILES ]]; then return; fi
+    if ! is_our_list; then return 0; fi
     while read -r number file; do
         if [[ -f $file && ! -L $file && $(stat --format=%i "$file") == "$number" ]]; then
             rm -f "${file:?}"

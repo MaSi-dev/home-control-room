@@ -49,6 +49,7 @@ class FakeStore:
         self.lights_deleted = []  # the times that were said to be right
         self.lights_error = None
         self.corrections = []  # of the clock
+        self.meanwhile = []  # the highest humidity of the rooms for each correction
         self.correction_error = None
         self.backlog = {}  # how many more checks a room needs
         self.check_error = None
@@ -105,11 +106,12 @@ class FakeStore:
         self.lights_deleted.append(now)
         return 3
 
-    def correct_times(self, until):
+    def correct_times(self, until, meanwhile):
         self.steps.append("correct")
         if self.correction_error:
             raise self.correction_error
         self.corrections.append(until)
+        self.meanwhile.append(dict(meanwhile))
 
     def check_humidity(self, room):
         self.steps.append(room)
@@ -733,6 +735,56 @@ def test_a_clock_that_was_set_twice_is_corrected_once(start, broker, store):
     clocks.pass_time(60)
     wait_until(lambda: len(store.checks) == 2)
     assert store.corrections == []
+
+
+def send(broker, clocks, humidity, *, room="bedroom", ago=0):
+    time = (clocks.utc - timedelta(seconds=ago)).isoformat()
+    values = {"temperature": 20.5, "humidity": humidity, "battery": 100, "rssi": -60}
+    count = len(broker.confirmed)
+    broker.deliver(json.dumps({"time": time, "room": room} | values).encode())
+    wait_until(lambda: len(broker.confirmed) > count)
+
+
+@pytest.mark.parametrize("by", [timedelta(hours=13), timedelta(hours=-13)])
+def test_the_highest_humidity_until_the_correction_works_is_kept(start, broker, store, by):
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: store.checks == [1])
+    send(broker, clocks, 99.0)  # the database has this one
+    old_now = clocks.utc
+    store.correction_error = psycopg.errors.LockNotAvailable("private")
+    clocks.utc += by
+    wait_until(lambda: "correct" in store.steps)
+    for humidity in (70.0, 93.0, 71.0):
+        send(broker, clocks, humidity)
+    send(broker, clocks, 80.0, room="kitchen")
+    send(broker, clocks, 98.0, ago=3600)  # waited somewhere, with another time
+    store.correction_error = None
+    clocks.pass_time(60)
+    wait_until(lambda: store.corrections == [old_now])
+    assert store.meanwhile == [{"bedroom": 93.0, "kitchen": 80.0}]
+    clocks.utc += by  # the next time begins without them
+    wait_until(lambda: len(store.corrections) == 2)
+    assert store.meanwhile[1] == {}
+
+
+def test_the_clock_was_right_again_before_the_correction_worked(start, broker, store):
+    """But a reading was stored with a wrong time, so the rooms begin again."""
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: store.checks == [1])
+    store.correction_error = psycopg.errors.LockNotAvailable("private")
+    clocks.utc += timedelta(hours=13)
+    send(broker, clocks, 93.0)
+    clocks.utc -= timedelta(hours=13)
+    after_some_messages(broker)
+    clocks.pass_time(60)
+    wait_until(lambda: store.steps.count("correct") == 2)
+    assert store.checks == [1]
+    store.correction_error = None
+    clocks.pass_time(60)
+    wait_until(lambda: len(store.checks) == 2)
+    assert store.meanwhile == [{"bedroom": 93.0}]
 
 
 def test_each_room_is_checked_once_a_minute(start, broker, store):
