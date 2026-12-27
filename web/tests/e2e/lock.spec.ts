@@ -232,12 +232,13 @@ test("the message about an interrupted change comes before the next turn", async
       notes.push(message);
       postMessage.call(this, message);
     };
-    const { request } = navigator.locks;
-    navigator.locks.request = ((...options: unknown[]) => {
+    // On the prototype, because WebKit can forget what a script adds to `navigator.locks` itself.
+    const { request } = LockManager.prototype;
+    LockManager.prototype.request = function (this: LockManager, ...options: unknown[]) {
       const work = options.pop() as () => Promise<unknown>;
       const noted = () => work().finally(() => notes.push("end of the turn"));
-      return Reflect.apply(request, navigator.locks, [...options, noted]);
-    }) as typeof request;
+      return Reflect.apply(request, this, [...options, noted]);
+    } as typeof request;
   });
   const held = holdHeaders(...REQUEST.password);
   await start.password(page);
