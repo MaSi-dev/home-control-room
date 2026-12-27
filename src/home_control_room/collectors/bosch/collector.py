@@ -117,22 +117,27 @@ class Home:
             self._outdated.update(room for room in self._rooms if room == event.get("id"))
 
     def _apply_device(self, device: dict) -> None:
-        name, room = device.get("id"), device.get("roomId")
+        name = device.get("id")
         if not isinstance(name, str):
             return
-        known = self._devices.pop(name, None)
-        is_deleted = device.get("deleted") is True
-        if known and (is_deleted or room != known.room):
+        known, new = self._devices.pop(name, None), self._heating_device(device)
+        if new:
+            self._devices[name] = new
+        if known and (new is None or new.room != known.room):
             self._outdated.add(known.room)
-        if is_deleted or not isinstance(room, str) or room not in self._rooms:
-            return
+
+    def _heating_device(self, device: dict) -> _Device | None:
+        """Return what we need of a device, or None if it does not heat one of our rooms."""
+        room = device.get("roomId")
+        if device.get("deleted") is True or not isinstance(room, str) or room not in self._rooms:
+            return None
         services = device.get("deviceServiceIds")
         services = services if isinstance(services, list) else []
         is_control = TARGET in services
         is_thermostat = VALVE in services or str(device.get("deviceModel")).startswith(THERMOSTATS)
-        if is_control or is_thermostat:
-            is_available = device.get("status") == "AVAILABLE"
-            self._devices[name] = _Device(room, is_control, is_available)
+        if not is_control and not is_thermostat:
+            return None
+        return _Device(room, is_control, device.get("status") == "AVAILABLE")
 
     def _apply_service(self, service: dict) -> None:
         device, name = service.get("deviceId"), service.get("id")

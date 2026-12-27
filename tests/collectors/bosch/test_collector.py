@@ -126,6 +126,8 @@ def test_a_closed_valve_is_not_an_unknown_one(home):
         {"@type": "device", "id": CONTROL, "deleted": True},
         device("valve_2", room="hz_9"),
         device("valve_2", room=None),
+        # Nobody knows what this is now.
+        {"@type": "device", "id": "valve_2", "roomId": "hz_1", "status": "AVAILABLE"},
         {"@type": "room", "id": "hz_1", "deleted": True},
     ],
 )
