@@ -60,56 +60,82 @@ LEFT_OUT = {
     "login_attempts": 2,  # contains network addresses, and counts only for minutes
     "schema_migrations": 1,  # the manifest has the version, and the migrations write it again
 }
-# The columns of the saved tables, with the number of the migration that adds them, in the order of
-# the tables. Without this, somebody would notice only while restoring that a column is missing.
-# Columns that PostgreSQL calculates are not here.
+# The columns of the saved tables and their types, with the number of the migration that adds them,
+# in the order of the tables. Without this, somebody would notice only while restoring that a column
+# is missing, or never that a value was rounded. Columns that PostgreSQL calculates are not here.
 COLUMNS = {
     "rooms": {
-        1: ["id", "name", "created_at"],
-        3: ["last_rejected_at"],
+        1: ["id integer", "name text", "created_at timestamp with time zone"],
+        3: ["last_rejected_at timestamp with time zone"],
         4: [
-            "humidity_open_above",
-            "humidity_close_below",
-            "humidity_minutes",
-            "humidity_checked_until",
+            "humidity_open_above numeric(4,1)",
+            "humidity_close_below numeric(4,1)",
+            "humidity_minutes smallint",
+            "humidity_checked_until timestamp with time zone",
         ],
     },
     "users": {
         2: [
-            "id",
-            "username",
-            "display_name",
-            "role",
-            "active",
-            "password_hash",
-            "password_changed_at",
-            "must_change_password",
-            "created_at",
-            "last_login_at",
+            "id integer",
+            "username text",
+            "display_name text",
+            "role text",
+            "active boolean",
+            "password_hash text",
+            "password_changed_at timestamp with time zone",
+            "must_change_password boolean",
+            "created_at timestamp with time zone",
+            "last_login_at timestamp with time zone",
         ],
     },
     "readings": {
-        1: ["room_id", "measured_at", "temperature", "humidity", "battery", "rssi"],
-        4: ["clock_was_wrong"],
+        1: [
+            "room_id integer",
+            "measured_at timestamp with time zone",
+            "temperature numeric(4,1)",
+            "humidity numeric(4,1)",
+            "battery smallint",
+            "rssi smallint",
+        ],
+        4: ["clock_was_wrong boolean"],
     },
     "tickets": {
         4: [
-            "id",
-            "room_id",
-            "status",
-            "priority",
-            "assignee_id",
-            "opened_at",
-            "closed_at",
-            "version",
-            "open_above",
-            "close_below",
-            "minutes",
-            "highest_humidity",
+            "id integer",
+            "room_id integer",
+            "status text",
+            "priority text",
+            "assignee_id integer",
+            "opened_at timestamp with time zone",
+            "closed_at timestamp with time zone",
+            "version integer",
+            "open_above numeric(4,1)",
+            "close_below numeric(4,1)",
+            "minutes smallint",
+            "highest_humidity numeric(4,1)",
         ],
     },
-    "ticket_history": {4: ["id", "ticket_id", "time", "actor_id", "kind", "changes", "text"]},
-    "audit_log": {2: ["id", "time", "actor_id", "action", "target", "details"]},
+    "ticket_history": {
+        4: [
+            "id bigint",
+            "ticket_id integer",
+            "time timestamp with time zone",
+            "actor_id integer",
+            "kind text",
+            "changes jsonb",
+            "text text",
+        ]
+    },
+    "audit_log": {
+        2: [
+            "id bigint",
+            "time timestamp with time zone",
+            "actor_id integer",
+            "action text",
+            "target text",
+            "details jsonb",
+        ]
+    },
 }
 # Default values that a migration calculated, so that they are data too.
 SAVED_DEFAULTS = {"rooms.humidity_checked_until": 4}
@@ -206,7 +232,14 @@ def _tables(names: Mapping[str, int], version: int) -> dict[str, int]:
 
 
 def _expected_columns(version: int) -> dict[str, list[str]]:
-    """Return the saved tables of this version with their columns."""
+    """Return the saved tables of this version with their columns, without the types."""
+    return {
+        name: [column.split(" ", 1)[0] for column in columns]
+        for name, columns in _expected_types(version).items()
+    }
+
+
+def _expected_types(version: int) -> dict[str, list[str]]:
     return {
         name: [
             column
@@ -226,7 +259,8 @@ def _columns(connection: psycopg.Connection, version: int) -> dict[str, list[str
     rows = connection.execute(
         """
         SELECT relname, coalesce(
-            array_agg(attname::text ORDER BY attnum) FILTER (WHERE attgenerated = ''), '{}'
+            array_agg(attname || ' ' || format_type(atttypid, atttypmod) ORDER BY attnum)
+                FILTER (WHERE attgenerated = ''), '{}'
         )
         FROM pg_class LEFT JOIN pg_attribute
             ON attrelid = pg_class.oid AND attnum > 0 AND NOT attisdropped
@@ -244,13 +278,13 @@ def _columns(connection: psycopg.Connection, version: int) -> dict[str, list[str
             f"nobody decided whether a backup contains {', '.join(unknown)}. "
             "Add new tables to SAVED or LEFT_OUT in server/backup.py."
         )
-    saved = _expected_columns(version)
+    saved = _expected_types(version)
     if wrong := sorted(name for name in saved if columns[name] != saved[name]):
         raise BackupError(
             f"the database does not have the columns of its version in {', '.join(wrong)}. "
             "Somebody has changed the tables, or COLUMNS in server/backup.py is not up to date."
         )
-    return saved
+    return _expected_columns(version)
 
 
 def _saved_defaults(connection: psycopg.Connection, version: int) -> dict[str, datetime]:
