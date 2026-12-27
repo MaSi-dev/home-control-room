@@ -39,6 +39,10 @@ export function createFormat(locale: string) {
     unit: "percent",
     maximumFractionDigits: 1,
   });
+  const oneDigit = new Intl.NumberFormat(locale, {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
   const degrees = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const time = new Intl.DateTimeFormat(locale, { timeStyle: "short" });
   const timeWithZone = new Intl.DateTimeFormat(locale, {
@@ -71,6 +75,8 @@ export function createFormat(locale: string) {
     humidity: (value: number) => measure(percent, value),
     percent: (value: number) => percent.format(value),
     limit: (value: number) => exactPercent.format(value),
+    /** Intl does not know this unit. */
+    waterInAir: (value: number) => `${oneDigit.format(value)}\u00a0g/m³`,
     axisNumber: (value: number) => degrees.format(value),
     time: timeText,
     /** Short, for the axis. */

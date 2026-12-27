@@ -555,6 +555,22 @@ There are no messages to your phone, so you have to look into the web app. The e
 [api.md](docs/api.md#when-tickets-open-and-close), and the reasons in the decisions
 [0006](docs/decisions/0006-humidity-tickets.md) and [0008](docs/decisions/0008-ticket-rules.md).
 
+### Mould risk
+
+The web app shows a mould risk for each room: low, medium or high. **It is an estimate**, because nobody
+measures the temperature of the wall. The server looks at the last 24 hours and assumes a cold
+corner, as in a newer building when it is 5 °C outside. In a room with 20 °C, the risk is medium from about
+53 % humidity on, and high from about 60 %. It is also high if the corner was damp for 12 of these hours,
+and medium from 6 hours on, even if the average is low.
+
+In summer and in well insulated buildings the real risk is usually lower, and in old buildings with cold
+walls it can be higher. The page of the room explains this and gives advice. It never says that airing
+helps right now, because the server does not know the air outside. The page also shows the dew point and
+the absolute humidity.
+
+A new sensor needs readings from 12 hours first. A silent or suspicious sensor has no estimate. The risk
+opens no tickets. The formulas and sources are in [decision 0011](docs/decisions/0011-mould-risk.md).
+
 ### How long data is kept
 
 | Data | Kept |

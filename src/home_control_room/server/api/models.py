@@ -147,6 +147,15 @@ class Reading(BaseModel):
     rssi: int
 
 
+class Climate(BaseModel):
+    dew_point: float | None
+    absolute_humidity: float | None
+    known_hours: int | None
+    damp_hours: int | None
+    surface_humidity: int | None
+    mould_risk: Literal["low", "medium", "high"] | None
+
+
 class HumidityLimits(BaseModel):
     open_above: float
     close_below: float
@@ -170,6 +179,7 @@ class Room(BaseModel):
     name: str
     status: Literal["ok", "silent", "suspicious", "no_data"]
     latest: Reading | None
+    climate: Climate
     limits: HumidityLimits
     open_ticket: OpenTicket | None
 

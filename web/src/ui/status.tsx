@@ -1,7 +1,14 @@
-import type { Reading, RoomStatus } from "../api/types.ts";
+import type { MouldRisk, Reading, RoomStatus } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
 import { LOW_BATTERY } from "../lib/rooms.ts";
-import { BatteryIcon, CheckIcon, NoDataIcon, SilentIcon, WarningIcon } from "./icons.tsx";
+import {
+  BatteryIcon,
+  CheckIcon,
+  LevelIcon,
+  NoDataIcon,
+  SilentIcon,
+  WarningIcon,
+} from "./icons.tsx";
 
 /** Always a sign and a word, never only a colour. */
 export function SensorStatus({ status, old }: { status: RoomStatus; old: boolean }) {
@@ -26,6 +33,21 @@ export function SensorStatus({ status, old }: { status: RoomStatus; old: boolean
     >
       <Sign />
       {t.status[status]}
+    </span>
+  );
+}
+
+/** Calmer than the status of the sensor, because it is only an estimate. */
+export function Mould({ risk }: { risk: MouldRisk | null }) {
+  const { t } = useLanguage();
+  return (
+    <span class={`mould ${risk ?? "unknown"}`}>
+      {risk ? (
+        <LevelIcon level={({ low: 1, medium: 2, high: 3 } as const)[risk]} />
+      ) : (
+        <NoDataIcon />
+      )}
+      {t.mould.risk(risk ? t.mould.levels[risk] : t.mould.unknown)}
     </span>
   );
 }

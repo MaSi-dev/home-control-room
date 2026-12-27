@@ -65,6 +65,17 @@ export interface Reading {
   rssi: number;
 }
 
+export type MouldRisk = "low" | "medium" | "high";
+
+export interface Climate {
+  dew_point: number | null;
+  absolute_humidity: number | null;
+  known_hours: number | null;
+  damp_hours: number | null;
+  surface_humidity: number | null;
+  mould_risk: MouldRisk | null;
+}
+
 export interface HumidityLimits {
   open_above: number;
   close_below: number;
@@ -76,6 +87,7 @@ export interface Room {
   name: string;
   status: RoomStatus;
   latest: Reading | null;
+  climate: Climate;
   limits: HumidityLimits;
   open_ticket: { id: number; number: string } | null;
 }

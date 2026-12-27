@@ -56,6 +56,7 @@ export const de: Dictionary = {
     attention: (count) =>
       count === 1 ? "1 Raum braucht Aufmerksamkeit" : `${count} Räume brauchen Aufmerksamkeit`,
     oneIssue: (room, issue) => `${room}: ${issue}`,
+    notUrgent: "Nichts Dringendes",
     notCurrent: "Keine aktuellen Werte",
     rooms: (count) => (count === 1 ? "1 Raum" : `${count} Räume`),
     asOf: (time) => `Stand ${time}`,
@@ -75,9 +76,51 @@ export const de: Dictionary = {
     lastReading: "Letzte Messung",
     justNow: "gerade eben",
     tooHumid: "Zu feucht",
+    dewPoint: "Taupunkt",
+    dewPointNote: "Kältere Flächen werden nass",
+    absoluteHumidity: "Absolute Luftfeuchte",
+    absoluteHumidityNote: "Wasser in der Luft",
     back: "Alle Räume",
     unknown: "Diesen Raum gibt es nicht",
     unknownText: "Vielleicht ist der Link veraltet.",
+  },
+
+  mould: {
+    risk: (level) => `Schimmelrisiko: ${level}`,
+    levels: { low: "niedrig", medium: "mittel", high: "hoch" },
+    unknown: "nicht bekannt",
+    surface: (humidity) =>
+      `Wir schätzen, dass die Luft an einer kalten Stelle der Wand in den letzten 24 Stunden im Durchschnitt etwa ${humidity} Luftfeuchte hatte. Schimmel kann dort ab etwa 80 % wachsen, seltener schon ab 70 %.`,
+    damp: (hours, known) =>
+      `${
+        known === 24
+          ? `In ${hours} der letzten 24 Stunden`
+          : `In ${hours} der ${known} Stunden mit Messungen`
+      } waren es dort 80 % oder mehr. Je länger es so feucht bleibt, desto höher ist das Risiko, auch bei einem niedrigen Durchschnitt.`,
+    missing: (known) =>
+      `Wir haben nur Messungen aus ${known} der letzten 24 Stunden. In den anderen war es vielleicht feuchter, und dann kann das Risiko höher sein.`,
+    notEnough: (known) =>
+      `Es gibt noch nicht genug Daten. Wir brauchen Messungen aus mindestens 12 der letzten 24 Stunden, bisher haben wir ${known}.`,
+    notCurrent: "Für eine Schätzung fehlen gerade aktuelle und verlässliche Messungen.",
+    estimate:
+      "Das ist eine Schätzung: Die Temperatur der Wand messen wir nicht. Wir nehmen eine kalte Ecke an, wie in einem neueren Haus, wenn es draußen 5 °C hat. Bei alten, kalten Wänden kann das Risiko höher sein. Im Sommer und in gut gedämmten Häusern ist es meist niedriger.",
+    advice: {
+      title: "Was du tun kannst",
+      nothing: "Du musst nichts Besonderes tun.",
+      humidNow:
+        "Bei diesem Risiko geht es um die letzten 24 Stunden, bei Tickets wegen hoher Luftfeuchte aber um die letzten Minuten.",
+      look: "Schau in die Ecken der Außenwände und hinter die Möbel.",
+      expert:
+        "Wenn du Schimmel siehst oder das Risiko tagelang hoch bleibt, hol dir Rat bei Fachleuten oder bei deinem Vermieter.",
+      laundry: "Trockne in diesem Raum keine Wäsche.",
+      furniture: "Lass zwischen Möbeln und Außenwänden ein paar Zentimeter Platz.",
+      heating: "Heize gleichmäßig, auch wenn du den Raum nur wenig nutzt.",
+      shower:
+        "Mach nach dem Duschen oder Kochen die Tür zu und das Fenster auf, damit die feuchte Luft nicht in andere Räume zieht.",
+      airingTitle: "Hilft Lüften?",
+      airing:
+        "Nur, wenn die Luft draußen weniger Wasser enthält als die Luft im Raum. Ob das gerade so ist, weiß die App nicht. Meist stimmt es, wenn es draußen deutlich kälter ist als drinnen. Öffne die Fenster dann kurz und ganz, statt sie stundenlang zu kippen. An warmen, schwülen Sommertagen kann Lüften es schlimmer machen.",
+    },
   },
 
   status: {

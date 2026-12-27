@@ -1,4 +1,5 @@
 import type {
+  Climate,
   History,
   HistoryPoint,
   HistoryRange,
@@ -80,7 +81,7 @@ export const ROOMS: readonly SimulatedRoom[] = [
     rssi: -88,
     gaps: [{ from: 3.2 * HOUR, to: 0 }],
   },
-  { id: 5, name: "kitchen", temperature: 21.7, humidity: 54, battery: 78, rssi: -58, gaps: [] },
+  { id: 5, name: "kitchen", temperature: 21.7, humidity: 57, battery: 78, rssi: -58, gaps: [] },
   {
     id: 1,
     name: "living_room",
@@ -197,6 +198,67 @@ function statusOf(room: SimulatedRoom, latest: Reading | null, now: number): Roo
   return now - Date.parse(latest.measured_at) >= 10 * MINUTE ? "silent" : "ok";
 }
 
+const saturation = (temperature: number) =>
+  6.1094 * Math.exp((17.625 * temperature) / (243.04 + temperature));
+
+/**
+ * The same calculation as in the server, see docs/decisions/0011-mould-risk.md. The app itself never
+ * calculates this.
+ */
+export function climateOf(
+  latest: { temperature: number; humidity: number } | null,
+  hours: { temperature: number; humidity: number }[] | null,
+): Climate {
+  const pressure = (one: { temperature: number; humidity: number }) =>
+    (one.humidity / 100) * saturation(one.temperature);
+  const climate: Climate = {
+    dew_point: null,
+    absolute_humidity: null,
+    known_hours: hours?.length ?? null,
+    damp_hours: null,
+    surface_humidity: null,
+    mould_risk: null,
+  };
+  if (latest) {
+    climate.absolute_humidity = round((216.679 * pressure(latest)) / (latest.temperature + 273.15));
+    const logarithm = Math.log(pressure(latest) / 6.1094);
+    if (latest.humidity > 0) {
+      climate.dew_point = round((243.04 * logarithm) / (17.625 - logarithm));
+    }
+  }
+  if (hours && hours.length >= 12) {
+    const surfaces = hours.map((one) => {
+      const spot = one.temperature - 0.3 * Math.max(one.temperature - 5, 0);
+      return Math.min((100 * pressure(one)) / saturation(spot), 100);
+    });
+    const average = Math.round(mean(surfaces));
+    const damp = surfaces.filter((surface) => Math.round(surface) >= 80).length;
+    climate.surface_humidity = average;
+    climate.damp_hours = damp;
+    climate.mould_risk =
+      average >= 80 || damp >= 12 ? "high" : average >= 70 || damp >= 6 ? "medium" : "low";
+  }
+  return climate;
+}
+
+/** The averages of each hour of the last day with readings. Every fifth minute is enough here. */
+function lastDay(room: SimulatedRoom, now: number) {
+  const hours = [];
+  for (let end = now; end > now - DAY; end -= HOUR) {
+    const values = [];
+    for (let time = end; time > end - HOUR; time -= 5 * MINUTE) {
+      if (hasReading(room, time)) values.push(valuesAt(room, time));
+    }
+    if (values.length) {
+      hours.push({
+        temperature: mean(values.map((one) => one.temperature)),
+        humidity: mean(values.map((one) => one.humidity)),
+      });
+    }
+  }
+  return hours;
+}
+
 export function iso(time: number): string {
   return new Date(time).toISOString().replace(/\.\d+Z$/, "Z");
 }
@@ -204,11 +266,13 @@ export function iso(time: number): string {
 export function simulatedRooms(rooms: readonly SimulatedRoom[], now: number): Room[] {
   return rooms.map((room) => {
     const latest = latestReading(room, now);
+    const status = statusOf(room, latest, now);
     return {
       id: room.id,
       name: room.name,
-      status: statusOf(room, latest, now),
+      status,
       latest,
+      climate: climateOf(latest, status === "ok" ? lastDay(room, now) : null),
       limits: room.limits ?? LIMITS,
       open_ticket: null,
     };
@@ -243,10 +307,11 @@ export function simulatedHistory(room: SimulatedRoom, range: HistoryRange, now: 
   return { range, from: iso(from), to: iso(to), step_seconds: seconds, points };
 }
 
+const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+
 function spread(values: number[]) {
-  const sum = values.reduce((total, value) => total + value, 0);
   return {
-    average: round(sum / values.length),
+    average: round(mean(values)),
     min: round(Math.min(...values)),
     max: round(Math.max(...values)),
   };

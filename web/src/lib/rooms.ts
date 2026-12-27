@@ -1,4 +1,4 @@
-import type { Reading, Room, RoomStatus } from "../api/types.ts";
+import type { MouldRisk, Reading, Room, RoomStatus } from "../api/types.ts";
 import type { Dictionary } from "../i18n/en.ts";
 
 /** Below this, the battery should be changed soon. */
@@ -52,6 +52,11 @@ export function issuesOf(room: Room, now: number): Issue[] {
  */
 export function isTooHumid({ latest, limits }: Room, now: number): boolean {
   return latest !== null && isFresh(latest, now) && latest.humidity > limits.open_above;
+}
+
+/** The estimate of the server, only while the readings behind it still say something about now. */
+export function mouldRiskOf(room: Room, now: number): MouldRisk | null {
+  return statusOf(room, now) === "ok" ? room.climate.mould_risk : null;
 }
 
 export type Signal = "good" | "medium" | "weak";

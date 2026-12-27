@@ -1058,6 +1058,91 @@
         ],
         "title": "AuditPage"
       },
+      "Climate": {
+        "properties": {
+          "dew_point": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dew Point"
+          },
+          "absolute_humidity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Absolute Humidity"
+          },
+          "known_hours": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known Hours"
+          },
+          "damp_hours": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Damp Hours"
+          },
+          "surface_humidity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Surface Humidity"
+          },
+          "mould_risk": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mould Risk"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dew_point",
+          "absolute_humidity",
+          "known_hours",
+          "damp_hours",
+          "surface_humidity",
+          "mould_risk"
+        ],
+        "title": "Climate"
+      },
       "CommentRequest": {
         "properties": {
           "text": {
@@ -1490,6 +1575,9 @@
               }
             ]
           },
+          "climate": {
+            "$ref": "#/components/schemas/Climate"
+          },
           "limits": {
             "$ref": "#/components/schemas/HumidityLimits"
           },
@@ -1510,6 +1598,7 @@
           "name",
           "status",
           "latest",
+          "climate",
           "limits",
           "open_ticket"
         ],

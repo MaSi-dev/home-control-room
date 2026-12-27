@@ -1,11 +1,13 @@
 import itertools
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from statistics import fmean
 
 import pytest
 
 from home_control_room.collectors.govee.simulator import simulated_sensors
 from home_control_room.server import accounts, demo
+from home_control_room.server.climate import estimate
 from home_control_room.server.humidity import Limits, Opening, evaluate
 
 NOW = datetime(2030, 6, 15, 12, 0, 30, tzinfo=UTC)
@@ -50,11 +52,33 @@ def test_live_readings_continue_without_a_jump(rooms):
                 assert abs(after[1] - before[1]) < 9
 
 
+def risk_of_mould(history, now):
+    hours = {}
+    for time, temperature, humidity, *_ in history:
+        if (ago := (now - time) // timedelta(hours=1)) < 24:
+            hours.setdefault(ago, []).append((temperature, humidity))
+    averages = [tuple(map(fmean, zip(*hour, strict=True))) for hour in hours.values()]
+    return estimate(averages).mould_risk
+
+
+def test_the_risks_of_mould_also_differ_when_the_demo_runs_for_a_day():
+    typical = {
+        sensor.room: [(sensor.typical_temperature, sensor.typical_humidity)] * 24
+        for sensor in simulated_sensors()
+    }
+    risks = {room: estimate(hours).mould_risk for room, hours in typical.items()}
+    assert risks == {"bedroom": "low", "living_room": "low", "bathroom": "high"}
+
+
 @pytest.mark.parametrize("hours", range(0, 24, 3))
-def test_there_is_always_an_open_ticket_in_the_bathroom(hours):
+def test_there_is_always_something_to_see_in_the_bathroom(hours):
+    """An open ticket, and another risk of mould than in the living room."""
     now = NOW + timedelta(days=hours, hours=hours)
+    risks = {}
     for sensor in simulated_sensors():
-        rows = [(row[0], Decimal(str(row[2]))) for row in demo.history(sensor, now)]
+        history = list(demo.history(sensor, now))
+        risks[sensor.room] = risk_of_mould(history, now)
+        rows = [(row[0], Decimal(str(row[2]))) for row in history]
         events = evaluate(rows, Limits(Decimal(65), Decimal(60), 30), is_open=False)
         if sensor.room != "bathroom":
             assert events == []
@@ -64,6 +88,8 @@ def test_there_is_always_an_open_ticket_in_the_bathroom(hours):
         assert events[-1].time > now - timedelta(minutes=demo.LAST_SHOWER[0])
         # The live readings start here. They neither close the ticket nor open another one.
         assert 60 < sensor.typical_humidity < 65
+    assert risks["living_room"] == "low"
+    assert risks["bathroom"] in ("medium", "high")
 
 
 def test_the_command_fills_the_database_and_checks_it(owner, monkeypatch, tmp_path):

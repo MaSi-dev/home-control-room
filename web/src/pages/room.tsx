@@ -1,12 +1,12 @@
 import { useEffect, useState } from "preact/hooks";
 import { ApiError } from "../api/client.ts";
-import type { History, HistoryRange, Reading, Room } from "../api/types.ts";
+import type { Climate, History, HistoryRange, MouldRisk, Reading, Room } from "../api/types.ts";
 import { useLanguage } from "../i18n/index.ts";
 import { type Summary, tableRows } from "../lib/chart.ts";
 import { useNow } from "../lib/clock.ts";
 import type { Measure } from "../lib/format.ts";
 import { usePolling } from "../lib/poll.ts";
-import { isFresh, roomName, signalOf, statusOf } from "../lib/rooms.ts";
+import { isFresh, isTooHumid, mouldRiskOf, roomName, signalOf, statusOf } from "../lib/rooms.ts";
 import { href, RANGES, replaceRoute } from "../lib/router.ts";
 import { useStore } from "../lib/store.ts";
 import {
@@ -22,7 +22,7 @@ import { Chart } from "../ui/chart.tsx";
 import { Choices } from "../ui/form.tsx";
 import { BackIcon, TicketIcon } from "../ui/icons.tsx";
 import { LoadError, Loading, PageTitle } from "../ui/page.tsx";
-import { Age, Battery, SensorStatus } from "../ui/status.tsx";
+import { Age, Battery, Mould, SensorStatus } from "../ui/status.tsx";
 import { LimitsDialog } from "./limits.tsx";
 
 /** The smallest step of a chart. Asking more often would show nothing new. */
@@ -58,7 +58,7 @@ export function RoomPage(props: { id: number; range: HistoryRange; admin: boolea
   const name = roomName(room.name, t.roomNames);
   const now = serverNow(state, Math.max(clock, state.receivedAt));
   const old = isOld(state, clock);
-  const { latest } = room;
+  const { latest, climate } = room;
   const status = statusOf(room, now);
   const help = t.statusHelp[status];
   return (
@@ -85,6 +85,24 @@ export function RoomPage(props: { id: number; range: HistoryRange; admin: boolea
                 <Age reading={latest} now={now} />
               </dd>
             </div>
+            {climate.dew_point !== null && (
+              <div>
+                <dt>{t.room.dewPoint}</dt>
+                <dd>
+                  {format.temperature(climate.dew_point).text}
+                  <small>{t.room.dewPointNote}</small>
+                </dd>
+              </div>
+            )}
+            {climate.absolute_humidity !== null && (
+              <div>
+                <dt>{t.room.absoluteHumidity}</dt>
+                <dd>
+                  {format.waterInAir(climate.absolute_humidity)}
+                  <small>{t.room.absoluteHumidityNote}</small>
+                </dd>
+              </div>
+            )}
             <div>
               <dt>{t.room.battery}</dt>
               <dd>
@@ -99,10 +117,66 @@ export function RoomPage(props: { id: number; range: HistoryRange; admin: boolea
               </dd>
             </div>
           </dl>
+          <MouldPanel
+            risk={old ? null : mouldRiskOf(room, now)}
+            climate={climate}
+            current={!old && status === "ok"}
+            humidNow={room.open_ticket !== null || isTooHumid(room, now)}
+          />
         </>
       )}
       <Limits room={room} name={name} admin={admin} />
     </>
+  );
+}
+
+interface MouldProps {
+  risk: MouldRisk | null;
+  climate: Climate;
+  /** Whether there are readings that say something about now. */
+  current: boolean;
+  /** Whether this page also says that the room is too humid. */
+  humidNow: boolean;
+}
+
+/** The risk, how it is estimated, and what helps. Nobody knows here whether airing does. */
+function MouldPanel({ risk, climate, current, humidNow }: MouldProps) {
+  const { t, format } = useLanguage();
+  const { surface_humidity: surface, known_hours: known, damp_hours: damp } = climate;
+  return (
+    <section class="panel mould-panel">
+      <h2>
+        <Mould risk={risk} />
+      </h2>
+      {risk && surface !== null && known !== null ? (
+        <>
+          <p>{t.mould.surface(format.percent(surface))}</p>
+          {damp ? <p>{t.mould.damp(damp, known)}</p> : null}
+          {/* Missing hours are not dry hours. But no risk is higher than a high one. */}
+          {known < 24 && risk !== "high" && <p>{t.mould.missing(known)}</p>}
+        </>
+      ) : (
+        <p>{current && known !== null ? t.mould.notEnough(known) : t.mould.notCurrent}</p>
+      )}
+      <p class="quiet">{t.mould.estimate}</p>
+      {/* "Nothing to do" would contradict a ticket. */}
+      {risk === "low" && <p>{humidNow ? t.mould.advice.humidNow : t.mould.advice.nothing}</p>}
+      {(risk === "medium" || risk === "high") && (
+        <>
+          <h3>{t.mould.advice.title}</h3>
+          <ul>
+            {risk === "high" && <li>{t.mould.advice.look}</li>}
+            {risk === "high" && <li>{t.mould.advice.expert}</li>}
+            <li>{t.mould.advice.laundry}</li>
+            <li>{t.mould.advice.furniture}</li>
+            <li>{t.mould.advice.heating}</li>
+            <li>{t.mould.advice.shower}</li>
+          </ul>
+          <h3>{t.mould.advice.airingTitle}</h3>
+          <p>{t.mould.advice.airing}</p>
+        </>
+      )}
+    </section>
   );
 }
 
