@@ -42,6 +42,10 @@ commit() {
     git -C "$CHECKOUT" -c user.name=test -c user.email=test@example.invalid commit --quiet -m "$1"
     git -C "$CHECKOUT" rev-parse --short HEAD
 }
+add_column() { # add_column NAME VERSION   to the list of columns of the rooms, for the backup
+    sed -i "s/^    \"rooms\": {\$/&\n        $2: [\"$1\"],/" "$SERVER/backup.py"
+    grep -q "$2: \[\"$1\"\]" "$SERVER/backup.py" || failed "the list of columns was not changed"
+}
 create_versions() {
     local number
     OLD=$(git -C "$CHECKOUT" rev-parse --short HEAD)
@@ -52,12 +56,14 @@ create_versions() {
         >"$SERVER/migrations/$(printf %04d $((number + 1)))_extra.sql"
     sed -i "s/^LEFT_OUT = {/&\n    \"extra\": $((number + 1)),/" "$SERVER/backup.py"
     grep -q '"extra": ' "$SERVER/backup.py" || failed "the list of tables was not changed"
+    add_column extra $((number + 1))
     NEW=$(commit "New version")
     echo "SELECT invented_error;" >"$SERVER/migrations/$(printf %04d $((number + 2)))_error.sql"
     BROKEN=$(commit "Broken version")
     checkout "$NEW"
     echo "ALTER TABLE rooms ADD COLUMN newer integer;" \
         >"$SERVER/migrations/$(printf %04d $((number + 2)))_newer.sql"
+    add_column newer $((number + 2))
     NEWER=$(commit "Newer version")
     checkout "$OLD"
 }
@@ -84,6 +90,7 @@ if [[ -n \${BEFORE:-} && \$call == *\$BEFORE* && ! -e $WORK/stopped ]]; then
     fi
     bash -c "\$ACTION" >/dev/null 2>&1
 fi
+if [[ -e $WORK/fails && \$call == *\$(<$WORK/fails)* ]]; then exit 1; fi
 exec $([[ $tool == docker ]] && echo "${DOCKER[*]/#docker//usr/bin/docker}" || echo "/usr/bin/$tool") "\$@"
 TEXT
         chmod +x "$WORK/bin/$tool"
@@ -130,6 +137,14 @@ test_failed_update_with_the_same_tables() {
     refuse "also before a restore" quietly script restore "$BACKUPS/first.tar.gz" --yes
     kill "$other"
     set_up HCR_HTTP_PORT 8080
+    python3 -m http.server --bind 127.0.0.2 8080 >/dev/null 2>&1 &
+    other=$!
+    set_up HCR_HTTP_ADDRESS 127.0.0.2
+    wait_for 10 answers 404 127.0.0.2:8080 GET /missing || failed "the other program does not run"
+    refuse "also at another address with the same port" quietly script install
+    expect "it says which" says "another program uses the port 8080"
+    kill "$other"
+    set_up HCR_HTTP_ADDRESS ""
     expect "nothing was touched" test "$(in_docker inspect -f '{{.Id}}' "$(container api)" \
         "$(container worker)" "$(container db)" "$(container mqtt)")" = "$before"
 
@@ -311,6 +326,54 @@ test_failed_restores() {
     expect "the web app is open" web_app_answers
     expect "nothing is left behind" test "$(databases) $(versions)" = "hcr 1 1"
 }
+
+test_files_and_states_of_the_user() {
+    echo "== Files of the user"
+    local name file
+    mkdir -p "$CHECKOUT/data/tmp"
+    cp "$BACKUPS/first.tar.gz" "$CHECKOUT/data/tmp/mine.tar.gz"
+    add_room third
+    expect "a restore from the folder of the script" \
+        quietly script restore "$CHECKOUT/data/tmp/mine.tar.gz" --yes
+    refuse "the data is from the backup" has_room third
+    expect "the file is still there" cmp "$BACKUPS/first.tar.gz" "$CHECKOUT/data/tmp/mine.tar.gz"
+    for name in 20300101-000000.tar.gz.unfinished.ABCdef restore.ABCdef; do
+        file=$WORK/$name
+        refuse "a name of a temporary file is refused: $name" quietly script backup "$file"
+        expect "it says why" says "has the name of a temporary file of this script"
+        cp "$BACKUPS/first.tar.gz" "$file"
+        refuse "also for a restore" quietly script restore "$file" --yes
+        ln -s "$file" "$WORK/link"
+        refuse "and through a link" quietly script restore "$WORK/link" --yes
+        expect "the file is still there" cmp "$BACKUPS/first.tar.gz" "$file"
+        rm "$WORK/link" "$file"
+    done
+    rm "$CHECKOUT/data/tmp/mine.tar.gz"
+
+    echo "== A backup that nobody could restore"
+    query "ALTER TABLE readings RENAME COLUMN rssi TO signal"
+    refuse "it is not written" quietly script backup "$BACKUPS/useless.tar.gz"
+    expect "it says why" says "does not have the columns of its version in readings"
+    refuse "there is no file" compgen -G "$BACKUPS/useless*"
+    query "ALTER TABLE readings RENAME COLUMN signal TO rssi"
+
+    echo "== The old data cannot be deleted"
+    refuse "the restore does not say that everything is done" before "$OPEN" \
+        "echo 'hcr?_replaced' >$WORK/fails" restore "$BACKUPS/first.tar.gz" --yes
+    expect "it says that steps are missing" says "the last steps are"
+    expect "the old data is still there" grep -qE '^hcr hcr_replaced_[0-9_]+$' <(databases)
+    rm "$WORK/fails"
+    expect "install finishes it" quietly script install
+    expect "nothing is left behind" test "$(databases) $(versions)" = "hcr 1 1"
+
+    echo "== A restore after an uninstall"
+    expect "uninstall" quietly script uninstall
+    refuse "a restore needs an installed server" restore_first
+    expect "it says so" says "Run deploy/server.sh install first"
+    expect "install still works" quietly script install
+    expect "everything runs" running
+    expect "a restore too" restore_first
+}
 private_copy_exists() { compgen -G "$CHECKOUT/data/tmp/*" >/dev/null; }
 
 test_interruptions() {
@@ -327,6 +390,24 @@ test_interruptions() {
         expect "nothing is left behind" test "$(databases) $(versions)" = "hcr 1 1"
         refuse "also no copy of the file" private_copy_exists
     done
+
+    echo "== The journal of an interrupted restore cannot be read"
+    interrupted KILL "$COMMIT" restore "$BACKUPS/first.tar.gz" --yes
+    chmod 000 "$CHECKOUT/data/restoring"
+    for step in install uninstall backup; do
+        refuse "this stops: $step" quietly script "$step"
+        expect "it says why" says "data/restoring cannot be read"
+        expect "both databases are still there" grep -qE '^hcr hcr_replaced_[0-9_]+$' <(databases)
+    done
+    chmod 600 "$CHECKOUT/data/restoring"
+    cp "$CHECKOUT/data/restoring" "$WORK/journal"
+    : >"$CHECKOUT/data/restoring"
+    refuse "an empty one stops it too" quietly script install
+    expect "both databases are still there" grep -qE '^hcr hcr_replaced_[0-9_]+$' <(databases)
+    cp "$WORK/journal" "$CHECKOUT/data/restoring"
+    expect "install repairs it" quietly script install
+    expect "the old data is there" has_room later
+    expect "nothing is left behind" test "$(databases) $(versions)" = "hcr 1 1"
 
     echo "== A command that changes nothing after an interruption"
     interrupted KILL "self_test api" install
@@ -477,6 +558,7 @@ if [[ $PART == updates ]]; then
     test_update_and_way_back
 elif [[ $PART == restores ]]; then
     test_failed_restores
+    test_files_and_states_of_the_user
     test_socket_folder
 else
     test_interruptions

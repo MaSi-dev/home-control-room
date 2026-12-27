@@ -381,6 +381,8 @@ closed, and opens only if everything works. If the update fails, the script says
 - **If the tables are still the same,** the old version runs again, with all data and its old settings.
 - **If the tables were already changed,** the old version cannot use them. The server stays stopped, and
   readings wait in the broker. Solve the problem and run `install` again, or go back to the old version.
+- **If only one of the last steps failed,** for example opening the web app, the new version is already
+  final and nothing is undone. No data is lost. Solve the problem and run `install` again.
 
 If the Pi loses power during an update, run `deploy/server.sh install` again. Until then, the programs
 can stay stopped, or the web app closed.
