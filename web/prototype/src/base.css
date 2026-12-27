@@ -1,0 +1,208 @@
+/* All fonts have the SIL Open Font License. The licences are in the folder fonts. */
+@font-face {
+  font-family: "Imbue";
+  src: url("../fonts/imbue-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Figtree";
+  src: url("../fonts/figtree-latin.woff2") format("woff2");
+  font-weight: 300 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Instrument Serif";
+  src: url("../fonts/instrument-serif-latin.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("../fonts/instrument-sans-latin.woff2") format("woff2");
+  font-weight: 400 700;
+  font-stretch: 75% 100%;
+  font-display: swap;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+h1,
+h2,
+p,
+ul,
+dl,
+dd {
+  margin: 0;
+  padding: 0;
+}
+ul {
+  list-style: none;
+}
+h1,
+h2 {
+  font-weight: 400;
+  text-wrap: balance;
+}
+a {
+  color: inherit;
+}
+::selection {
+  background: var(--ink);
+  color: var(--ground);
+}
+:focus-visible {
+  outline: 3px solid var(--focus, var(--ink));
+  outline-offset: 3px;
+  border-radius: 0.5rem;
+}
+.icon {
+  flex: none;
+  width: 1.35em;
+  height: 1.35em;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.value {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.unit {
+  margin-left: 0.12em;
+  font-size: 0.6em;
+}
+.mould {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+
+/* The menu is at the bottom of a phone, in reach of the thumb. */
+.menu {
+  position: fixed;
+  z-index: 5;
+  inset: auto 0 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 0.4rem 0.4rem calc(0.4rem + env(safe-area-inset-bottom));
+}
+.menu a {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 0.15rem;
+  min-height: 3.4rem;
+  border-radius: 1.1rem;
+  font-size: 0.8125rem;
+  text-decoration: none;
+}
+.menu .icon {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+.menu-count {
+  position: absolute;
+  top: 0.25rem;
+  left: calc(50% + 0.5rem);
+  min-width: 1.2rem;
+  padding: 0 0.3rem;
+  border-radius: 1rem;
+  background: var(--alert-fill);
+  color: var(--on-alert);
+  font-size: 0.75rem;
+  line-height: 1.2rem;
+  text-align: center;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+}
+.mark {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+.mark-house {
+  fill: var(--ink);
+}
+.mark-scale {
+  fill: none;
+  stroke: var(--on-ink);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+.mark-pointer {
+  fill: var(--on-ink);
+}
+
+@media (min-width: 56rem) {
+  .menu {
+    position: static;
+    display: flex;
+    gap: 0.25rem;
+    padding: 0;
+  }
+  .menu a {
+    display: flex;
+    gap: 0.45rem;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    border-radius: 2rem;
+    font-size: 0.9375rem;
+  }
+  .menu .icon {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+  .menu-count {
+    position: static;
+  }
+}
+
+/* The mist moves slowly, and the light comes and goes softly. */
+@keyframes drift {
+  from {
+    transform: translateX(-26px);
+  }
+  to {
+    transform: translateX(26px);
+  }
+}
+@keyframes blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
