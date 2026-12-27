@@ -149,7 +149,8 @@ appears with its first message. If this message is about rejected readings, the 
 `suspicious` and `latest` is `null`.
 
 `had_sensor` is `true` as soon as a sensor has sent a reading for this room, or a collector has rejected one.
-It stays `true`, also after the old readings are deleted.
+If somebody changes the limits of the room in the same moment, this can take a minute. It stays `true`, also
+after the old readings are deleted.
 
 `limits` are the current [humidity limits](#when-tickets-open-and-close) of the room. A new room has
 those of the example. `open_ticket` is `null` without an open ticket.
