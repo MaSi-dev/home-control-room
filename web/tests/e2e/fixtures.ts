@@ -70,7 +70,7 @@ export const test = base.extend<Fixtures, { server: AppServer }>({
   },
 
   expectProblem: [
-    async ({ context, baseURL }, use) => {
+    async ({ context, baseURL, serviceWorkers }, use) => {
       const problems: string[] = [];
       // The app always starts with this question, and the browser reports the answer "nobody".
       const expected = [/401 .*\/api\/session$/];
@@ -85,6 +85,15 @@ export const test = base.extend<Fixtures, { server: AppServer }>({
           problems.push(`request to another server: ${url}`);
         }
       });
+      if (serviceWorkers === "block") {
+        // Playwright says it, and then Chrome, Safari and Firefox miss what `register` returns.
+        expected.push(
+          /registration blocked by Playwright/,
+          /Cannot read properties of undefined \(reading 'update'\)/,
+          /undefined is not an object .*\.update'/,
+          /can't access property "update", .* is undefined/,
+        );
+      }
       await use((pattern) => expected.push(pattern));
       expect(problems.filter((one) => !expected.some((pattern) => pattern.test(one)))).toEqual([]);
     },
