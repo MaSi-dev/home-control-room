@@ -20,15 +20,13 @@ RANGES = {
     "30d": Range(timedelta(days=30), timedelta(hours=2)),
 }
 
-# A room without a sensor is gone if its other devices have reported nothing for 7 days, for example
-# after it got another name or was left out in the pairing. Until then it is shown as silent, so
-# that somebody notices a broken device. If a device reports again, the room is back.
+# A room that never had a sensor is gone if its other devices have reported nothing for 7 days, for
+# example after it got another name or was left out in the pairing. Until then it is shown as
+# silent, so that somebody notices a broken device. If a device reports again, the room is back.
 # Whoever adds another kind of device puts the time of its last value into `greatest`.
-# The readings and values are deleted by age. So a room had a sensor if its humidity was checked
-# since it exists, and without any value, its own age counts. Only a sensor can cause a ticket.
+# The values are deleted by age. So without any value, the age of the room itself counts.
 _IS_GONE = """
-    measured_at IS NULL AND last_rejected_at IS NULL AND humidity_checked_until <= created_at
-    AND ticket_id IS NULL
+    NOT had_sensor
     AND coalesce(greatest(heating_at, lights_at), created_at)
         < statement_timestamp() - interval '7 days'
 """
@@ -68,7 +66,7 @@ _ROOMS = f"""
         humidity_open_above::float8 AS open_above, humidity_close_below::float8 AS close_below,
         humidity_minutes AS minutes, ticket_id, ticket_number, hourly_temperature, hourly_humidity,
         newest_of_day, heating_at, heating_temperature, target_temperature, valve_position, lights,
-        {_IS_GONE} AS is_gone
+        had_sensor, {_IS_GONE} AS is_gone
     FROM rooms LEFT JOIN LATERAL (
         SELECT * FROM readings
         WHERE room_id = rooms.id AND NOT clock_was_wrong

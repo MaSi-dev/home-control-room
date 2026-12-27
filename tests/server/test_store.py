@@ -55,6 +55,46 @@ def test_first_reading_creates_the_room(save, worker_db):
     assert rows[0] == ("Küche", START, Decimal("-5.3"), Decimal("49.9"), 87, -61)
 
 
+def sensors(connection):
+    return dict(connection.execute("SELECT name, had_sensor FROM rooms").fetchall())
+
+
+def test_a_room_remembers_that_it_had_a_sensor(save, worker_db):
+    save([heating(0), heating(0, room="attic"), heating(0, room="hall")])
+    assert sensors(worker_db) == {"bedroom": False, "attic": False, "hall": False}
+    save([Rejection("attic", START), reading(0, room="cellar"), heating(1)])
+    save([reading(0)])
+    assert sensors(worker_db) == {"bedroom": True, "attic": True, "cellar": True, "hall": False}
+
+
+def test_the_sensor_of_a_room_is_noted_together_with_the_reading(save, worker_db):
+    save([heating(0)])
+    with pytest.raises(psycopg.errors.CheckViolation):
+        save([reading(0, temperature=101)])
+    assert sensors(worker_db) == {"bedroom": False}
+
+
+def test_a_room_with_a_sensor_is_not_changed_again(save, worker_db):
+    save([reading(0)])
+    version = "SELECT xmin, ctid FROM rooms"
+    before = worker_db.execute(version).fetchone()
+    save([reading(1), heating(1)])
+    assert count(worker_db) == 2
+    assert worker_db.execute(version).fetchone() == before
+
+
+def test_the_first_reading_of_a_sensor_does_not_wait_for_a_lock(save, worker_db, owner):
+    save([heating(0), heating(0, room="attic")])
+    worker_db.execute("SET lock_timeout = '100ms'")
+    with owner.transaction():
+        owner.execute("SELECT FROM rooms WHERE name = 'bedroom' FOR NO KEY UPDATE")
+        save([reading(0), reading(0, room="attic"), reading(0, room="hall")])
+    assert count(worker_db) == 3
+    assert sensors(worker_db) == {"bedroom": False, "attic": True, "hall": True}
+    save([reading(1)])
+    assert sensors(worker_db) == {"bedroom": True, "attic": True, "hall": True}
+
+
 def test_same_reading_is_stored_once_and_the_first_one_wins(save, worker_db):
     save([reading(0), reading(0)])
     save([reading(0, temperature=99.0), reading(1)])
@@ -329,11 +369,25 @@ def test_real_heating_replaces_a_marked_one(save, worker_db):
     ]
 
 
-@pytest.mark.parametrize("position", [-1, 101])
-def test_the_database_refuses_impossible_heating(save, worker_db, position):
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"valve_position": -1},
+        {"valve_position": 101},
+        {"target_temperature": 4.9},
+        {"target_temperature": 30.1},
+    ],
+)
+def test_the_database_refuses_impossible_heating(save, worker_db, change):
     with pytest.raises(psycopg.errors.CheckViolation):
-        save([reading(0), heating(0, position=position)])
+        save([reading(0), dataclasses.replace(heating(0), **change)])
     assert count(worker_db) == 0
+
+
+def test_the_database_accepts_every_target_that_is_possible(save, worker_db):
+    targets = [5, 30, None]
+    save([dataclasses.replace(heating(n), target_temperature=t) for n, t in enumerate(targets)])
+    assert [row[3] for row in heating_rows(worker_db)] == targets
 
 
 def test_old_heating_is_deleted_in_batches_also_without_a_humidity_check(store, save, worker_db):

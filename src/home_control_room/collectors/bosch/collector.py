@@ -91,21 +91,25 @@ class Home:
         self._rooms = rooms
         self._devices: dict[str, _Device] = {}
         self._values: dict[tuple[str, str], float | None] = {}  # by device and service
-        self._outdated: set[str] = set()  # rooms that have lost a device
+        self._outdated: set[str] = set()  # rooms whose devices have changed
 
     @property
     def is_outdated(self) -> bool:
-        """Whether everything must be read again, because some values may belong to nothing."""
+        """Whether everything must be read again.
+
+        The control of a room keeps a temperature while nobody measures it. So after each change of
+        the devices, nobody knows whether its last value is from now.
+        """
         return bool(self._outdated)
 
     def replace(self, devices: Sequence[dict], services: Sequence[dict]) -> None:
         self._devices.clear()
         self._values.clear()
-        self._outdated.clear()
         for device in devices:
             self._apply_device(device)
         for service in services:
             self._apply_service(service)
+        self._outdated.clear()
 
     def apply(self, event: dict) -> None:
         """Take over one change. The controller also reports a lot that we do not need."""
@@ -123,8 +127,9 @@ class Home:
         known, new = self._devices.pop(name, None), self._heating_device(device)
         if new:
             self._devices[name] = new
-        if known and (new is None or new.room != known.room):
-            self._outdated.add(known.room)
+        # Also if a thermostat only can or cannot be reached any more.
+        if known != new:
+            self._outdated.update(device.room for device in (known, new) if device)
 
     def _heating_device(self, device: dict) -> _Device | None:
         """Return what we need of a device, or None if it does not heat one of our rooms."""

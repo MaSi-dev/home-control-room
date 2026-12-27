@@ -23,7 +23,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 NAME=throwaway-$$
 PACKAGES=
 # The versions of Debian, as on the Pi.
-if [[ $1 != test_service.sh ]]; then PACKAGES="docker.io docker-cli docker-compose"; fi
+if [[ $1 != test_service.sh ]]; then PACKAGES="docker.io docker-cli docker-compose iproute2"; fi
 
 clean_up() {
     docker rm --force --volumes "$NAME"

@@ -342,6 +342,7 @@ export function simulatedRooms(rooms: readonly SimulatedRoom[], now: number): Ro
       id: room.id,
       name: room.name,
       status,
+      had_sensor: !room.empty,
       latest,
       climate: climateOf(latest, status === "ok" ? lastDay(room, now) : null),
       heating: heatingOf(room, now),

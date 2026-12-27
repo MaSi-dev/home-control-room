@@ -82,6 +82,7 @@ COLUMNS = {
             "humidity_checked_until",
             "humidity_reset_at",
             "humidity_paused_until",
+            "had_sensor",
         },
         ("readings", "INSERT"): {
             "room_id",

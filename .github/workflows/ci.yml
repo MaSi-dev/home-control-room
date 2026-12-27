@@ -13,19 +13,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Lint and test
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    services:
-      # The same version as in compose.yaml, for the database tests.
-      postgres:
-        image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust # only for this job
-        ports: ["127.0.0.1:5432:5432"]
-        options: >-
-          --health-cmd "pg_isready --host=127.0.0.1" --health-interval 2s --health-retries 30
+    timeout-minutes: 5
     steps:
       # Actions are pinned to a commit, because tags can be moved.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,8 +33,42 @@ jobs:
         run: uv run --locked ruff format --check .
       - name: Check the shell scripts
         run: shellcheck deploy/*.sh deploy/mosquitto/*.sh tests/deploy/*.sh
+
+  test:
+    name: Python tests (${{ matrix.part }})
+    strategy:
+      fail-fast: false # one failure must not hide the others
+      matrix:
+        # Together, these are always all tests: each part leaves out what the others have.
+        include:
+          - part: collectors
+            paths: tests --ignore=tests/server
+          - part: API and clock
+            paths: tests/server/api tests/server/test_corrected_clock.py
+          - part: server
+            paths: tests/server --ignore=tests/server/api --ignore=tests/server/test_corrected_clock.py
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      # The same version as in compose.yaml, for the database tests.
+      postgres:
+        image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust # only for this job
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready --host=127.0.0.1" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+      - name: Install Python and dependencies
+        run: uv sync --locked
       - name: Run tests
-        run: uv run --locked pytest
+        run: uv run --locked pytest ${{ matrix.paths }}
         env:
           TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
 

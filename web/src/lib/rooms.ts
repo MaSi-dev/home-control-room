@@ -51,7 +51,7 @@ export function heatingStatusOf({ heating }: Room, now: number): HeatingStatus |
 
 /** There has never been a humidity sensor in this room, and this is no fault. */
 export function hasOnlyHeating(room: Room): boolean {
-  return room.status === "no_data" && room.heating !== null;
+  return !room.had_sensor && room.heating !== null;
 }
 
 export function lightStatusOf(light: Light, now: number): LightStatus {
@@ -59,16 +59,16 @@ export function lightStatusOf(light: Light, now: number): LightStatus {
 }
 
 /** The light with the newest message, if this room has nothing but lights. */
-export function onlyLightOf({ status, heating, lights }: Room): Light | null {
-  if (status !== "no_data" || heating !== null) return null;
+export function onlyLightOf({ had_sensor, heating, lights }: Room): Light | null {
+  if (had_sensor || heating !== null) return null;
   const time = (light: Light) => Date.parse(light.measured_at);
   return lights.toSorted((a, b) => time(b) - time(a))[0] ?? null;
 }
 
-/** A room without a sensor is no fault, as long as something else in it reports. */
+/** A room that never had a sensor is no fault, as long as something else in it reports. */
 function isMissingNothing(room: Room, now: number): boolean {
   return (
-    room.status === "no_data" &&
+    !room.had_sensor &&
     (heatingStatusOf(room, now) === "ok" ||
       room.lights.some((light) => lightStatusOf(light, now) === "ok"))
   );

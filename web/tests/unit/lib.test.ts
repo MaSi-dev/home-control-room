@@ -106,6 +106,7 @@ describe("issues", () => {
     id: 1,
     name: "bathroom",
     status: "ok",
+    had_sensor: true,
     latest: { measured_at: "2030-01-01T12:00:00Z", temperature: 21, humidity, battery, rssi: -60 },
     climate: {
       dew_point: 10.2,
@@ -160,10 +161,14 @@ describe("issues", () => {
       valve_position: 35,
       status: "ok",
     } as const;
-    const only = room({ status: "no_data", latest: null, heating });
+    const none = { status: "no_data", latest: null } as const;
+    const only = room({ ...none, had_sensor: false, heating });
     expect(hasOnlyHeating(only)).toBe(true);
     expect(hasOnlyHeating(room({ heating }))).toBe(false);
-    expect(hasOnlyHeating(room({ status: "no_data", latest: null }))).toBe(false);
+    expect(hasOnlyHeating(room({ ...none, had_sensor: false }))).toBe(false);
+    // The readings of a broken sensor are deleted some day, but it is still a fault.
+    expect(hasOnlyHeating(room({ ...none, heating }))).toBe(false);
+    expect(issuesOf(room({ ...none, heating }), NOW)).toEqual(["no_data"]);
     expect(issuesOf(only, NOW)).toEqual([]);
     // But then nothing in the room says anything about now.
     expect(issuesOf(only, OLD)).toEqual(["no_data"]);
@@ -187,7 +192,8 @@ describe("issues", () => {
       status: "ok",
     } as const;
     const older = { ...light, measured_at: "2030-01-01T11:00:00Z", status: "silent" } as const;
-    const only = room({ status: "no_data", latest: null, lights: [older, light] });
+    const none = { status: "no_data", latest: null, had_sensor: false } as const;
+    const only = room({ ...none, lights: [older, light] });
     expect(onlyLightOf(only)).toBe(light); // the newest one says how old the plate is
     expect(issuesOf(only, NOW)).toEqual([]);
     expect(issuesOf(only, OLD)).toEqual(["no_data"]);
@@ -195,7 +201,10 @@ describe("issues", () => {
     const unreachable = { ...light, reachable: false, on: null, brightness: null };
     expect(issuesOf({ ...only, lights: [unreachable] }, NOW)).toEqual([]);
     expect(onlyLightOf(room({ lights: [light] }))).toBeNull();
-    expect(onlyLightOf(room({ status: "no_data", latest: null }))).toBeNull();
+    expect(onlyLightOf(room(none))).toBeNull();
+    // The readings of a sensor that broke long ago are deleted.
+    const broken = room({ ...none, had_sensor: true, lights: [light] });
+    expect([onlyLightOf(broken), issuesOf(broken, NOW)]).toEqual([null, ["no_data"]]);
     expect(issuesOf(room({ status: "silent", lights: [light] }), NOW)).toEqual(["silent"]);
     // A state can become old without a new answer of the server.
     expect(lightStatusOf(light, OLD - 1)).toBe("ok");

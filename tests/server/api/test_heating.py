@@ -1,10 +1,11 @@
 """What the thermostats report, in GET /api/rooms."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from home_control_room.server.readings import parse_heating
+from home_control_room.server import humidity_check
+from home_control_room.server.readings import HeatingReading, Reading, Rejection, parse_heating
 from home_control_room.server.store import ReadingStore
 
 
@@ -84,7 +85,6 @@ def test_a_room_with_only_heating_is_gone_after_a_week_without_values(resident, 
 def test_a_room_that_is_gone_does_not_return_when_its_history_is_deleted(resident, add, owner):
     add(400 * DAY)
     owner.execute("UPDATE rooms SET created_at = now() - interval '400 days'")
-    owner.execute("UPDATE rooms SET humidity_checked_until = created_at - interval '1 day'")
     assert names(resident) == []
     owner.execute("DELETE FROM heating_readings")
     assert names(resident) == []
@@ -95,26 +95,33 @@ def test_a_new_room_whose_values_have_a_wrong_time_is_not_gone(resident, add):
     assert get(resident)["status"] == "no_data"
 
 
-@pytest.mark.parametrize(
-    "sensor",
-    [
-        "INSERT INTO readings VALUES (1, now() - interval '300 days', 18, 50, 87, -66)",
-        "UPDATE rooms SET last_rejected_at = now() - interval '300 days'",
-        # The readings themselves are deleted already.
-        "UPDATE rooms SET humidity_checked_until = created_at + interval '1 hour'",
-        "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes, "
-        "highest_humidity) VALUES (1, now(), now(), 65, 60, 30, 70)",
-    ],
-)
-def test_a_room_with_a_sensor_is_never_gone(resident, add, owner, sensor):
-    add(8 * DAY)
+def test_a_room_with_a_sensor_is_never_gone(resident, worker_db, owner):
+    """Not even if it never worked again after messages that had waited in the broker. These
+    are older than the room itself, and are deleted some day."""
+    now = datetime.now(UTC)
+    old = now - timedelta(days=400)
+    store = ReadingStore(worker_db)
+    heating = HeatingReading("only heating", old, 19.5, 21, 35)
+    reading = Reading("bathroom", old, 20, 50, 87, -66)
+    store.save([reading, Rejection("attic", old), heating], now=now)
     owner.execute(
-        "UPDATE rooms SET created_at = now() - interval '400 days', "
-        "humidity_checked_until = now() - interval '500 days'"
+        "UPDATE rooms SET created_at = %s, humidity_checked_until = %s",
+        [old + timedelta(hours=5), old - timedelta(hours=1)],
     )
-    assert names(resident) == []
-    owner.execute(sensor)
-    assert names(resident) == ["bedroom"]
+    humidity_check.check_all(worker_db)
+    assert names(resident) == ["attic", "bathroom"]
+    assert store.delete_older_than(now - timedelta(days=365)) == 2
+    assert names(resident) == ["attic", "bathroom"]
+    # It is still a fault, also if the room has a heating that works.
+    store.save([HeatingReading("bathroom", now, 19.5, 21, 35)], now=now)
+    store.save([HeatingReading("only heating", now, 19.5, 21, 35)], now=now)
+    rooms = {name: get(resident, name) for name in names(resident)}
+    assert {room["status"] for room in rooms.values()} == {"no_data"}
+    assert {name: room["had_sensor"] for name, room in rooms.items()} == {
+        "attic": True,
+        "bathroom": True,
+        "only heating": False,
+    }
 
 
 def test_the_limits_of_a_room_that_is_gone_can_still_be_changed(admin, add):
