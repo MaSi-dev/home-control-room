@@ -35,10 +35,12 @@ _NOTE_SENSOR = """
     )
 """
 # Once a minute, because the message that found the room locked can be the last one of its sensor.
+# One search per room. With EXISTS, PostgreSQL would read the whole table, half a second on a Mac.
 _NOTE_MISSED_SENSORS = """
     UPDATE rooms SET had_sensor = true WHERE id IN (
         SELECT id FROM rooms WHERE NOT had_sensor AND (last_rejected_at IS NOT NULL
-            OR EXISTS (SELECT FROM readings WHERE room_id = rooms.id))
+            OR (SELECT measured_at FROM readings WHERE room_id = rooms.id
+                ORDER BY measured_at DESC LIMIT 1) IS NOT NULL)
         FOR NO KEY UPDATE SKIP LOCKED
     )
 """
