@@ -4,13 +4,16 @@ import threading
 import time
 from contextlib import contextmanager
 
+import psycopg
 import pytest
 from support.browser import Browser, password_of, problem
 
 from home_control_room.server import accounts, sessions
 from home_control_room.server.api.app import ROUTERS
+from home_control_room.server.database import SCHEMA
 
 NEW = "invented new word"
+OPTIONS = f"-c search_path={SCHEMA} -c timezone=UTC"
 # One change for each endpoint that changes something. All of them would work.
 CHANGES = {
     ("DELETE", "/session"): ("/session", None),
@@ -40,6 +43,9 @@ LOST_SESSION = {
     "DELETE FROM sessions": NO_SESSION,
     "UPDATE sessions SET created_at = now() - interval '31 days'": NO_SESSION,
     "UPDATE sessions SET last_used_at = now() - interval '8 days'": NO_SESSION,
+    # It was still valid when the request began to wait, but no longer when it goes on.
+    "UPDATE sessions SET created_at = clock_timestamp() - interval '30 days'": NO_SESSION,
+    "UPDATE sessions SET last_used_at = clock_timestamp() - interval '7 days'": NO_SESSION,
 }
 LOST_RIGHT = {
     "UPDATE users SET active = false": NO_SESSION,
@@ -62,6 +68,13 @@ def ticket(owner):
         "INSERT INTO tickets (room_id, opened_at, open_above, close_below, minutes, "
         "highest_humidity) VALUES (1, now(), 65, 60, 30, 70)"
     )
+
+
+@pytest.fixture
+def second(owner, database_url):
+    """Another connection of the owner."""
+    with psycopg.connect(database_url, autocommit=True, options=OPTIONS) as connection:
+        yield connection
 
 
 def in_background(request):
@@ -114,6 +127,43 @@ def test_a_change_checks_the_session_again(admin, resident, ticket, owner, chang
     after = everything(owner)
     assert after[:-1] == before[:-1]
     assert after[-1] == 0  # the old password was right, so this was no failed login
+
+
+# The row that each change waits for, after the lock for all changes. The worker or a second program
+# can hold it. The other changes only add something, or delete the own session.
+ROWS = {
+    ("PUT", "/me/password"): "users WHERE id = 1",
+    ("PATCH", "/users/{user_id}"): "users WHERE id = 2",
+    ("PUT", "/users/{user_id}/password"): "users WHERE id = 2",
+    ("PUT", "/rooms/{room_id}/limits"): "rooms WHERE id = 1",
+    ("PATCH", "/tickets/{ticket_id}"): "tickets WHERE id = 1",
+    ("POST", "/tickets/{ticket_id}/comments"): "tickets WHERE id = 1",
+}
+
+
+@pytest.mark.parametrize("change", ROWS)
+@pytest.mark.parametrize("event", [event for event in LOST_SESSION if "clock_timestamp" in event])
+def test_a_session_can_expire_during_the_last_wait(
+    admin, resident, ticket, owner, second, change, event
+):
+    path, body = CHANGES[change]
+    with owner.transaction():
+        owner.execute(f"SELECT FROM {ROWS[change]} FOR NO KEY UPDATE")
+        thread, answers = in_background(lambda: admin.request(change[0], f"/api{path}", json=body))
+        for _ in range(500):
+            if second.execute(
+                "SELECT FROM pg_stat_activity WHERE datname = current_database() "
+                "AND wait_event_type = 'Lock'"
+            ).fetchall():
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("the request does not wait for the row")
+        second.execute(event)
+        before = everything(second)
+    thread.join()
+    assert problem(answers[0]) == NO_SESSION
+    assert everything(owner)[:-1] == before[:-1]
 
 
 @contextmanager

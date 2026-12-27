@@ -5,7 +5,10 @@ from collections.abc import Mapping
 from home_control_room.mqtt import read_secret
 
 SCHEMA = "hcr"  # our own schema, so that a restore can replace everything in one step
-APP_ROLE = "hcr_app"  # the role of all programs except the migrations
+API_ROLE = "hcr_api"
+WORKER_ROLE = "hcr_worker"
+# All programs used it before version 5. The first migrations still need it.
+OLD_ROLE = "hcr_app"
 
 
 def connection_options(

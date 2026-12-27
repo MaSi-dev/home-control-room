@@ -106,7 +106,7 @@ def test_nothing_changes_without_an_entry(admin, resident, owner, change):
     )
 
     before = everything()
-    owner.execute("REVOKE INSERT ON audit_log FROM hcr_app")
+    owner.execute("REVOKE INSERT ON audit_log FROM hcr_api")
     answer = change(admin)
     assert problem(answer) == (500, "unavailable")
     assert everything() == before

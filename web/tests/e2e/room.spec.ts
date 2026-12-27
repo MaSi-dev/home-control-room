@@ -8,7 +8,6 @@ const chart = (page: Page, name: string) => page.getByRole("region", { name });
 
 test("the bathroom has two charts, and humidity shows its limits", async ({ page, openAs }) => {
   await openAs("resident", "/#/rooms/3");
-  await expect(page).toHaveTitle("Bathroom – Home Control Room");
   await expect(chart(page, "Temperature").locator("path.line")).toHaveCount(1);
   await expect(chart(page, "Temperature").locator("path.band")).toHaveCount(1);
   await expect(chart(page, "Temperature").locator("line.limit")).toHaveCount(0);
@@ -21,14 +20,27 @@ test("the bathroom has two charts, and humidity shows its limits", async ({ page
 test("gaps stay gaps", async ({ page, openAs }) => {
   await openAs("resident", "/#/rooms/2"); // one gap last night
   await expect(chart(page, "Temperature").locator("path.line")).toHaveCount(2);
+  // The line really leaves a hole: both parts do not touch. Both are measured in one moment, because
+  // the chart can still change.
+  const hole = () =>
+    chart(page, "Temperature")
+      .locator("path.line")
+      .evaluateAll((lines) => {
+        const [left, right] = lines.map((line) => line.getBoundingClientRect());
+        return left && right ? right.left - left.right : 0;
+      });
+  const night = await hole();
+  expect(night).toBeGreaterThan(5);
   await page.getByRole("radio", { name: "30 days" }).check(); // and another one before
-  await expect(chart(page, "Temperature").locator("path.line")).toHaveCount(2);
   await expect(page.getByRole("radio", { name: "30 days" })).toBeChecked();
-  // The line really leaves a hole: both parts do not touch.
-  const boxes = await Promise.all(
-    [0, 1].map((index) => chart(page, "Temperature").locator("path.line").nth(index).boundingBox()),
-  );
-  expect((boxes[1]?.x ?? 0) - (boxes[0]?.x ?? 0) - (boxes[0]?.width ?? 0)).toBeGreaterThan(5);
+  // The old chart has two parts as well, so wait until this is the new one.
+  await expect(
+    chart(page, "Temperature")
+      .locator("text.tick")
+      .filter({ hasText: /^\d+ (May|Jun)$/ }),
+  ).not.toHaveCount(0);
+  await expect(chart(page, "Temperature").locator("path.line")).toHaveCount(2);
+  expect(await hole()).toBeGreaterThan(5);
 });
 
 test("the axis shows local times", async ({ page, openAs }) => {
@@ -66,11 +78,11 @@ test("a finger or the mouse reads values, also inside of a gap", async ({
 }) => {
   await openAs("resident", "/#/rooms/2");
   const slider = plot(page, "Temperature");
-  const box = await slider.boundingBox();
-  if (!box) throw new Error("There is no chart.");
+  // These wait until the chart stays at its place, which can move while the page loads.
   const touch = async (part: number) => {
-    const [x, y] = [box.x + box.width * part, box.y + box.height / 2];
-    await (isMobile ? page.touchscreen.tap(x, y) : page.mouse.move(x, y));
+    const { width = 0, height = 0 } = (await slider.boundingBox()) ?? {};
+    const position = { x: width * part, y: height / 2 };
+    await (isMobile ? slider.tap({ position }) : slider.hover({ position }));
   };
   await touch(0.4);
   await expect(chart(page, "Temperature")).toContainText(/\d\d:\d\d – \d\d:\d\d.*°C.*to/s);
@@ -204,7 +216,11 @@ for (const again of ["button", "by itself"]) {
     if (again === "button") await alert.getByRole("button", { name: "Try again" }).click();
     else await page.clock.runFor(31_000);
     await expect(alert).toHaveCount(0);
-    await expect(chart(page, "Temperature")).toContainText("Now");
+    await expect(async () => {
+      // The refresh of the rooms can still wait for an answer from before the jump of the clock.
+      await page.clock.runFor(31_000);
+      await expect(chart(page, "Temperature")).toContainText("Now", { timeout: 500 });
+    }).toPass();
   });
 }
 

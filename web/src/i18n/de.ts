@@ -64,6 +64,7 @@ export const de: Dictionary = {
   },
 
   room: {
+    title: "Raum",
     temperature: "Temperatur",
     humidity: "Luftfeuchte",
     battery: "Batterie",
@@ -145,6 +146,7 @@ export const de: Dictionary = {
 
   tickets: {
     title: "Tickets",
+    one: "Ticket",
     states: { open: "Offen", closed: "Geschlossen", all: "Alle" },
     which: "Welche Tickets",
     empty: {
@@ -337,6 +339,8 @@ export const de: Dictionary = {
   errors: {
     network: "Keine Verbindung. Versuch es gleich nochmal.",
     unexpected: "Da ist etwas schiefgegangen. Versuch es nochmal.",
+    interrupted:
+      "Die App war im Hintergrund, bevor die Antwort kam. Schau nach, ob deine Änderung gespeichert ist.",
     bad_request: "Da ist etwas schiefgegangen. Versuch es nochmal.",
     not_logged_in: "Du bist nicht mehr angemeldet.",
     wrong_login: "Benutzername oder Passwort ist falsch.",

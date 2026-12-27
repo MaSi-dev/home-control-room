@@ -182,10 +182,25 @@ export class MockApi {
   /** For tests that do not test the login itself. Returns the value of the cookie. */
   openSession(name: keyof typeof LOGINS): string {
     const user = this.#users.find((one) => one.username === LOGINS[name].username) as Account;
+    return this.#startSession(user, "").token;
+  }
+
+  /** The browser gets a new cookie for its device, unless it already has one from us. */
+  #startSession(user: Account, oldDevice: string) {
     const token = randomUUID();
+    const users = this.#devices.get(oldDevice);
+    const device = users ? oldDevice : randomUUID();
+    this.#devices.set(device, new Set(users).add(user.id));
     const time = this.now();
-    this.#sessions.set(token, { user: user.id, csrf: randomUUID(), created: time, used: time });
-    return token;
+    const session = { user: user.id, csrf: randomUUID(), created: time, used: time };
+    this.#sessions.set(token, session);
+    return {
+      token,
+      answer: {
+        body: sessionBody(user, session),
+        cookies: [cookie(COOKIE, token, 30 * DAY), cookie(DEVICE_COOKIE, device, 180 * DAY)],
+      },
+    };
   }
 
   endAllSessions() {
@@ -199,7 +214,8 @@ export class MockApi {
 
   async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    this.requests.push(`${request.method} ${url.pathname}`);
+    const route = `${request.method} ${url.pathname}`;
+    this.requests.push(route);
     try {
       if (this.failure) throw new Refusal(503, this.failure);
       const { status = 200, body, cookies = [] } = await this.#answer(request, url);
@@ -210,10 +226,11 @@ export class MockApi {
       if (!(error instanceof Refusal)) throw error;
       const { code, fields } = error;
       const body = { error: { code, message: `Mock: ${code}`, ...(fields && { fields }) } };
-      return new Response(JSON.stringify(body), {
-        status: error.status,
-        headers: { ...COMMON_HEADERS, ...error.headers },
-      });
+      const headers: Record<string, string> = { ...COMMON_HEADERS, ...error.headers };
+      // After a login that failed, nobody is logged in. Other websites cannot do this.
+      const failedLogin = route === "POST /api/session" && code !== "csrf";
+      if (failedLogin && readCookie(request, COOKIE)) headers["Set-Cookie"] = cookie(COOKIE, "", 0);
+      return new Response(JSON.stringify(body), { status: error.status, headers });
     }
   }
 
@@ -225,16 +242,21 @@ export class MockApi {
     if (method !== "GET" && request.headers.get("Origin") !== url.origin) {
       throw new Refusal(403, "csrf");
     }
-    if (route === "POST /session") return this.#login(request, await readBody(request, LOGIN));
+    if (route === "POST /session") {
+      const old = this.#sessionOf(request);
+      if (old) this.#endSession(old);
+      return this.#login(request, await readBody(request, LOGIN));
+    }
 
-    const { user, session, token } = this.#whoIs(request);
+    const current = this.#sessionOf(request);
+    if (!current) throw new Refusal(401, "not_logged_in");
+    const { user, session } = current;
     if (method !== "GET" && request.headers.get("X-CSRF-Token") !== session.csrf) {
       throw new Refusal(403, "csrf");
     }
     if (route === "GET /session") return { body: sessionBody(user, session) };
     if (route === "DELETE /session") {
-      this.#sessions.delete(token);
-      this.#log(user, "logout", `user:${user.id}`);
+      this.#endSession(current);
       return { status: 204, cookies: [cookie(COOKIE, "", 0)] };
     }
     if (route === "PUT /me/password") {
@@ -244,16 +266,10 @@ export class MockApi {
       if (body[field] === user.password) throw invalid({ [field]: "invalid" });
       user.password = body.new_password;
       user.must_change_password = false;
-      this.#endSessions(user.id, token);
-      session.csrf = randomUUID();
+      this.#endSessions(user.id);
       this.#forgetDevices(user.id);
-      const device = randomUUID();
-      this.#devices.set(device, new Set([user.id]));
       this.#log(user, "password.changed", `user:${user.id}`);
-      return {
-        body: sessionBody(user, session),
-        cookies: [cookie(DEVICE_COOKIE, device, 180 * DAY)],
-      };
+      return this.#startSession(user, "").answer; // new cookies, also for the same person
     }
     if (user.must_change_password) throw new Refusal(403, "password_change_required");
 
@@ -326,29 +342,23 @@ export class MockApi {
       else this.#log(null, "login.failed", null);
       throw new Refusal(401, "wrong_login");
     }
-    const session = { user: user.id, csrf: randomUUID(), created: time, used: time };
-    const sessionToken = randomUUID();
-    this.#sessions.set(sessionToken, session);
-    const deviceToken = users ? token : randomUUID();
-    this.#devices.set(deviceToken, new Set(users).add(user.id));
     user.last_login_at = iso(time);
     this.#log(user, "login.succeeded", `user:${user.id}`);
-    return {
-      body: sessionBody(user, session),
-      cookies: [
-        cookie(COOKIE, sessionToken, 30 * DAY),
-        cookie(DEVICE_COOKIE, deviceToken, 180 * DAY),
-      ],
-    };
+    return this.#startSession(user, token).answer;
   }
 
-  #whoIs(request: Request) {
+  #endSession({ user, token }: { user: Account; token: string }) {
+    this.#sessions.delete(token);
+    this.#log(user, "logout", `user:${user.id}`);
+  }
+
+  #sessionOf(request: Request) {
     const token = readCookie(request, COOKIE);
     const session = this.#sessions.get(token);
     const time = this.now();
     const alive = session && time - session.used < 7 * DAY && time - session.created < 30 * DAY;
     const user = alive && this.#users.find((one) => one.id === session.user && one.active);
-    if (!user) throw new Refusal(401, "not_logged_in");
+    if (!user) return null;
     session.used = time;
     return { user, session, token };
   }
@@ -512,9 +522,9 @@ export class MockApi {
     return page(this.#audit, query);
   }
 
-  #endSessions(user: number, except?: string) {
+  #endSessions(user: number) {
     for (const [token, session] of this.#sessions) {
-      if (session.user === user && token !== except) this.#sessions.delete(token);
+      if (session.user === user) this.#sessions.delete(token);
     }
   }
 

@@ -13,11 +13,12 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import psycopg
+from psycopg import sql
 
 from home_control_room.collectors.govee.simulator import SimulatedSensor, simulated_sensors
 from home_control_room.mqtt import SettingsError, read_secret
 from home_control_room.server import accounts, audit, humidity_check
-from home_control_room.server.database import connection_options
+from home_control_room.server.database import SCHEMA, connection_options
 from home_control_room.server.passwords import Passwords
 
 DAYS = 30
@@ -94,19 +95,27 @@ def history(sensor: SimulatedSensor, now: datetime) -> Iterator[Row]:
         )
 
 
+def is_demo(connection: psycopg.Connection) -> bool:
+    """Return whether a database belongs to a demo."""
+    return connection.execute(
+        sql.SQL("SELECT EXISTS (SELECT FROM {} WHERE action = %s)").format(
+            sql.Identifier(SCHEMA, "audit_log")
+        ),
+        [MARK],
+    ).fetchone()[0]
+
+
 def fill(connection: psycopg.Connection, logins: dict[str, str], *, now: datetime) -> bool:
     """Create everything in one transaction. Return False if it is already there.
 
     `logins` contains the hashed passwords of the two users.
     """
     with connection.transaction():
-        is_demo, is_used = connection.execute(
-            "SELECT EXISTS (SELECT FROM audit_log WHERE action = %s), "
-            "EXISTS (SELECT FROM rooms) OR EXISTS (SELECT FROM users)",
-            [MARK],
-        ).fetchone()
-        if is_demo:
+        if is_demo(connection):
             return False
+        (is_used,) = connection.execute(
+            "SELECT EXISTS (SELECT FROM rooms) OR EXISTS (SELECT FROM users)"
+        ).fetchone()
         if is_used:
             raise NotADemo("the database already contains data that is not from the demo")
         audit.record(connection, MARK, actor=None)

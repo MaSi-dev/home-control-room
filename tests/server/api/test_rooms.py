@@ -4,8 +4,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from support.browser import problem
 
-from home_control_room.server import rooms
-from home_control_room.server.readings import parse_rejection
+from home_control_room.server import humidity_check, rooms
+from home_control_room.server.readings import Reading, parse_rejection
 from home_control_room.server.store import ReadingStore
 
 numbers = range  # the name of a parameter below
@@ -57,6 +57,68 @@ def test_values_from_a_wrong_clock_do_not_hide_the_new_ones(resident, owner):
     assert (room["status"], room["latest"]["temperature"]) == ("silent", 21)
 
 
+@pytest.mark.parametrize(("ahead", "counts"), [(290, True), (310, False)])
+def test_clocks_may_differ_by_five_minutes(resident, owner, ahead, counts):
+    """For the latest reading, the chart and the warning. More than that is a wrong clock."""
+    add_readings(owner, "bathroom", (1, 21, 50))
+    time = datetime.now(UTC) + timedelta(seconds=ahead)
+    owner.execute("INSERT INTO readings VALUES (1, %s, 30, 99, 87, -66)", [time])
+    owner.execute("UPDATE rooms SET last_rejected_at = %s", [time])
+    (room,) = resident.get("/api/rooms").json()["items"]
+    assert room["latest"]["temperature"] == (30 if counts else 21)
+    assert room["status"] == ("suspicious" if counts else "ok")
+    points = resident.get("/api/rooms/1/history?range=30d").json()["points"]
+    assert max(point["temperature_max"] for point in points) <= (30 if counts else 21)
+
+
+def test_readings_that_were_marked_as_wrong_are_shown_nowhere(resident, owner, worker_db):
+    """This goes through everything that reads readings."""
+
+    def answers():
+        # What belongs to the moment of the question is not the same twice.
+        ticket = resident.get("/api/tickets/1").json()
+        return [
+            resident.get("/api/rooms").json()["items"],
+            *(resident.get(f"/api/rooms/1/history?range={name}").json()["points"]
+              for name in ("24h", "7d", "30d")),
+            {name: ticket[name] for name in ("status", "details", "opened_at")},
+        ]  # fmt: skip
+
+    add_readings(owner, "bathroom", *((minute, 21, 70) for minute in range(100, 20, -1)))
+    owner.execute("UPDATE rooms SET humidity_checked_until = now() - interval '1 day'")
+    humidity_check.check_all(worker_db)
+    before = answers()
+    assert before[0][0]["status"] == "silent"
+    assert before[4]["details"]["highest_humidity"] == 70
+    owner.execute(  # newer, older and in between, and also in the future
+        "INSERT INTO readings SELECT 1, now() - n * interval '30 seconds', 40, 99, 1, -1, true "
+        "FROM generate_series(-20, 260) AS n ON CONFLICT DO NOTHING"
+    )
+    humidity_check.check_all(worker_db)
+    assert answers() == before
+    assert ReadingStore(worker_db).rooms_behind(datetime.now(UTC)) == 0
+    # A ticket neither closes nor gets a new highest value by them, whoever closes it.
+    closing = {"version": resident.get("/api/tickets/1").json()["version"], "status": "closed"}
+    assert resident.patch("/api/tickets/1", closing).json()["details"]["highest_humidity"] == 70
+
+
+def test_a_real_reading_replaces_a_marked_one(resident, owner, worker_db):
+    add_readings(owner, "bathroom", (1, 40, 99))
+    owner.execute("UPDATE readings SET clock_was_wrong = true")
+    (room,) = resident.get("/api/rooms").json()["items"]
+    assert (room["status"], room["latest"]) == ("no_data", None)
+    (time,) = owner.execute("SELECT measured_at FROM readings").fetchone()
+    ReadingStore(worker_db).save(
+        [Reading("bathroom", time, 21.5, 45.0, 50, -70)], now=datetime.now(UTC)
+    )
+    (room,) = resident.get("/api/rooms").json()["items"]
+    assert room["status"] == "ok"
+    del room["latest"]["measured_at"]
+    assert room["latest"] == {"temperature": 21.5, "humidity": 45.0, "battery": 50, "rssi": -70}
+    points = resident.get("/api/rooms/1/history?range=24h").json()["points"]
+    assert [point["temperature"] for point in points] == [21.5]
+
+
 @pytest.mark.parametrize(
     ("latest", "rejected", "status"),
     [
@@ -85,12 +147,12 @@ def test_room_with_rejected_readings(resident, owner, latest, rejected, status):
     assert (bedroom["latest"] and bedroom["latest"]["temperature"]) == (latest and 21.5)
 
 
-def test_message_about_rejected_readings_makes_a_room_suspicious(resident, app):
+def test_message_about_rejected_readings_makes_a_room_suspicious(resident, worker_db):
     """From the message of the collector to the answer of the API."""
     now = datetime.now(UTC)
     message = json.dumps({"time": now.isoformat(), "room": "bedroom", "reason": "address"})
-    rejection = parse_rejection(message.encode(), now=now, max_age=timedelta(days=1))
-    ReadingStore(app).save([rejection])
+    rejection = parse_rejection(message.encode())
+    ReadingStore(worker_db).save([rejection], now=datetime.now(UTC))
     (room,) = resident.get("/api/rooms").json()["items"]
     assert (room["name"], room["status"], room["latest"]) == ("bedroom", "suspicious", None)
 

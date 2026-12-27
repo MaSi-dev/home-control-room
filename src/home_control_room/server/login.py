@@ -23,6 +23,16 @@ class NewLogin(Login):
     device_token: str = field(repr=False)
 
 
+def end_session(pool: ConnectionPool, token: str) -> None:
+    """End the session that a browser has, if it is still valid, before someone logs in there."""
+    with pool.connection() as connection, connection.transaction():
+        sessions.lock(connection)
+        user = sessions.find(connection, token)
+        sessions.end(connection, token)
+        if user:
+            audit.record(connection, "logout", actor=user.id, target=user.target)
+
+
 def log_in(
     pool: ConnectionPool,
     passwords: Passwords,
@@ -31,9 +41,8 @@ def log_in(
     password: str,
     address: str,
     device_token: str | None,
-    old_token: str | None,
 ) -> NewLogin:
-    """Create a new session. It replaces the old one of this browser."""
+    """Create a new session. `end_session` must come before, also if this fails."""
     with (
         _check(
             pool,
@@ -48,9 +57,9 @@ def log_in(
     ):
         if _finish(connection, attempt):
             user = attempt.user
-            connection.execute("UPDATE users SET last_login_at = now() WHERE id = %s", [user.id])
-            if old_token:
-                sessions.end(connection, old_token)
+            connection.execute(
+                "UPDATE users SET last_login_at = statement_timestamp() WHERE id = %s", [user.id]
+            )
             token = sessions.create(connection, user.id)
             audit.record(connection, "login.succeeded", actor=user.id, target=user.target)
             return NewLogin(
@@ -99,7 +108,8 @@ def change_password(
                 )
             else:
                 try:
-                    with sessions.change_by(connection, login) as user:
+                    own = [("users", login.user.id)]
+                    with sessions.change_by(connection, login, rows=own) as user:
                         accounts.set_own_password(connection, user, new_hash)
                         return NewLogin(
                             accounts.get(connection, user.id),

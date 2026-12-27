@@ -10,8 +10,12 @@ const WEB = fileURLToPath(new URL("../..", import.meta.url));
 test("a failed run against a real backend leaves no secrets behind", async ({
   mock,
   isMobile,
+  browserName,
 }, testInfo) => {
-  test.skip(isMobile, "Once is enough, because this test starts Playwright again.");
+  test.skip(
+    isMobile || browserName !== "chromium",
+    "Once is enough, because this test starts Playwright again.",
+  );
   test.setTimeout(40_000);
   expect(mock.requests).toEqual([]);
   // A server with a fault: nobody finds the button for the logout.

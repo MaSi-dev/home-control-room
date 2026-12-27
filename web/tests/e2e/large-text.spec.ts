@@ -2,7 +2,14 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 
 /** The browser itself has text at 200 %, as a person sets it in the settings. */
-test.use({ launchOptions: { args: ["--blink-settings=defaultFontSize=32"] } });
+test.use({
+  launchOptions: async ({ browserName }, use) => {
+    if (browserName === "chromium") await use({ args: ["--blink-settings=defaultFontSize=32"] });
+    else if (browserName === "firefox") {
+      await use({ firefoxUserPrefs: { "font.size.variable.x-western": 32 } });
+    } else await use({});
+  },
+});
 
 const PAGES = [
   "/#/",
@@ -71,7 +78,10 @@ function findProblems(page: Page, within = "body") {
 // German too, because its words are longer.
 for (const language of ["en", "de"]) {
   test.describe(language, () => {
-    test.beforeEach(async ({ page, isMobile }) => {
+    test.beforeEach(async ({ page, isMobile, browserName }) => {
+      // Safari on the iPhone makes the whole page larger. That is like a smaller screen, which
+      // access.spec.ts tests.
+      test.skip(browserName === "webkit", "Tests cannot change the text size of WebKit.");
       if (isMobile) await page.setViewportSize({ width: 320, height: 620 });
       await page.addInitScript((one) => localStorage.setItem("hcr.language", one), language);
     });
@@ -98,7 +108,7 @@ for (const language of ["en", "de"]) {
 
     test(`dialogs work with text at 200 %: ${language}`, async ({ page, openAs }) => {
       await openAs("admin", "/#/users");
-      const dialog = page.locator("dialog");
+      const dialog = page.getByRole("dialog");
       const submit = dialog.locator("[type=submit]");
       const check = async (name: string) => {
         await expect(dialog).toBeVisible();

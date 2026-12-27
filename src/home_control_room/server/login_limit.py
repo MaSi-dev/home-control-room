@@ -133,9 +133,17 @@ def _check(connection: psycopg.Connection, parameters: Mapping[str, object]) -> 
 
 
 def _normal(address: str) -> str:
-    """Return one form for each address. Clients without a known address share one counter."""
+    """Return one form for each address. Clients without a known address share one counter.
+
+    A home gets at least 2^64 addresses of IPv6, and each device can use many of them. So they
+    count as one.
+    """
     try:
         parsed = ipaddress.ip_address(address.partition("%")[0])
     except ValueError:
         return "0.0.0.0"  # noqa: S104 - not used to listen
-    return str(getattr(parsed, "ipv4_mapped", None) or parsed)
+    if parsed.version == 4:
+        return str(parsed)
+    if parsed.ipv4_mapped:
+        return str(parsed.ipv4_mapped)
+    return str(ipaddress.ip_network((parsed, 64), strict=False))

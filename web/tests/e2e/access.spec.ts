@@ -163,6 +163,7 @@ for (const path of [
     page,
     openAs,
     isMobile,
+    browserName,
   }) => {
     test.skip(!isMobile, "On a large screen, the menu stands at the side.");
     // A keyboard can be connected to a phone too.
@@ -171,27 +172,52 @@ for (const path of [
     await expect(
       page.locator(".board, .plot, .list, .log, .person, .history").first(),
     ).toBeVisible();
-    for (const key of ["Tab", "Shift+Tab"]) {
+    // On a Mac, Safari reaches links and buttons only with the Alt key.
+    const tab = browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+    for (const key of [tab, `Shift+${tab}`]) {
       const seen = new Set<string>();
       for (let step = 0; step < 30; step++) {
         await page.keyboard.press(key);
-        const { name, problem } = await page.evaluate(() => {
-          const element = document.activeElement as HTMLElement;
-          const menu = document.querySelector("nav") as HTMLElement;
-          const box = element.getBoundingClientRect();
-          const label = element.getAttribute("aria-label") ?? element.textContent;
-          const inside = element === document.body || menu.contains(element);
-          // With 5 pixels for the outline.
-          const covered = box.bottom + 5 > menu.getBoundingClientRect().top;
-          return {
-            name: `${element.tagName} ${label} ${element.getAttribute("name") ?? ""}`,
-            problem: !inside && (covered || box.top < 0) ? [box.top, box.bottom] : null,
-          };
-        });
-        expect(problem, name).toBeNull();
+        const look = () =>
+          page.evaluate(() => {
+            const element = document.activeElement as HTMLElement;
+            const menu = document.querySelector("nav") as HTMLElement;
+            const box = element.getBoundingClientRect();
+            const label = element.getAttribute("aria-label") ?? element.textContent;
+            const inside = element === document.body || menu.contains(element);
+            // Safari only scrolls to the first line of a large field, where people type.
+            const bottom = element.matches("textarea") ? box.top + 48 : box.bottom;
+            // With 5 pixels for the outline.
+            const covered = bottom + 5 > menu.getBoundingClientRect().top;
+            return {
+              name: `${element.tagName} ${label} ${element.getAttribute("name") ?? ""}`,
+              problem: !inside && (covered || box.top < 0) ? [box.top, box.bottom] : null,
+            };
+          });
+        const { name } = await look();
+        // More than once, because WebKit scrolls to a field a moment later.
+        await expect.poll(async () => (await look()).problem, name).toBeNull();
         seen.add(name);
       }
       expect(seen.size).toBeGreaterThan(5);
     }
+  });
+}
+
+// The browser keeps the titles in its history, where the next person can read them.
+for (const [locale, room, ticket] of [
+  ["en-GB", "Room", "Ticket"],
+  ["de-DE", "Raum", "Ticket"],
+] as const) {
+  test.describe(`titles in ${locale}`, () => {
+    test.use({ locale });
+    test("say nothing about the home", async ({ page, openAs }) => {
+      await openAs("resident", "/#/rooms/3");
+      await expect(page.getByRole("slider").first()).toBeVisible();
+      await expect(page).toHaveTitle(`${room} – Home Control Room`);
+      await page.goto("/#/tickets/57");
+      await expect(page.getByText("INC-000057")).toBeVisible();
+      await expect(page).toHaveTitle(`${ticket} – Home Control Room`);
+    });
   });
 }

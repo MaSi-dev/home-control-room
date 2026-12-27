@@ -412,6 +412,7 @@ function TemporaryPassword(props: InputProps<string>) {
         label={t.users.tempPasswordLabel}
         hint={t.users.tempPasswordHint}
         name="password"
+        secret
         autoComplete="off"
         {...props}
       />

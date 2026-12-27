@@ -6,6 +6,7 @@ from decimal import Decimal
 import psycopg
 import pytest
 from support.browser import Browser, problem
+from support.fake_broker import wait_until
 
 from home_control_room.server import sessions, tickets
 from home_control_room.server.humidity import Limits
@@ -27,8 +28,8 @@ def add_ticket(connection, room="bathroom", *, minutes_ago=0):
 
 
 @pytest.fixture
-def ticket(app):
-    return add_ticket(app)
+def ticket(worker_db):
+    return add_ticket(worker_db)
 
 
 def without_history(ticket):
@@ -129,9 +130,9 @@ def test_every_status_can_follow_another(resident, owner, ticket, old, new):
 
 
 @pytest.mark.parametrize("priority", TARGETS)
-def test_the_priority_decides_the_target_time(resident, owner, app, priority):
+def test_the_priority_decides_the_target_time(resident, owner, worker_db, priority):
     hours = {"critical": 4, "high": 8, "medium": 24, "low": 72}[priority]
-    add_ticket(app, minutes_ago=hours * 60 - 1)
+    add_ticket(worker_db, minutes_ago=hours * 60 - 1)
     body = resident.patch("/api/tickets/1", {"version": 1, "priority": priority}).json()
     due_at, opened_at = (datetime.fromisoformat(body[name]) for name in ("due_at", "opened_at"))
     assert due_at - opened_at == timedelta(hours=hours)
@@ -238,9 +239,9 @@ def test_comments_are_plain_text(resident, ticket, text):
     assert answer.json()["history"][-1]["text"] == text
 
 
-def test_lists_and_pages(resident, owner, app):
+def test_lists_and_pages(resident, owner, worker_db):
     for number in range(1, 8):
-        add_ticket(app, f"room_{number}")
+        add_ticket(worker_db, f"room_{number}")
     owner.execute("UPDATE tickets SET status = 'closed', closed_at = now() WHERE id IN (2, 5)")
 
     def ids(query=""):
@@ -283,8 +284,8 @@ def test_missing_tickets(resident, ticket, ticket_id):
 LIMITS = {"open_above": 70.5, "close_below": 55, "minutes": 45}
 
 
-def test_an_admin_changes_the_limits_of_one_room(admin, owner, app, ticket):
-    add_ticket(app, "bedroom")
+def test_an_admin_changes_the_limits_of_one_room(admin, owner, worker_db, ticket):
+    add_ticket(worker_db, "bedroom")
     answer = admin.put("/api/rooms/1/limits", LIMITS)
     rooms = admin.get("/api/rooms").json()["items"]
     assert (answer.status_code, answer.json()) == (200, rooms[0])
@@ -367,6 +368,35 @@ def test_two_people_at_once_do_not_overwrite_each_other(api, admin, resident, ti
     assert len(admin.get("/api/tickets/1").json()["history"]) == 2
 
 
+@pytest.mark.parametrize("kind", ["closed", "changed", "comment"])
+def test_the_time_of_a_change_is_after_the_wait_for_others(resident, owner, ticket, kind):
+    """Otherwise the history says that a person was faster than somebody who came first."""
+    actions = {
+        "closed": lambda: resident.patch("/api/tickets/1", {"version": 1, "status": "closed"}),
+        "changed": lambda: resident.patch("/api/tickets/1", {"version": 1, "priority": "high"}),
+        "comment": lambda: resident.post("/api/tickets/1/comments", {"text": "Hello"}),
+    }
+    with ThreadPoolExecutor(1) as threads:
+        with owner.transaction():
+            owner.execute("SELECT FROM tickets FOR UPDATE")
+            answer = threads.submit(actions[kind])
+            wait_until(
+                lambda: owner.execute(
+                    "SELECT FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND wait_event_type = 'Lock'"
+                ).fetchall()
+            )
+            (before,) = owner.execute("SELECT clock_timestamp()").fetchone()
+        assert answer.result().is_success
+    row = owner.execute(
+        "SELECT ticket_history.time, audit_log.time, coalesce(closed_at, ticket_history.time) "
+        "FROM ticket_history, audit_log, tickets "
+        "ORDER BY ticket_history.id DESC, audit_log.id DESC LIMIT 1"
+    ).fetchone()
+    assert all(time >= before for time in row)
+    assert row[0] == row[2]  # closed at the same moment in both places
+
+
 @pytest.mark.parametrize("request_", ["GET", "PATCH", "nothing", "comment"])
 def test_the_ticket_and_its_history_are_from_the_same_moment(
     resident, owner, ticket, monkeypatch, request_
@@ -400,8 +430,8 @@ def test_the_answer_to_new_limits_is_what_was_saved(admin, owner, ticket, monkey
     change_by = sessions.change_by
 
     @contextmanager
-    def then_another_change(*arguments):
-        with change_by(*arguments) as user:
+    def then_another_change(*arguments, **options):
+        with change_by(*arguments, **options) as user:
             yield user
         owner.execute("UPDATE rooms SET humidity_minutes = 200")
 

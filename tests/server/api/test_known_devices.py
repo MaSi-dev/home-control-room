@@ -78,7 +78,7 @@ def test_an_attacker_does_not_lock_a_known_device(api, admin, username, address,
 
 def test_a_known_device_locks_only_itself(api, admin, add_user):
     add_user("sam")
-    other = Browser(api).log_in("alex")
+    other, watching = Browser(api).log_in("alex"), Browser(api).log_in("alex")
     assert guess(admin, 12) == 10
     answer = admin.try_login("alex")
     assert problem(answer) == BLOCKED
@@ -87,7 +87,7 @@ def test_a_known_device_locks_only_itself(api, admin, add_user):
     # Its failures do not count for anybody else, and everybody else is not known here.
     assert guess(Browser(api), 7) == 5
     assert Browser(api).try_login("sam").status_code == 200
-    assert admin.get("/api/session").status_code == 200
+    assert watching.get("/api/session").status_code == 200
 
 
 def test_the_cookie_of_another_user_does_not_help(api, admin, resident):
@@ -243,7 +243,8 @@ def test_the_server_deletes_what_it_no_longer_needs(pool, passwords, owner, add_
     )
     app = create_app(pool, passwords, origins=[ORIGIN], cleanup_interval=0.05)
     with Browser(app).client:
-        guess(Browser(app).log_in("alex"), 1)
+        Browser(app).log_in("alex")
+        guess(Browser(app), 1)
         time.sleep(0.2)
         assert owner.execute(counts).fetchone() == (1, 1, 1)
         owner.execute("UPDATE known_devices SET last_login_at = now() - interval '180 days'")

@@ -17,5 +17,7 @@ CREATE INDEX known_devices_user ON known_devices (user_id);
 -- Null: not a known device. It is no reference, because a device can be forgotten at any time.
 ALTER TABLE login_attempts ADD COLUMN device_hash bytea CHECK (length(device_hash) = 32);
 
-GRANT SELECT, INSERT, DELETE ON known_devices TO hcr_app;
-GRANT UPDATE (last_login_at, login_number, forgotten) ON known_devices TO hcr_app;
+GRANT INSERT (device_hash) ON login_attempts TO hcr_api;
+GRANT SELECT, DELETE ON known_devices TO hcr_api;
+GRANT INSERT (token_hash, user_id, last_login_at) ON known_devices TO hcr_api;
+GRANT UPDATE (last_login_at, login_number, forgotten) ON known_devices TO hcr_api;

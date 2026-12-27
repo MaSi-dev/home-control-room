@@ -6,7 +6,8 @@ the code follows. The backend also creates an exact description in the OpenAPI f
 
 ## General
 
-- All paths start with `/api`. Requests and answers are JSON. Unknown fields in a request are
+- The server is only reachable with HTTPS, at the one name in `HCR_HOSTNAME`, see
+  [decision 0010](decisions/0010-https.md). All paths start with `/api`. Requests and answers are JSON. Unknown fields in a request are
   an error.
 - Times are UTC in ISO 8601: `"2030-01-01T12:00:00Z"`. Numbers are numbers, not text.
 - Lists with pages take `limit` (1 to 200, normally 50) and `before` (the `next` value of the
@@ -51,6 +52,10 @@ The codes in `fields` are `required`, `too_short`, `too_long` and `invalid`. An 
 - Every request that changes something needs the header `X-CSRF-Token` with the value from the
   session, and its `Origin` must be our own. `POST /api/session` has no token yet and needs
   only the right `Origin`. Both problems are 403 `csrf`.
+- Every `POST /api/session` with the right `Origin` first ends the session of the cookie that came with
+  it, whatever the answer is. If the login is refused, the answer also deletes the cookie. So after a
+  failed login, nobody is logged in in this browser. Only without a database, the old session stays in
+  it, but the browser forgets the cookie.
 - Every request must use one of our own names in `Host`. This stops other websites that point
   their name to this server.
 - Every change checks the session and the role again when it is saved, in one transaction with the
@@ -85,7 +90,7 @@ a temporary one. Both are in the audit log with `actor: null`.
 
 | Request | Body | Answer |
 |---|---|---|
-| `POST /api/session` | `{"username", "password"}` | 200 Session, sets both cookies |
+| `POST /api/session` | `{"username", "password"}` | 200 Session, sets both cookies. A refusal deletes the one of the session |
 | `GET /api/session` | | 200 Session, or 401 |
 | `DELETE /api/session` | | 204, deletes the cookie of the session |
 | `PUT /api/me/password` | `{"current_password", "new_password"}` | 200 Session with new cookies and a new CSRF token. All other sessions of the user end, and their browsers are no longer known |
@@ -126,7 +131,8 @@ until `Retry-After`.
 - Only a few passwords are checked at the same time, and the others wait. One known browser has 2
   places for logins and 2 for changing the password, an address 6, and all unknown browsers together 10
   of 14. More are refused at once with 503.
-- The addresses are deleted when they no longer count.
+- The addresses are deleted when they no longer count. They come from the proxy in front of the API. For
+  IPv6, the whole /64 network counts as one address, because one device can use all addresses in it.
 
 The reasons are in [decision 0007](decisions/0007-login-limit.md).
 
@@ -159,10 +165,11 @@ The first of these that is true is the `status`:
 | `silent` | the latest reading is 10 minutes old or older |
 | `ok` | everything else |
 
-`latest` is always the latest accepted reading, however old. Readings and rejections more than 5
-minutes in the future come from a clock that was wrong, and do not count here. A room appears with its first
-message. If this message is about rejected readings, the room is `suspicious` and `latest` is
-`null`.
+`latest` is always the latest accepted reading, however old. Readings more than 5 minutes in the
+future come from a clock that was wrong. They are not shown here or in the charts, and
+[never count](#when-tickets-open-and-close) later. Rejections from the future are not stored. A room
+appears with its first message. If this message is about rejected readings, the room is
+`suspicious` and `latest` is `null`.
 
 `limits` are the current [humidity limits](#when-tickets-open-and-close) of the room. A new room has
 those of the example. `open_ticket` is `null` without an open ticket.
@@ -305,10 +312,13 @@ than all that were checked before, can open or close a ticket.
 - **After an interruption**, all new readings are checked in the order of their times, with the
   current limits. So a room that was too humid only in between gets a ticket that is already closed.
 - **Late readings**, from a time that was already checked, do not open or close a ticket. They only
-  count as the beginning of a series. Readings in the future wait until it is their time.
+  count as the beginning of a series. Readings in the future wait until it is their time. If the
+  clock was not set for an hour and they are still more than 5 minutes ahead, they are marked as
+  wrong. Then no part of the API ever shows or counts them, also when their time comes. Only a
+  reading with exactly the same time and other values replaces them, when that time is there.
 - **A wrong clock:** if somebody sets the clock back, the check waits until the time of the last
   checked reading comes again. If that takes longer, it goes on when the clock was not set for an
-  hour. Readings from later than the time at that moment then never count.
+  hour. Readings from later than the end of that hour are then marked as wrong too.
 - Readings from before this function was installed do not create tickets. This is also true for rooms
   that become known later.
 
@@ -329,6 +339,8 @@ Details never contain passwords, tokens, network addresses or the text of commen
 - `user.created` has `username` and `role`.
 - `user.changed` has `username` and `changes`, with the old and the new value of each field that
   is different: `{"username": "sam", "changes": {"role": ["resident", "admin"]}}`.
+- `logout` is also the entry if a login ends the session that this browser had, so it comes before
+  `login.succeeded` or `login.failed`.
 - `login.failed` has `actor: null`. If the user exists, `target` is the user and the details have
   `username`. Otherwise `target` is `null` and the details are empty, because people sometimes
   type their password into the wrong field.

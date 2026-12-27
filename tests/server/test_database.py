@@ -11,13 +11,13 @@ from home_control_room.server.database import connection_options
 
 
 @pytest.fixture
-def berlin(app, owner, tmp_path):
-    """A connection as in the programs. The server has a time zone with summer time."""
+def berlin(worker_db, owner, tmp_path):
+    """A connection as in the worker. The server has a time zone with summer time."""
     file = tmp_path / "password"
-    file.write_text(app.info.password, encoding="utf-8")
-    database = sql.Identifier(app.info.dbname)
+    file.write_text(worker_db.info.password, encoding="utf-8")
+    database = sql.Identifier(worker_db.info.dbname)
     owner.execute(sql.SQL("ALTER DATABASE {} SET timezone = 'Europe/Berlin'").format(database))
-    parameters = {**app.info.get_parameters(), "options": ""}
+    parameters = {**worker_db.info.get_parameters(), "options": ""}
     options = connection_options({"HCR_DB_PASSWORD_FILE": str(file)}, statement_timeout=7)
     with psycopg.connect(**{**parameters, **options}) as connection:
         yield connection

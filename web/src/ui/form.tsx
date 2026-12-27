@@ -1,8 +1,9 @@
 import type { ComponentChildren, TargetedSubmitEvent } from "preact";
-import { useId, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useRef, useState } from "preact/hooks";
 import { ApiError, type FailureCode } from "../api/client.ts";
 import type { Dictionary } from "../i18n/en.ts";
 import { useLanguage } from "../i18n/index.ts";
+import { breaks } from "../lib/breaks.ts";
 import { checkField, kindOf, LENGTHS } from "../lib/fields.ts";
 
 /** The problem of each field, as a finished text. */
@@ -127,6 +128,8 @@ interface FieldProps {
   label: string;
   name: string;
   type?: "text" | "password";
+  /** Whether a break empties the field. A password always is a secret. */
+  secret?: boolean;
   value: string;
   onValue: (value: string) => void;
   hint?: string;
@@ -137,11 +140,29 @@ interface FieldProps {
   enterkeyhint?: "next" | "go";
 }
 
-export function Field({ label, hint, error, onValue, type = "text", ...input }: FieldProps) {
+export function Field({
+  label,
+  hint,
+  error,
+  onValue,
+  type = "text",
+  secret = type === "password",
+  ...input
+}: FieldProps) {
   const { t } = useLanguage();
   const id = useId();
   const [shown, setShown] = useState(false);
-  const secret = type === "password";
+  const hidden = type === "password" && !shown;
+  const element = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!secret) return;
+    return breaks.subscribe(() => {
+      onValue("");
+      setShown(false);
+      // The browser can have filled the field without telling us.
+      if (element.current) element.current.value = "";
+    });
+  });
   const described = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(" ");
   return (
     <div class="field">
@@ -157,14 +178,15 @@ export function Field({ label, hint, error, onValue, type = "text", ...input }: 
           autoCorrect="off"
           spellcheck={false}
           {...input}
+          ref={element}
           id={id}
           // The types of Preact allow only one fixed type here.
-          type={(secret && shown ? "text" : type) as "text"}
+          type={(hidden ? "password" : "text") as "text"}
           onInput={(event) => onValue(event.currentTarget.value)}
           aria-invalid={error ? "true" : undefined}
           aria-describedby={described || undefined}
         />
-        {secret && (
+        {type === "password" && (
           <button
             type="button"
             class="reveal"

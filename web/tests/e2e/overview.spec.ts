@@ -1,4 +1,4 @@
-import { expect, setVisible, test } from "./fixtures.ts";
+import { expect, NO_CONNECTION, setVisible, test } from "./fixtures.ts";
 
 test("shows every room with its values and its state", async ({ page, openAs }) => {
   await openAs("resident");
@@ -67,7 +67,7 @@ test("says when the connection is gone, and recovers", async ({
   openAs,
   expectProblem,
 }) => {
-  expectProblem(/ERR_CONNECTION_REFUSED/);
+  expectProblem(NO_CONNECTION);
   await page.clock.install();
   await openAs("resident");
   await expect(page.getByText("as of 14:00")).toBeVisible();
@@ -106,8 +106,13 @@ test("tells a problem of the server apart from a missing connection", async ({
   await expect(page.getByText("The control room has a problem.")).toBeVisible();
   await page.reload();
   await expect(page.getByRole("heading", { name: "The control room has a problem" })).toBeVisible();
-  mock.failure = null;
+  // The app also asks by itself, for example when the window gets the focus. So the problem goes on
+  // until the button was used. Otherwise the button can be gone before the click.
+  const asked = page.waitForRequest("**/api/session");
   await page.getByRole("button", { name: "Try again" }).click();
+  await asked;
+  mock.failure = null;
+  await page.clock.runFor(10_000);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("5 rooms need a look");
 });
 

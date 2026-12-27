@@ -1,0 +1,13 @@
+# Added to compose.yaml by deploy/server.sh while it checks a new version or a restored backup. The API
+# and the worker run, but nothing that they would store can get lost if the script then goes back.
+#
+# The proxy does not run then. Only it can reach the API, so nobody can log in. deploy/server.sh only
+# tries for a moment whether it could start.
+
+services:
+  worker:
+    environment:
+      HCR_CLOSED: "yes" # all readings stay in the broker
+  caddy:
+    network_mode: none # so nobody can use it during this moment
+    security_opt: !override [] # Compose 2.26 would lose the empty list of compose.yaml

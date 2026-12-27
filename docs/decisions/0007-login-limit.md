@@ -29,8 +29,9 @@ Such a known browser has its own counter. All others share the old ones.
 
 - **An attack can still lock out new browsers** for as long as it lasts: all of them at the same address,
   and with many addresses in the home network those of one user name. Known browsers are never affected.
-- Until a proxy passes on the real addresses, all browsers have the same one. So 20 wrong passwords
-  still lock every new browser. After this update, each browser is new until its next login.
+- In the demo, all browsers have the same address, because it has no proxy that passes on the real ones
+  ([0010](0010-https.md)). So there, 20 wrong passwords still lock every new browser.
+- After this update, and after a restore, each browser is new until its next login.
 - After a reset, a user has no known browser. During an attack, the login with the temporary password
   must wait.
 - Private windows and deleted cookies make a browser new at each login. Many such logins also push out
@@ -42,5 +43,5 @@ Such a known browser has its own counter. All others share the old ones.
 - Someone with an account can make many known browsers of their own and take all places with the right
   password. Others then get 503 while this lasts. New browsers at the same address are already refused
   if one device floods the server like this. The audit log shows these logins.
-- A home network with IPv6 gives each device very many addresses. So there, only the limits for the
-  user name and for the places really slow down an attacker with many user names.
+- The server listens only on IPv4 ([0010](0010-https.md)). With IPv6, a device can use very many addresses
+  with the same first 64 bits. They would count as one, so all devices of a home would share this limit.

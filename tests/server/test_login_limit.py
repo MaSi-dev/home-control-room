@@ -18,7 +18,6 @@ def open_pool(pool: ConnectionPool):
 
 
 DEVICE, OTHER_DEVICE = b"1" * 32, b"2" * 32
-NO_COOKIES = {"device_token": None, "old_token": None}
 
 
 def attempts(app, count, username="alex", address="192.0.2.1", device=None):
@@ -104,7 +103,7 @@ def test_the_clock_is_set_back(open_pool, add_user, passwords, owner):
     def log_in(password):
         return login.log_in(
             open_pool, passwords, username="alex", password=password,
-            address="192.0.2.1", **NO_COOKIES,
+            address="192.0.2.1", device_token=None,
         )  # fmt: skip
 
     def guess(count):
@@ -129,11 +128,20 @@ def test_the_clock_is_set_back(open_pool, add_user, passwords, owner):
         ("192.0.2.1", "::ffff:192.0.2.1"),
         ("2001:db8::1", "2001:DB8:0::1"),
         ("fe80::1%eth0", "fe80::1%eth1"),
+        ("2001:db8:0:1::1", "2001:db8:0:1:ffff:ffff:ffff:ffff"),  # one home
         ("", "testclient"),
     ],
 )
 def test_the_same_address_in_another_form(app, first, second):
     assert attempts(app, 3, address=first) + attempts(app, 3, address=second) == 5
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("192.0.2.1", "192.0.2.2"), ("2001:db8:0:1::1", "2001:db8:0:2::1")],
+)
+def test_different_addresses(app, first, second):
+    assert attempts(app, 6, address=first) + attempts(app, 6, address=second) == 10
 
 
 def test_old_attempts_are_deleted(app, owner):
@@ -181,7 +189,7 @@ def test_many_attempts_at_the_same_time_get_no_more_tries(
             when_there_is_a_place(
                 lambda: login.log_in(
                     open_pool, passwords, username="alex", password=f"invented {number}",
-                    address="192.0.2.1", device_token=token, old_token=None,
+                    address="192.0.2.1", device_token=token,
                 )
             )  # fmt: skip
         return error.value.code
@@ -219,7 +227,7 @@ def test_right_logins_never_count(open_pool, add_user, passwords, owner):
         when_there_is_a_place(
             lambda: login.log_in(
                 open_pool, passwords, username="alex", password="invented alex word",
-                address="192.0.2.1", **NO_COOKIES,
+                address="192.0.2.1", device_token=None,
             )
         )  # fmt: skip
 
@@ -233,7 +241,7 @@ def test_login_renews_a_hash_with_old_parameters(open_pool, add_user, passwords,
     add_user("alex", "admin")
     before = owner.execute("SELECT password_hash, password_changed_at FROM users").fetchone()
     stronger = Passwords(argon2.PasswordHasher(time_cost=2, memory_cost=8, parallelism=1))
-    options = {"username": "alex", "address": "192.0.2.1"} | NO_COOKIES
+    options = {"username": "alex", "address": "192.0.2.1", "device_token": None}
     with pytest.raises(Refused):
         login.log_in(open_pool, stronger, password="invented wrong", **options)
     after = owner.execute("SELECT password_hash, password_changed_at FROM users").fetchone()

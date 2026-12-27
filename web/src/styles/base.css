@@ -191,7 +191,7 @@ main:focus {
   *,
   *::before,
   *::after {
-    transition-duration: 0.01ms !important;
+    transition: none !important; /* a short duration would start one for every colour */
     animation-duration: 0.01ms !important;
   }
 }

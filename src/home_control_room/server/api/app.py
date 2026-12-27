@@ -21,8 +21,9 @@ from home_control_room.server.api import (
 )
 from home_control_room.server.api.access import Database, only_known_parameters
 from home_control_room.server.api.answers import add_error_handlers
-from home_control_room.server.api.guard import Guard
+from home_control_room.server.api.guard import Guard, LimitBody
 from home_control_room.server.api.models import ErrorBody, Health
+from home_control_room.server.api.new_login import EndOldSession
 from home_control_room.server.api.web_app import WebApp
 from home_control_room.server.passwords import Passwords
 
@@ -99,7 +100,8 @@ def create_api(
 def create_app(
     pool: ConnectionPool, passwords: Passwords, *, origins: Collection[str], **options: object
 ) -> Guard:
-    return Guard(create_api(pool, passwords, **options), origins)
+    api = LimitBody(create_api(pool, passwords, **options))
+    return Guard(EndOldSession(api, pool), origins)
 
 
 async def _clean_up(pool: ConnectionPool, interval: float) -> None:

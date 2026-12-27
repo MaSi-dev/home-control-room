@@ -3,8 +3,9 @@
 :root {
   --menu: calc(4.25rem + env(safe-area-inset-bottom)); /* what the fixed menu covers */
 
-  /* The browser scrolls to the focused element, and it must not stop behind the menu. */
-  scroll-padding-bottom: calc(var(--menu) + 0.5rem);
+  /* The browser scrolls to the focused element, and it must not stop behind the menu. In a field,
+     Safari only looks at the line of text. The rest is for the space below this line. */
+  scroll-padding-bottom: calc(var(--menu) + 1.25rem);
   scroll-padding-top: 0.5rem;
 }
 
@@ -259,6 +260,32 @@ nav a:active .icon {
 
 .gate > .choices {
   width: 15rem;
+}
+
+/* After a break. Invisible things keep their place, so the page does not move. An open dialog needs
+   the rule itself, because the browser makes it visible. */
+.covered,
+.covered dialog {
+  visibility: hidden;
+}
+
+.cover[open] {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 1rem;
+  overflow: auto;
+  border: 0;
+  background: var(--wall);
+  color: var(--ink);
+}
+
+.cover > .gate {
+  min-height: 100%;
 }
 
 .gate-head {

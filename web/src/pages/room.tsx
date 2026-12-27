@@ -65,7 +65,7 @@ export function RoomPage(props: { id: number; range: HistoryRange; admin: boolea
     <>
       {back}
       <header class="page-head">
-        <PageTitle name={name}>{name}</PageTitle>
+        <PageTitle name={t.room.title}>{name}</PageTitle>
         <SensorStatus status={status} old={old} />
       </header>
       {help && !old && <p class={`explain ${status}`}>{help}</p>}

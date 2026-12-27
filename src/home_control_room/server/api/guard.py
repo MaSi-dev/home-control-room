@@ -60,17 +60,11 @@ class Guard:
             await send(message)
 
         problem = self._problem(scope)
-        if problem is None:
-            # Not every endpoint reads the body, and a client does not have to say how large it
-            # is. So it is read here, for all of them.
-            body, lost = await _read(receive)
-            if len(body) > MAX_BODY:
-                problem = _too_large()
         if problem:
             await refusal(problem)(scope, receive, send_with_headers)
             return
         try:
-            await self._app(scope, _again(body, lost, receive), send_with_headers)
+            await self._app(scope, receive, send_with_headers)
         except Exception as error:  # the answer was already sent, in `answers.py`
             _log(error)
 
@@ -85,14 +79,31 @@ class Guard:
             origins = headers.getlist("origin")
             if len(origins) != 1 or origins[0] not in self._origins:
                 return Refused("csrf", "The request comes from another website.")
-        length = headers.get("content-length", "0")
-        if not length.isdecimal() or int(length) > MAX_BODY:
-            return _too_large()
         return None
 
 
-def _too_large() -> Refused:
-    return Refused("bad_request", "The request is too large.")
+class LimitBody:
+    """Refuses large requests. It comes after `EndOldSession`, because this also refuses a login."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        length = Headers(scope=scope).get("content-length", "0")
+        too_large = not length.isdecimal() or int(length) > MAX_BODY
+        if not too_large:
+            # Not every endpoint reads the body, and a client does not have to say how large it
+            # is. So it is read here, for all of them.
+            body, lost = await _read(receive)
+            too_large = len(body) > MAX_BODY
+        if too_large:
+            problem = Refused("bad_request", "The request is too large.")
+            await refusal(problem)(scope, receive, send)
+            return
+        await self._app(scope, _again(body, lost, receive), send)
 
 
 async def _read(receive: Receive) -> tuple[bytes, Message | None]:

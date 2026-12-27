@@ -1,10 +1,11 @@
+import dataclasses
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import psycopg
 import pytest
 
-from home_control_room.server.readings import Reading, Rejection
+from home_control_room.server.readings import Reading, Rejection, WrongTimes
 from home_control_room.server.store import ReadingStore
 
 START = datetime(2030, 1, 1, tzinfo=UTC)
@@ -19,18 +20,28 @@ def count(connection):
 
 
 @pytest.fixture
-def store(app):
-    return ReadingStore(app)
+def store(worker_db):
+    return ReadingStore(worker_db)
 
 
-def test_first_reading_creates_the_room(store, app):
-    store.save([reading(0), reading(0, room="Küche", temperature=-5.3), reading(1)])
-    store.save([reading(2)])
-    assert app.execute("SELECT name FROM rooms ORDER BY id").fetchall() == [
+@pytest.fixture
+def save(store):
+    """Store messages at a time that is later than all of them, or at another one."""
+
+    def save(messages, *, minute=60 * 24 * 7, wrong_times=None):
+        store.save(messages, now=START + timedelta(minutes=minute), wrong_times=wrong_times)
+
+    return save
+
+
+def test_first_reading_creates_the_room(save, worker_db):
+    save([reading(0), reading(0, room="Küche", temperature=-5.3), reading(1)])
+    save([reading(2)])
+    assert worker_db.execute("SELECT name FROM rooms ORDER BY id").fetchall() == [
         ("bedroom",),
         ("Küche",),
     ]
-    rows = app.execute(
+    rows = worker_db.execute(
         "SELECT name, measured_at, temperature, humidity, battery, rssi "
         "FROM readings JOIN rooms ON rooms.id = room_id ORDER BY measured_at, name"
     ).fetchall()
@@ -38,10 +49,12 @@ def test_first_reading_creates_the_room(store, app):
     assert rows[0] == ("Küche", START, Decimal("-5.3"), Decimal("49.9"), 87, -61)
 
 
-def test_same_reading_is_stored_once_and_the_first_one_wins(store, app):
-    store.save([reading(0), reading(0)])
-    store.save([reading(0, temperature=99.0), reading(1)])
-    assert app.execute("SELECT temperature FROM readings ORDER BY measured_at").fetchall() == [
+def test_same_reading_is_stored_once_and_the_first_one_wins(save, worker_db):
+    save([reading(0), reading(0)])
+    save([reading(0, temperature=99.0), reading(1)])
+    assert worker_db.execute(
+        "SELECT temperature FROM readings ORDER BY measured_at"
+    ).fetchall() == [
         (Decimal("20.5"),),
         (Decimal("20.5"),),
     ]
@@ -51,37 +64,108 @@ def last_rejections(connection):
     return dict(connection.execute("SELECT name, last_rejected_at FROM rooms").fetchall())
 
 
-def test_rejection_is_noted_for_its_room(store, app):
+def test_rejection_is_noted_for_its_room(save, worker_db):
     earlier = datetime.now(UTC) - timedelta(days=1)
     later = earlier + timedelta(minutes=5)
-    store.save([reading(0), reading(0, room="attic")])
-    assert last_rejections(app) == {"bedroom": None, "attic": None}
+    save([reading(0), reading(0, room="attic")])
+    assert last_rejections(worker_db) == {"bedroom": None, "attic": None}
     # Together with readings, in the wrong order, and twice.
     messages = [Rejection("bedroom", later), Rejection("bedroom", earlier), reading(1)]
-    store.save(messages)
-    store.save(messages)
-    assert last_rejections(app) == {"bedroom": later, "attic": None}
-    assert count(app) == 3
+    save(messages)
+    save(messages)
+    assert last_rejections(worker_db) == {"bedroom": later, "attic": None}
+    assert count(worker_db) == 3
 
 
-def test_a_rejection_from_a_wrong_clock_does_not_stay(store, app):
-    now = datetime.now(UTC)
-    store.save([Rejection("bedroom", now + timedelta(days=365))])
-    store.save([Rejection("bedroom", now)])
-    assert last_rejections(app) == {"bedroom": now}
+def test_an_older_rejection_never_replaces_a_newer_one(save, worker_db):
+    """Also if the newer one seems to be from the future, because the clock is wrong now."""
+    newer = datetime.now(UTC) + timedelta(days=3)
+    save([Rejection("bedroom", newer)])
+    save([Rejection("bedroom", newer - timedelta(days=3))])
+    assert last_rejections(worker_db) == {"bedroom": newer}
 
 
-def test_rejection_creates_a_room_without_readings(store, app):
-    store.save([Rejection("attic", START)])
-    assert last_rejections(app) == {"attic": START}
-    assert count(app) == 0
+def test_a_real_reading_replaces_a_marked_one_completely(save, worker_db):
+    rows = "SELECT temperature::float8, battery, clock_was_wrong FROM readings ORDER BY room_id"
+    save([reading(0, temperature=1.0), reading(0, room="attic", temperature=2.0)])
+    worker_db.execute("UPDATE readings SET clock_was_wrong = true")
+    real = Reading("bedroom", START, 20.5, 49.9, 50, -61)
+    save([real, reading(1, room="attic")])
+    assert worker_db.execute(rows).fetchall() == [
+        (20.5, 50, False), (2.0, 87, True), (20.5, 87, False),
+    ]  # fmt: skip
+    save([reading(0, temperature=3.0)])  # now the first one wins again
+    assert worker_db.execute(rows).fetchall()[0] == (20.5, 50, False)
 
 
-def test_all_or_nothing(store, app):
+MARKED = "SELECT temperature::float8, clock_was_wrong FROM readings ORDER BY room_id, measured_at"
+
+
+@pytest.mark.parametrize("minute", [-60, 60])
+def test_the_same_message_again_never_removes_the_mark(save, worker_db, minute):
+    """Also if it comes when that time is there. The database rounds the values."""
+    message = reading(0, temperature=20.123)
+    save([message, reading(1)])
+    worker_db.execute("UPDATE readings SET clock_was_wrong = true")
+    save([message, reading(1), message], minute=minute)
+    save([message], minute=minute, wrong_times=WrongTimes(START - timedelta(days=1)))
+    assert worker_db.execute(MARKED).fetchall() == [(20.1, True), (20.5, True)]
+
+
+@pytest.mark.parametrize(
+    "change", [{"temperature": 21.5}, {"humidity": 50.0}, {"battery": 86}, {"rssi": -60}]
+)
+def test_only_a_reading_that_can_be_real_replaces_a_marked_one(save, worker_db, change):
+    save([reading(0)])
+    worker_db.execute("UPDATE readings SET clock_was_wrong = true")
+    other = dataclasses.replace(reading(0), **change)
+    marks = "SELECT clock_was_wrong FROM readings"
+    save([other], minute=-5.01)
+    assert worker_db.execute(marks).fetchall() == [(True,)]
+    save([other], minute=-5)
+    assert worker_db.execute(marks).fetchall() == [(False,)]
+
+
+def test_a_real_reading_also_replaces_one_that_is_not_marked_yet(save, worker_db):
+    """The marking failed, and in the meantime the wrong time has come."""
+    wrong = [reading(minute, room) for room in ("bedroom", "attic") for minute in (3, 7, 8)]
+    save(wrong)
+    ahead = "UPDATE rooms SET humidity_checked_until = %s WHERE name = 'attic'"
+    worker_db.execute(ahead, [START + timedelta(minutes=9)])  # it has seen the wrong time
+    wrong_times = WrongTimes(START)
+    real = [reading(minute, room, 1.0) for room in ("bedroom", "attic") for minute in (3, 7)]
+    save([*real, *wrong], minute=9, wrong_times=wrong_times)
+    save([reading(7, temperature=2.0)], minute=9, wrong_times=wrong_times)  # the first one wins
+    temperatures = [temperature for temperature, _ in worker_db.execute(MARKED)]
+    assert temperatures == [20.5, 1.0, 20.5, 1.0, 1.0, 20.5]
+    assert list(wrong_times.readings.values()) == real[1:]  # and not what was there before
+
+
+def test_what_was_stored_is_remembered_also_if_nobody_knows_whether_it_was(save, worker_db):
+    wrong_times = WrongTimes(START)
+    save([reading(7)])
+    refused = Reading("bedroom", START, 20.5, 101.0, 87, -61)
+    messages = [reading(7, temperature=1.0), Rejection("bedroom", START)]
+    with pytest.raises(psycopg.errors.CheckViolation):  # nothing is stored
+        save([*messages, refused], wrong_times=wrong_times)
+    assert worker_db.execute(MARKED).fetchall() == [(20.5, False)]
+    save(messages, wrong_times=wrong_times)
+    assert worker_db.execute(MARKED).fetchall() == [(1.0, False)]
+    assert list(wrong_times.readings.values()) == messages[:1]
+    assert wrong_times.rejections == {"bedroom": START}
+
+
+def test_rejection_creates_a_room_without_readings(save, worker_db):
+    save([Rejection("attic", START)])
+    assert last_rejections(worker_db) == {"attic": START}
+    assert count(worker_db) == 0
+
+
+def test_all_or_nothing(save, worker_db):
     with pytest.raises(psycopg.errors.CheckViolation):
-        store.save([reading(0), Reading("bedroom", START, 20.5, 101.0, 87, -61)])
-    assert count(app) == 0
-    assert app.execute("SELECT count(*) FROM rooms").fetchone() == (0,)
+        save([reading(0), Reading("bedroom", START, 20.5, 101.0, 87, -61)])
+    assert count(worker_db) == 0
+    assert worker_db.execute("SELECT count(*) FROM rooms").fetchone() == (0,)
 
 
 @pytest.mark.parametrize(
@@ -95,30 +179,32 @@ def test_all_or_nothing(store, app):
         Reading("a\0b", START, 20, 50, 50, -60),
     ],
 )
-def test_bad_values_give_errors_that_the_worker_does_not_repeat(store, bad):
+def test_bad_values_give_errors_that_the_worker_does_not_repeat(store, save, bad):
     with pytest.raises((psycopg.DataError, psycopg.IntegrityError)):
-        store.save([bad])
+        save([bad])
     store.check()  # the connection still works
 
 
-def test_old_readings_are_deleted_in_batches(store, app):
-    store.save([reading(minute, room) for minute in range(10) for room in ("bedroom", "attic")])
-    app.execute("UPDATE rooms SET humidity_checked_until = %s", [START + timedelta(minutes=9)])
+def test_old_readings_are_deleted_in_batches(store, save, worker_db):
+    save([reading(minute, room) for minute in range(10) for room in ("bedroom", "attic")])
+    worker_db.execute(
+        "UPDATE rooms SET humidity_checked_until = %s", [START + timedelta(minutes=9)]
+    )
     limit = START + timedelta(minutes=5)
     numbers = []
     while deleted := store.delete_older_than(limit, batch=2):
         numbers.append(deleted)
     assert numbers == [4, 4, 2]  # two per room, and one per room at the end
-    assert count(app) == 10
-    assert app.execute("SELECT min(measured_at) FROM readings").fetchone() == (limit,)
+    assert count(worker_db) == 10
+    assert worker_db.execute("SELECT min(measured_at) FROM readings").fetchone() == (limit,)
 
 
-def test_readings_that_were_not_checked_are_not_deleted(store, app):
+def test_readings_that_were_not_checked_are_not_deleted(store, save, worker_db):
     limit = START + timedelta(days=1)
     minutes = [0, 1, 24 * 60 + 200]
     for room, checked in (("done", 24 * 60 + 200), ("behind", 1), ("silent", 2000)):
-        store.save([reading(minute, room) for minute in minutes])
-        app.execute(
+        save([reading(minute, room) for minute in minutes])
+        worker_db.execute(
             "UPDATE rooms SET humidity_checked_until = %s WHERE name = %s",
             [START + timedelta(minutes=checked), room],
         )
@@ -126,18 +212,18 @@ def test_readings_that_were_not_checked_are_not_deleted(store, app):
     assert store.delete_older_than(limit) == 0
     rooms = "SELECT name, count(*) FROM readings JOIN rooms ON rooms.id = room_id GROUP BY name"
     # The last reading of `behind` can belong to a series that began before the limit.
-    assert dict(app.execute(rooms).fetchall()) == {"done": 1, "behind": 3, "silent": 1}
+    assert dict(worker_db.execute(rooms).fetchall()) == {"done": 1, "behind": 3, "silent": 1}
     assert store.rooms_behind(limit) == 1
-    app.execute("UPDATE rooms SET humidity_checked_until = %s", [limit + timedelta(days=1)])
+    worker_db.execute("UPDATE rooms SET humidity_checked_until = %s", [limit + timedelta(days=1)])
     assert store.rooms_behind(limit) == 0
     assert store.delete_older_than(limit) == 2
 
 
-def test_deleting_uses_the_primary_key(store, owner):
+def test_deleting_uses_the_primary_key(save, owner):
     """Without it, each batch would read the whole table."""
     from home_control_room.server import store as store_module
 
-    store.save([reading(minute) for minute in range(3000)])
+    save([reading(minute) for minute in range(3000)])
     owner.execute("ANALYZE")
     plan = owner.execute(
         "EXPLAIN " + store_module._DELETE_OLD,
@@ -146,27 +232,3 @@ def test_deleting_uses_the_primary_key(store, owner):
     text = "\n".join(line for (line,) in plan)
     assert "readings_pkey" in text
     assert "Seq Scan on readings" not in text
-
-
-@pytest.mark.parametrize(
-    "statement",
-    [
-        "CREATE TABLE extra (id integer)",
-        "CREATE TABLE public.extra (id integer)",
-        "CREATE SCHEMA extra",
-        "ALTER TABLE readings ADD COLUMN extra integer",
-        "DROP TABLE readings",
-        "TRUNCATE readings",
-        "UPDATE readings SET temperature = 0",
-        "DELETE FROM rooms",
-        "UPDATE rooms SET name = 'other'",
-        "UPDATE rooms SET created_at = now()",
-        "SELECT * FROM schema_migrations",
-        "DELETE FROM schema_migrations",
-        "CREATE ROLE extra",
-        "ALTER ROLE hcr_app SUPERUSER",
-    ],
-)
-def test_programs_may_not_do_more_than_they_need(store, app, statement):
-    with pytest.raises(psycopg.errors.InsufficientPrivilege):
-        app.execute(statement)

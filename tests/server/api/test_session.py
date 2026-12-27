@@ -1,11 +1,14 @@
 import hashlib
 import json
 import re
+from unittest.mock import Mock
 
 import argon2
+import psycopg
 import pytest
 from support.browser import Browser, password_of, problem
 
+from home_control_room.server import login
 from home_control_room.server.api.access import COOKIE, DEVICE_COOKIE
 
 
@@ -115,13 +118,116 @@ def test_headers_cannot_change_the_address_of_the_client(browser):
     assert problem(browser.try_login("somebody")) == (429, "too_many_attempts")
 
 
+def guess(browser, count, address=None):
+    """Try wrong passwords for different names, and return the last status."""
+    headers = {"X-Forwarded-For": address} if address else {}
+    for number in range(count):
+        body = {"username": f"nobody{number}", "password": "invented but wrong"}
+        status = browser.post("/api/session", body, headers=headers).status_code
+    return status
+
+
+def test_the_proxy_says_the_address_of_the_client(api, add_user):
+    """A connection through the Unix socket has no address of its own."""
+    add_user("alex", "admin")
+    proxy = Browser(api, address=None)
+    assert guess(proxy, 20, "192.0.2.7") == 401
+    assert guess(proxy, 1, "192.0.2.7") == 429
+    # This device cannot block the others.
+    body = {"username": "alex", "password": password_of("alex")}
+    answer = proxy.post("/api/session", body, headers={"X-Forwarded-For": "192.0.2.8"})
+    assert answer.status_code == 200
+
+
+def test_without_a_clear_address_all_clients_share_one_counter(api):
+    proxy = Browser(api, address=None)
+    assert guess(proxy, 10) == 401
+    assert guess(proxy, 10, "192.0.2.1, 192.0.2.2") == 401
+    assert guess(proxy, 1, "not an address") == 429
+    assert guess(proxy, 1) == 429
+
+
 def test_a_new_login_replaces_the_session_of_this_browser(api, admin, owner):
     first = token_of(admin)
     other = Browser(api).log_in("alex")
-    admin.log_in("alex")
+    answer = admin.try_login("alex")
+    names = [one.partition("=")[0] for one in answer.headers.get_list("set-cookie")]
+    assert names == [COOKIE, DEVICE_COOKIE]  # so the old session is not deleted there
     assert token_of(admin) != first
     assert owner.execute("SELECT count(*) FROM sessions").fetchone() == (2,)
     assert other.get("/api/session").status_code == 200
+
+
+def log_in_after(browser, api, body, *, status, code, **options):
+    """Alex is logged in and somebody else tries to log in. Then nobody is logged in."""
+    cookie = f"{COOKIE}={token_of(browser)}"
+    answer = browser.post("/api/session", body, **options)
+    assert problem(answer) == (status, code)
+    assert re.search(rf'^{COOKIE}="?"?;.*Max-Age=0', answer.headers["set-cookie"])
+    assert "Secure" in answer.headers["set-cookie"]  # or the browser ignores it
+    assert token_of(browser) is None
+    old = Browser(api).get("/api/session", headers={"Cookie": cookie})
+    assert problem(old) == (401, "not_logged_in")
+
+
+@pytest.mark.parametrize(
+    ("username", "password", "status", "code"),
+    [
+        ("sam", "invented but wrong", 401, "wrong_login"),
+        ("alex", "invented but wrong", 401, "wrong_login"),  # also the same person
+        ("nobody", "invented but wrong", 401, "wrong_login"),
+        ("sam", "x" * 1001, 422, "invalid"),
+    ],
+)
+def test_a_login_that_fails_ends_the_session(
+    api, admin, resident, owner, username, password, status, code
+):
+    (last,) = owner.execute("SELECT max(id) FROM audit_log").fetchone()
+    body = {"username": username, "password": password}
+    log_in_after(admin, api, body, status=status, code=code)
+    assert resident.get("/api/session").status_code == 200  # only the one of this browser
+    entries = owner.execute(
+        "SELECT actor_id, action FROM audit_log WHERE id > %s ORDER BY id", [last]
+    ).fetchall()
+    assert entries == [(1, "logout"), (None, "login.failed")][: 1 if status == 422 else 2]
+
+
+def test_a_login_that_is_not_checked_ends_the_session(api, admin, monkeypatch):
+    log_in_after(admin, api, None, status=400, code="bad_request")
+    admin.log_in("alex")
+    large = {"username": "sam", "password": "x" * 65_536}
+    log_in_after(admin, api, large, status=400, code="bad_request")
+    admin.log_in("alex")
+    for _ in range(5):
+        Browser(api).try_login("sam")
+    log_in_after(
+        admin, api, {"username": "sam", "password": "x"}, status=429, code="too_many_attempts"
+    )
+    admin.log_in("alex")
+
+    for error, status in ((psycopg.OperationalError, 503), (ValueError, 500)):
+        with monkeypatch.context() as patch:
+            patch.setattr(login, "_check", Mock(side_effect=error))
+            log_in_after(
+                admin, api, {"username": "x", "password": "x"}, status=status, code="unavailable"
+            )
+        admin.log_in("alex")
+
+
+@pytest.mark.parametrize(("error", "status"), [(psycopg.OperationalError, 503), (ValueError, 500)])
+def test_a_login_that_cannot_end_the_session_removes_the_cookie(admin, monkeypatch, error, status):
+    monkeypatch.setattr(login, "end_session", Mock(side_effect=error))
+    answer = admin.try_login("alex")
+    assert problem(answer) == (status, "unavailable")
+    assert token_of(admin) is None
+
+
+def test_other_websites_cannot_end_a_session(admin):
+    body = {"username": "alex", "password": "invented but wrong"}
+    answer = admin.post("/api/session", body, headers={"Origin": "https://other.example"})
+    assert problem(answer) == (403, "csrf")
+    assert "set-cookie" not in answer.headers
+    assert admin.get("/api/session").status_code == 200
 
 
 def test_logout_ends_the_session_on_the_server(api, admin):

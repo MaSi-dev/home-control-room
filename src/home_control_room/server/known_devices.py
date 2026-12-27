@@ -24,7 +24,7 @@ def find(connection: psycopg.Connection, token: str | None, user_id: int | None)
     token_hash = hash_of(token or "")
     known = connection.execute(
         "SELECT FROM known_devices WHERE token_hash = %s AND user_id = %s "
-        "AND NOT forgotten AND last_login_at > now() - %s",
+        "AND NOT forgotten AND last_login_at > statement_timestamp() - %s",
         [token_hash, user_id or 0, MAX_AGE],
     ).fetchone()
     return None if known is None else token_hash
@@ -67,10 +67,10 @@ def delete_expired(connection: psycopg.Connection) -> None:
         sessions.lock(connection)  # a login at this moment can make the token valid again
         connection.execute(
             "DELETE FROM known_devices AS one "
-            "WHERE NOT forgotten AND last_login_at <= now() - %(age)s "
+            "WHERE NOT forgotten AND last_login_at <= statement_timestamp() - %(age)s "
             "OR forgotten AND NOT EXISTS ("
             "SELECT FROM known_devices WHERE token_hash = one.token_hash "
-            "AND NOT forgotten AND last_login_at > now() - %(age)s)",
+            "AND NOT forgotten AND last_login_at > statement_timestamp() - %(age)s)",
             {"age": MAX_AGE},
         )
 
@@ -81,7 +81,8 @@ def _may_keep(connection: psycopg.Connection, user_id: int, token: str) -> bool:
     Nobody else may choose a token.
     """
     (is_ours, was_forgotten) = connection.execute(
-        "SELECT coalesce(bool_or(NOT forgotten AND last_login_at > now() - %s), false), "
+        "SELECT coalesce(bool_or("
+        "NOT forgotten AND last_login_at > statement_timestamp() - %s), false), "
         "coalesce(bool_or(forgotten AND user_id = %s), false) "
         "FROM known_devices WHERE token_hash = %s",
         [MAX_AGE, user_id, hash_of(token)],
