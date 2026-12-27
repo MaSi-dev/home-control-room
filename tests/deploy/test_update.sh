@@ -332,10 +332,10 @@ test_files_and_states_of_the_user() {
     local name file
     mkdir -p "$CHECKOUT/data/tmp"
     cp "$BACKUPS/first.tar.gz" "$CHECKOUT/data/tmp/mine.tar.gz"
-    add_room later
+    add_room third
     expect "a restore from the folder of the script" \
         quietly script restore "$CHECKOUT/data/tmp/mine.tar.gz" --yes
-    refuse "the data is from the backup" has_room later
+    refuse "the data is from the backup" has_room third
     expect "the file is still there" cmp "$BACKUPS/first.tar.gz" "$CHECKOUT/data/tmp/mine.tar.gz"
     for name in 20300101-000000.tar.gz.unfinished.ABCdef restore.ABCdef; do
         file=$WORK/$name
