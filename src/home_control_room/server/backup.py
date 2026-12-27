@@ -73,7 +73,10 @@ COLUMNS = {
             "humidity_minutes smallint",
             "humidity_checked_until timestamp with time zone",
         ],
-        6: ["humidity_reset_at", "humidity_paused_until"],
+        6: [
+            "humidity_reset_at timestamp with time zone",
+            "humidity_paused_until timestamp with time zone",
+        ],
     },
     "users": {
         2: [
@@ -115,7 +118,7 @@ COLUMNS = {
             "minutes smallint",
             "highest_humidity numeric(4,1)",
         ],
-        6: ["reopened_at", "counts_from"],
+        6: ["reopened_at timestamp with time zone", "counts_from timestamp with time zone"],
     },
     "ticket_history": {
         4: [
