@@ -25,6 +25,7 @@ ALLOWED = frozenset({("GET", ROOMS), ("GET", DEVICES), ("GET", SERVICES), ("POST
 SUBSCRIBE, POLL, UNSUBSCRIBE = "RE/subscribe", "RE/longPoll", "RE/unsubscribe"
 ALLOWED_CALLS = frozenset({SUBSCRIBE, POLL, UNSUBSCRIBE})
 
+# Not the newest version, because an older controller could refuse it, see decision 0012.
 HEADERS = {"api-version": "3.2"}
 TIMEOUT = 20.0  # seconds
 POLL_TIME = 30  # seconds; the controller then answers without news

@@ -173,8 +173,10 @@ them.
   `null` if no thermostat has reported it.
 - `status` is `silent` if `measured_at` is 10 minutes old or older. Otherwise it is `ok`.
 - Values with a time in the future, from a clock that was wrong, are never here.
-- A room can have only heating. Then it has the `status` `no_data` and `latest` is `null`.
 - The heating never opens a ticket and does not change `climate`.
+- A room can have only heating. Then it has the `status` `no_data` and `latest` is `null`. When its last
+  heating value is older than 7 days, `GET /api/rooms` no longer returns this room, until there is a new
+  value. All other paths still know it. A room that ever had a sensor always stays.
 
 `GET /api/rooms/{id}/history?range=24h|7d|30d`:
 

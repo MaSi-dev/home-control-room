@@ -77,7 +77,7 @@ needs this humidity, if it stays the same for the whole day:
 | Hours without a reading are not counted as dry. The web app says how many hours are known, unless the risk is high | They may have been damp | To raise the risk for them |
 | The 24 hours end now, at the time of the database. A reading from the next 5 minutes can be shown as the latest one, but does not count here | It says nothing about the past, and must not make a silent sensor look current | |
 | No risk while the sensor is silent or suspicious | It would look as if it were from now. The state of the sensor is what matters then | The last known one |
-| In the web app it never has the colour of a warning. "All rooms are fine" needs a known low risk in every room. Otherwise the headline is "Nothing urgent" | It is an estimate, and in summer too high. But without a low risk, nobody knows that all is fine | An alarm |
+| In the web app it never has the colour of a warning. "All rooms are fine" needs a known low risk in every room. Otherwise the headline is "Nothing urgent". The same is true while the heating of a room [reports nothing](0012-bosch.md) | It is an estimate, and in summer too high. But without a low risk, nobody knows that all is fine | An alarm |
 | With an open ticket or too humid air, a low risk does not say "nothing to do". It explains that the risk is about the last 24 hours, and tickets are about the last minutes | Both can be right | |
 | No ticket, no entry in the audit log | Ordered | |
 | The advice says when airing helps, and not that it helps now | Nobody measures the air outside | "Open the window now" |
