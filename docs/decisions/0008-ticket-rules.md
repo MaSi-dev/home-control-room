@@ -66,6 +66,9 @@ time of 60 minutes for the bathroom, the ten minutes with a wide open window do 
   and a half late. An open ticket can also close that late.
 - After the clock was set back, old and new readings of the next hour have the same times. A high value
   from this time can be missing in the highest humidity of a ticket.
+- If the check cannot begin again at once, for example because the database is busy, the worker tries it
+  each minute and remembers the highest humidity until then. If the worker is stopped in this minute, it
+  forgets it.
 - If the old readings with a wrong time cannot be marked at once, for example because the database is busy,
   a few of them can count in the first 5 minutes after this hour. The worker tries it again each minute.
 - If a ticket stays open for longer than the readings are kept, a high value from the deleted readings

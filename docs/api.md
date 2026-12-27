@@ -279,7 +279,7 @@ to choose an assignee.
   same. After a reopening, it is calculated again from the first opening on, so also with the time in
   which the ticket was closed. If a ticket stays open for longer than the readings are kept, a high
   value from the deleted ones is lost, except those that opened it. After somebody has set
-  the clock, the highest value until then stays, and new ones count as soon as their times are later
+  the clock, the highest value until then still counts, and new ones count as soon as their times are later
   than those of the old readings. Readings that are marked as wrong do not count, except those that
   opened the ticket.
 - Numbers go up, but some can be missing.

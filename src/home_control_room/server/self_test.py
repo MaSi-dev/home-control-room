@@ -34,8 +34,8 @@ _READ_READINGS = (
 )
 _READ_TICKETS = (
     "SELECT id, number, room_id, status, priority, assignee_id, opened_at, closed_at, version,"
-    " open_above, close_below, minutes, highest_humidity, reopened_at, counts_from"
-    " FROM tickets LIMIT 1"
+    " open_above, close_below, minutes, highest_humidity, reopened_at, counts_from,"
+    " highest_before FROM tickets LIMIT 1"
 )
 
 # A program that needs a new right gets a statement here. A test compares them with the rights.
@@ -87,7 +87,7 @@ PROGRAMS = {
         "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes,"
         " highest_humidity) SELECT id, now(), now(), 65, 60, 30, 70 FROM rooms WHERE false",
         "UPDATE tickets SET highest_humidity = 71, status = 'closed', closed_at = now(),"
-        " counts_from = now(), version = 2 WHERE false",
+        " counts_from = now(), highest_before = 71, version = 2 WHERE false",
         "INSERT INTO ticket_history (ticket_id, time, kind, changes)"
         " SELECT id, now(), 'opened', '{}' FROM tickets WHERE false",
         "INSERT INTO audit_log (time, action, target, details)"

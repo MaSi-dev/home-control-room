@@ -118,7 +118,11 @@ COLUMNS = {
             "minutes smallint",
             "highest_humidity numeric(4,1)",
         ],
-        6: ["reopened_at timestamp with time zone", "counts_from timestamp with time zone"],
+        6: [
+            "reopened_at timestamp with time zone",
+            "counts_from timestamp with time zone",
+            "highest_before numeric(4,1)",
+        ],
     },
     "ticket_history": {
         4: [
