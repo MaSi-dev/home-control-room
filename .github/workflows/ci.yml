@@ -106,6 +106,16 @@ jobs:
         run: npm run build
       - name: Test in the browser
         run: npm run test:e2e
+      # Shows each step and each request of a failed test. Here all data is invented. The tests below
+      # use a real password, so they must never do this.
+      - name: Keep what happened in a failed test
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failed-web-tests
+          path: web/test-results
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Start the demo of the server
         run: ../deploy/server.sh demo --quiet-logins # this log is public
       - name: Test the web app with the real server
