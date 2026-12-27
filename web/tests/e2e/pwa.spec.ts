@@ -1,6 +1,8 @@
 import type { Page } from "@playwright/test";
 import type { AppServer } from "../../mock/server.ts";
-import { expect, setVisible, test } from "./fixtures.ts";
+import { expect, NO_CONNECTION, setVisible, test } from "./fixtures.ts";
+
+test.use({ serviceWorkers: "allow" });
 
 test.use({ serviceWorkers: "allow" });
 
@@ -27,7 +29,7 @@ function publishNewVersion(server: AppServer) {
 
 const isNew = (page: Page) => expect(page.locator("html")).toHaveAttribute("data-version", "new");
 
-test("the app can be installed", async ({ page, server, mock }) => {
+test("the app can be installed", async ({ page, server, mock, browserName }) => {
   expect(mock.requests).toEqual([]);
   await page.goto("/");
   const manifest = JSON.parse(server.files.get("/manifest.webmanifest")?.toString() ?? "");
@@ -38,6 +40,7 @@ test("the app can be installed", async ({ page, server, mock }) => {
     expect(`${file.readUInt32BE(16)}x${file.readUInt32BE(20)}`).toBe(icon.sizes);
   }
   expect(manifest.icons.some((one: { purpose?: string }) => one.purpose === "maskable")).toBe(true);
+  if (browserName !== "chromium") return; // the others do not say what they think about it
   const session = await page.context().newCDPSession(page);
   const { installabilityErrors } = await session.send("Page.getInstallabilityErrors");
   // Test windows are like private windows. Everything else must be fine.
@@ -50,7 +53,9 @@ test("without a connection the app opens and says so, then recovers", async ({
   openAs,
   expectProblem,
 }) => {
-  expectProblem(/ERR_CONNECTION_REFUSED|Failed to update a ServiceWorker/);
+  test.setTimeout(30_000);
+  expectProblem(NO_CONNECTION);
+  expectProblem(/Failed to update a ServiceWorker/);
   await openAs("resident", "/#/rooms/3");
   await expect(page.getByRole("slider", { name: "Humidity" })).toBeVisible();
   await installed(page);
@@ -58,9 +63,14 @@ test("without a connection the app opens and says so, then recovers", async ({
   await page.reload();
   await expect(page.getByRole("heading", { name: "No connection" })).toBeVisible();
   await expect(page.getByText("Bathroom")).toHaveCount(0);
-  await server.start();
+  // Before the server is back. Otherwise the app can recover by itself before the click.
+  const asked = page.waitForRequest("**/api/session");
   await page.getByRole("button", { name: "Try again" }).click();
-  await expect(page.getByRole("heading", { name: "Bathroom", level: 1 })).toBeVisible();
+  await asked;
+  await server.start();
+  await expect(page.getByRole("heading", { name: "Bathroom", level: 1 })).toBeVisible({
+    timeout: 15_000, // it asks again every 10 seconds
+  });
 });
 
 test("nothing from the API is ever stored on the device", async ({ page, openAs }) => {

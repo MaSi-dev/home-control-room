@@ -1,5 +1,6 @@
 # shellcheck shell=bash disable=SC2034 # the tests use the variables
-# What the tests of the server have in common. test_server.sh and test_update.sh load this file.
+# What the tests of the server have in common. test_server.sh, test_https.sh and test_update.sh
+# load this file.
 
 [[ ${THROWAWAY_SYSTEM:-} == yes ]] || {
     echo "This test changes the system. Set THROWAWAY_SYSTEM=yes only on a test machine." >&2
@@ -46,6 +47,7 @@ PROJECT=home-control-room # the other one is hcr-demo
 script() { "$CHECKOUT/deploy/server.sh" "$@"; }
 # The demo runs at the same time, so each project has its own file.
 output() { echo "$WORK/output-$PROJECT"; }
+says() { grep -qF -- "$1" "$(output)"; }
 quietly() {
     local result=0
     "$@" >"$(output)" 2>&1 || result=$?
@@ -94,15 +96,36 @@ reading() {
 stored() { # stored ROOM COUNT
     [[ $(query "SELECT count(*) FROM readings JOIN rooms ON rooms.id = room_id WHERE name = '$1'") == "$2" ]]
 }
+# The folder with the certificate authority of the installed version.
+authority() { sed -n 's/^HCR_AUTHORITY=//p' "$CHECKOUT/data/installed/.env" | tail -n 1; }
 # api ADDRESS METHOD PATH [COOKIE [BODY]]   prints the status, and the cookie of a login
-# HOST_NAME can be another name than the one of the address.
+# An address with a port has no HTTPS. Without a port, it is the real server, and only its own
+# certificate authority is trusted. More settings:
+#   HOST_NAME   another name in the request than in the certificate
+#   NETWORK     a network namespace, CLIENT an address in it, SERVER the address of the server there
+#   HEADERS     more headers, as JSON
+ADDRESS=$(uname -n | cut -d. -f1).local
 api() {
-    python3 - "$@" <<'PYTHON'
-import http.client, os, sys
+    local authority=$WORK/authority.crt from=()
+    # shellcheck disable=SC2024 # the file belongs to the user
+    [[ $1 == *:* ]] || sudo cat "$(authority)/root.crt" >"$authority"
+    [[ -z ${NETWORK:-} ]] || from=(sudo ip netns exec "$NETWORK")
+    "${from[@]}" env HOST_NAME="${HOST_NAME:-$1}" CLIENT="${CLIENT:-}" HEADERS="${HEADERS:-}" \
+        SERVER="${SERVER:-127.0.0.1}" python3 - "$authority" "$@" <<'PYTHON'
+import http.client, json, os, socket, ssl, sys
 
-address, method, path, cookie, body = [*sys.argv[1:], "", ""][:5]
-connection = http.client.HTTPConnection(address.replace("localhost", "127.0.0.1"), timeout=20)
-headers = {"Host": os.environ.get("HOST_NAME", address), "Origin": f"http://{address}", "Content-Type": "application/json"}
+authority, address, method, path, cookie, body = [*sys.argv[1:], "", ""][:6]
+name, _, port = address.partition(":")
+scheme = "http" if port else "https"
+connection = http.client.HTTPConnection(address, timeout=20)
+connection.sock = socket.create_connection(
+    (os.environ["SERVER"], int(port or 443)), 20, source_address=(os.environ["CLIENT"], 0)
+)
+if not port:
+    context = ssl.create_default_context(cafile=authority)
+    connection.sock = context.wrap_socket(connection.sock, server_hostname=name)
+headers = {"Host": os.environ["HOST_NAME"], "Origin": f"{scheme}://{address}", "Content-Type": "application/json"}
+headers |= json.loads(os.environ["HEADERS"] or "{}")
 if cookie:
     headers["Cookie"] = cookie
 connection.request(method, path, body or None, headers)
@@ -139,3 +162,55 @@ stop_busy() {
     query "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE wait_event = 'PgSleep'" \
         >/dev/null
 }
+
+# --- Interruptions ---
+
+# Commands that write down each call, and do something right before one of them: end server.sh, or run
+# a command of the test. TERM is like Ctrl+C or a lost connection: the script can still clean up. KILL
+# is like a power failure for the script, but the containers go on.
+install_interrupter() {
+    mkdir "$WORK/bin"
+    local tool
+    for tool in docker mv; do
+        cat >"$WORK/bin/$tool" <<TEXT
+#!/bin/bash
+call="$tool \$*"
+if (exec 4<>/dev/tcp/127.0.0.1/443) 2>/dev/null; then web=open; else web=closed; fi
+echo "\$web \$call" >>$WORK/calls
+if [[ -n \${BEFORE:-} && \$call == *\$BEFORE* && ! -e $WORK/stopped ]]; then
+    touch $WORK/stopped
+    if [[ \$ACTION == KILL || \$ACTION == TERM ]]; then
+        pkill -"\$ACTION" -f "$CHECKOUT/deploy/server.sh"
+        exit 1
+    fi
+    bash -c "\$ACTION" >/dev/null 2>&1
+fi
+if [[ -e $WORK/fails && \$call == *\$(<$WORK/fails)* ]]; then exit 1; fi
+exec $([[ $tool == docker ]] && echo "${DOCKER[*]/#docker//usr/bin/docker}" || echo "/usr/bin/$tool") "\$@"
+TEXT
+        chmod +x "$WORK/bin/$tool"
+    done
+}
+# before STEP ACTION COMMAND...   run a command of server.sh, and ACTION right before this step
+before() {
+    rm -f "$WORK/stopped" "$WORK/calls"
+    quietly env PATH="$WORK/bin:$PATH" BEFORE="$1" ACTION="$2" "$CHECKOUT/deploy/server.sh" "${@:3}"
+}
+# interrupted SIGNAL STEP COMMAND...   run a command of server.sh until this step
+interrupted() {
+    refuse "$1 before '$2' ends the command" before "$2" "$1" "${@:3}"
+    expect "SIG$1 before: $2" test -e "$WORK/stopped"
+    wait_for 60 flock --nonblock /etc true || failed "something of the command is still running"
+}
+# Whether the port was open at a call from the first one with BEGIN until the next one with END.
+was_open_between() { # was_open_between BEGIN END
+    awk -v begin="$1" -v end="$2" '
+        inside && index($0, end) { found = 1; exit }
+        index($0, begin) { inside = 1 }
+        inside && /^open/ { open = 1 }
+        END { if (!found) print "no such calls"; else if (open) print "open" }' "$WORK/calls" | grep .
+}
+
+# The last steps of server.sh. The version is final with COMMIT.
+COMMIT="mv -T $CHECKOUT/data/installed.new"
+OPEN="--no-deps api worker caddy"

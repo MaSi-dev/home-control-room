@@ -32,7 +32,7 @@ jobs:
       - name: Check formatting
         run: uv run --locked ruff format --check .
       - name: Check the shell scripts
-        run: shellcheck deploy/*.sh deploy/mosquitto/*.sh tests/deploy/*.sh
+        run: shellcheck deploy/*.sh deploy/mosquitto/*.sh deploy/caddy/*.sh tests/deploy/*.sh
 
   test:
     name: Python tests (${{ matrix.part }})
@@ -93,15 +93,20 @@ jobs:
       matrix:
         test:
           - test_server.sh
+          - test_https.sh network
+          - test_https.sh authority
+          - test_browsers.sh
           - test_update.sh updates
           - test_update.sh restores
           - test_update.sh interruptions
+          - test_update.sh old-port
     runs-on: ubuntu-24.04-arm # the same processor type as the Pi
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # one part installs an old version
       - name: Install, break, update, save, restore and uninstall the server
         run: tests/deploy/in_throwaway_system.sh ${{ matrix.test }}
 
@@ -152,6 +157,36 @@ jobs:
         env:
           HCR_BASE_URL: http://127.0.0.1:8081
           HCR_USERNAME: alex
+
+  browsers:
+    name: Web app in ${{ matrix.browser }} (${{ matrix.part }} of 2)
+    strategy:
+      fail-fast: false # one failure must not hide the others
+      matrix:
+        browser: [webkit, firefox] # the job above uses Chrome
+        part: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Build
+        run: npm run build
+      - name: Install the browser
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Test in the browser
+        # Without a graphics card, these browsers need much computing time. With four at once, a click
+        # sometimes took more than four seconds.
+        run: npm run test:${{ matrix.browser }} -- --workers=2 --shard=${{ matrix.part }}/2
 
   privacy:
     name: Search for private data
