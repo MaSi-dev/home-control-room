@@ -1,6 +1,6 @@
 # Status
 
-As of 2026-12-26. The parts A to G of the day are built and tested, with **simulated data only**. They are in
+As of 2026-12-27. The parts A to G of the day are built and tested, with **simulated data only**. They are in
 the pull requests below. Nothing was tested on a real Pi, with real sensors or with real devices yet, and the
 Product Owner has not accepted anything yet.
 
@@ -18,7 +18,18 @@ Product Owner has not accepted anything yet.
 | All together | [#19](https://github.com/MaSi-dev/home-control-room/pull/19) | Joins the parts, README, roadmap and this page |
 
 They build on each other in this order: #12, #13, #14, #15, #17, #18, with #16 on #13. #19 contains all of
-them except #10 and #11. The state of the checks and of the reviews is in each pull request.
+them except #10 and #11. **None of them is merged into `develop` yet**, because the others build on #12 and #13.
+
+## Reviews
+
+A second AI model reviewed the parts and checked the fixes at most twice, as ordered.
+
+| Pull request | State |
+|---|---|
+| #15, #18 | Accepted |
+| #17 | The second check is still to come |
+| #10, #11, #12, #13, #14 | Drafts. All findings are fixed, but the last fixes were not checked again |
+| #13, #16 | The security part has no complete independent review, see [below](#not-tested) |
 
 The [parts of the night before](https://github.com/MaSi-dev/home-control-room/pulls?q=is%3Apr+is%3Amerged) are
 merged into `develop`. **Nothing of them is in `main`.**
