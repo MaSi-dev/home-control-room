@@ -569,6 +569,10 @@ Then, on the Pi:
 5. Choose a room and a name for each light. Use the same names of rooms as for the sensors, so that the web app
    shows everything of a room together. A minus sign as the room leaves a light out.
 
+   The number next to each name tells two lights apart that have the same name in the IKEA app. To find out which
+   one is which, stop with Ctrl+C, rename one in the app for a moment, and run the command again. Then
+   keep the pairing.
+
 If the gateway does not accept the code, check it: upper and lower case matter. If there is no answer, check the
 address, and restart the gateway.
 
@@ -585,6 +589,8 @@ the web app does not show it as if it were true.
 
 The gateway is said to forget a key that was not used for about 6 weeks. If the web app shows only old states,
 look at the messages of the program. If they say so, run `pair-ikea` again and do not keep the pairing.
+After a new pairing, no light is shown until you have chosen all of them again. The names from before are only
+suggestions. Check each one, because a gateway that was reset can give its numbers to other lights.
 
 `unpair-ikea` deletes our key, but **our name stays in the gateway.** Nobody can use it without the key. We know
 no way to remove only this name. If somebody else may have the key, only a reset of the gateway helps for sure, and

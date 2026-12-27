@@ -30,10 +30,12 @@ _KEY = re.compile(r"[!-~]{8,64}")
 
 @dataclass(frozen=True, slots=True)
 class ChosenLight:
-    """Our own names for a light. Only these may appear in a message."""
+    """Our own names for a light. Only `room` and `name` may appear in a message."""
 
     room: str
     name: str
+    # The name in the IKEA app. If it is another one later, the number may be another light.
+    ikea_name: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +75,8 @@ def _is_valid(settings: Settings) -> bool:
         and is_home_address(settings.address)
         and _IDENTITY.fullmatch(settings.identity) is not None
         and all(problem_with_room(text) is None for x in lights for text in (x.room, x.name))
-        and len(set(lights)) == len(lights)
+        and all(isinstance(light.ikea_name, str) for light in lights)
+        and len({(light.room, light.name) for light in lights}) == len(lights)
         and all(number >= 0 for number in settings.lights)
     )
 
