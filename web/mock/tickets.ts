@@ -4,7 +4,7 @@ import { iso, LIMITS, START } from "./simulation.ts";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-/** From the opening until the target time. */
+/** From the opening, or the last reopening, until the target time. */
 export const TARGET_HOURS: Record<Priority, number> = { critical: 4, high: 8, medium: 24, low: 72 };
 
 /**
@@ -41,6 +41,7 @@ export function inventedTickets(): TicketWithHistory[] {
       opened_at: iso(opened),
       due_at: iso(opened),
       overdue: false,
+      reopened_at: null,
       closed_at: null,
       details: { ...LIMITS, highest_humidity: highest },
       ...more,

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { COOKIE, DEVICE_COOKIE, LOGINS, MockApi } from "../../mock/api.ts";
+import { climateOf } from "../../mock/simulation.ts";
 import type {
   AuditEntry,
   ErrorBody,
@@ -283,6 +284,70 @@ describe("rooms", () => {
       new Set(["ok", "silent", "suspicious", "no_data"]),
     );
     expect(items.find((room) => room.status === "no_data")?.latest).toBeNull();
+    // The risk of mould has every level, and is missing without trustworthy readings.
+    for (const { status, climate, latest } of items) {
+      expect(climate.mould_risk !== null, status).toBe(status === "ok");
+      expect(climate.surface_humidity !== null, status).toBe(status === "ok");
+      expect(climate.known_hours !== null, status).toBe(status === "ok");
+      expect(climate.damp_hours !== null, status).toBe(status === "ok");
+      expect(climate.dew_point !== null, status).toBe(latest !== null);
+    }
+    // Current heating, old heating, and rooms without.
+    expect(new Set(items.map((room) => room.heating?.status))).toEqual(
+      new Set(["ok", "silent", undefined]),
+    );
+    expect(new Set(items.map((room) => room.climate.mould_risk))).toEqual(
+      new Set(["low", "medium", "high", null]),
+    );
+  });
+
+  it.each([
+    // The same examples as in tests/server/api/test_mould_risk.py
+    [45, "low", 60, 7.7],
+    [55, "medium", 73, 10.7],
+    [65, "high", 86, 13.2],
+  ])("have the same climate as in the server: 20 °C and %s %%", (humidity, risk, surface, dew) => {
+    const reading = { temperature: 20, humidity };
+    expect(climateOf(reading, Array(12).fill(reading))).toMatchObject({
+      mould_risk: risk,
+      surface_humidity: surface,
+      dew_point: dew,
+    });
+    expect(climateOf(reading, Array(11).fill(reading))).toMatchObject({
+      mould_risk: null,
+      known_hours: 11,
+      damp_hours: null,
+    });
+  });
+
+  it.each([
+    // The same examples as in tests/server/test_climate.py: long damp times, and mixed hours.
+    [
+      [20, 63, 13],
+      [20, 36, 11],
+      [67, 13, "high"],
+    ],
+    [
+      [20, 63, 6],
+      [20, 36, 18],
+      [57, 6, "medium"],
+    ],
+    [
+      [20, 63, 5],
+      [20, 36, 19],
+      [55, 5, "low"],
+    ],
+    [
+      [16, 64, 12],
+      [24, 55, 12],
+      [79, 0, "medium"],
+    ],
+  ] as const)("look at each hour alone: %s and %s", (first, second, expected) => {
+    const hours = [first, second].flatMap(([temperature, humidity, count]) =>
+      Array(count).fill({ temperature, humidity }),
+    );
+    const climate = climateOf(null, hours);
+    expect([climate.surface_humidity, climate.damp_hours, climate.mould_risk]).toEqual(expected);
   });
 
   it.each([
@@ -403,6 +468,74 @@ describe("tickets", () => {
       action: "ticket.changed",
       target: "ticket:57",
       details: { number: "INC-000057", room: "bathroom" },
+    });
+  });
+
+  it("can be reopened with a reason, if the room has no other", async () => {
+    const access = await openAs("resident");
+    const reopen = (id: number, body: unknown) =>
+      call("POST", `/tickets/${id}/reopen`, body, access);
+    const body = { version: 2, reason: " Still damp " };
+    expect(await reopen(54, body)).toMatchObject(refused(409, "room_has_open_ticket"));
+    expect(await reopen(55, { ...body, version: 1 })).toMatchObject(refused(409, "conflict"));
+    const { status, body: ticket } = await reopen(55, body);
+    expect(status).toBe(200);
+    expect(ticket).toMatchObject({ status: "in_progress", closed_at: null, version: 3 });
+    expect(Date.parse(ticket.due_at) - Date.parse(ticket.reopened_at)).toBe(24 * 3600_000);
+    const changes = { status: ["closed", "in_progress"] };
+    expect(ticket.history.at(-1)).toMatchObject({ kind: "reopened", changes, text: "Still damp" });
+    expect(await reopen(55, { ...body, version: 3 })).toMatchObject(refused(409, "conflict"));
+    const log = await call("GET", "/audit-log", undefined, await openAs("admin"));
+    expect((log.body as Page<AuditEntry>).items[0]).toMatchObject({
+      action: "ticket.reopened",
+      details: { number: "INC-000055", room: "kitchen", changes },
+    });
+  });
+
+  // The same examples as in tests/server/api/test_tickets.py, `test_wrong_reopenings`.
+  it.each([
+    [{}, { version: "required", reason: "required" }],
+    [{ version: 2 }, { reason: "required" }],
+    [{ version: "2", reason: "x" }, { version: "invalid" }],
+    [{ version: 2, reason: " \n " }, { reason: "too_short" }],
+    [{ version: 2, reason: "x".repeat(2001) }, { reason: "too_long" }],
+    [{ version: 2, reason: null }, { reason: "invalid" }],
+    [{ version: 2, reason: "a\u0000b" }, { reason: "invalid" }],
+    [{ version: 2, reason: "a\rb" }, { reason: "invalid" }],
+    [{ version: 2, reason: "x", status: "new" }, { status: "invalid" }],
+  ])("refuse a wrong reopening: %j", async (body, fields) => {
+    const answer = await call("POST", "/tickets/55/reopen", body, await openAs("resident"));
+    expect(answer).toMatchObject(refused(422, "invalid"));
+    expect(answer.body.error.fields).toEqual(fields);
+  });
+
+  it.each([0, -1, 2 ** 40])("treat the version %i as an old one", async (version) => {
+    const access = await openAs("resident");
+    const body = { version, reason: "x" };
+    const conflict = refused(409, "conflict");
+    expect(await call("POST", "/tickets/55/reopen", body, access)).toMatchObject(conflict);
+    const change = { version, priority: "low" };
+    expect(await call("PATCH", "/tickets/57", change, access)).toMatchObject(conflict);
+  });
+
+  it("keep lines and tabs of a text", async () => {
+    const access = await openAs("resident");
+    const text = "\r\nOne\r\n\tTwo\n";
+    const { body } = await call("POST", "/tickets/57/comments", { text }, access);
+    expect(body.history.at(-1).text).toBe("One\n\tTwo");
+    const reason = { version: 2, reason: text };
+    // Only one ticket of a room can be open, and the kitchen has none.
+    const reopened = await call("POST", "/tickets/55/reopen", reason, access);
+    expect(reopened.body.history.at(-1).text).toBe("One\n\tTwo");
+  });
+
+  it("have their highest humidity in the audit log when they are closed", async () => {
+    const access = await openAs("resident");
+    await call("PATCH", "/tickets/57", { version: 3, status: "closed" }, access);
+    const log = await call("GET", "/audit-log", undefined, await openAs("admin"));
+    expect((log.body as Page<AuditEntry>).items[0]).toMatchObject({
+      action: "ticket.closed",
+      details: { highest_humidity: 81.7, changes: { status: ["in_progress", "closed"] } },
     });
   });
 

@@ -55,7 +55,7 @@ export function LimitsDialog(props: {
   );
 
   return (
-    <Dialog title={t.limits.changeTitle(props.name)} onClose={props.onClose}>
+    <Dialog title={t.limits.changeTitle(props.name)} busy={action.busy} onClose={props.onClose}>
       <Form
         action={action}
         check={check}

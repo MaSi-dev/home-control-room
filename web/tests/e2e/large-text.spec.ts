@@ -136,6 +136,16 @@ for (const language of ["en", "de"]) {
       await submit.click();
       await expect(dialog.locator(".field-error")).toHaveCount(3);
       await check("limits");
+
+      await page.goto("/#/tickets/55");
+      await page.locator(".reopen").click();
+      await submit.click();
+      await expect(dialog.locator(".field-error")).toHaveCount(1);
+      await check("reopen");
+      await dialog.locator("textarea").fill("x");
+      await submit.click();
+      await expect(page.locator(".due-note")).toBeVisible();
+      expect(await findProblems(page), "reopened ticket").toEqual([]);
     });
   });
 }
