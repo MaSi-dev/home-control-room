@@ -86,7 +86,10 @@ A Pi with an SD card is slower.
 - While the server is closed, users of the Pi itself can still reach the API through the network of
   Docker, if they know its address there and a login. A change that they make can get lost.
 - Only versions since this decision can be restored this way.
-- A backup needs exactly the tables and columns that our migrations make. If somebody changes the tables by
-  hand, `backup` stops and says so, and an update that needs a backup too.
-- If the file `data/restoring` cannot be read, nobody knows which data is the right one. Then the script stops
-  and deletes nothing, until the file can be read again.
+- A backup needs exactly the tables, columns and types that our migrations make. If somebody changes them by
+  hand, `backup` stops and says so, and an update that needs a backup too. It does not notice other changes, for
+  example of a rule for the values. Then a restore can fail, and the data from before stays.
+- If the file `data/restoring` cannot be read, or its checksum is wrong, nobody knows which data is the right
+  one. Then the script stops and deletes nothing, until the file is repaired.
+- The script notes its temporary files in `data/unfinished` and deletes only these. If it is killed in the moment
+  between creating and noting one, an empty file stays.

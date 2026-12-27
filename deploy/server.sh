@@ -10,6 +10,7 @@
 #   data/tried        a link to the last version that wanted to change the tables, until an update works
 #   data/restoring    exists while a restore exchanges the databases
 #   data/tmp/         a private copy of a backup while it is restored
+#   data/unfinished   a list of the temporary files of this script, so that it never deletes others
 #
 # An update or restore first prepares everything, starts it closed, and checks it. Then it changes the
 # link data/installed, which is one step that happens or does not. Before it, each error and each
@@ -37,6 +38,7 @@ INSTALLED=$ROOT/data/installed
 TRIED=$ROOT/data/tried
 JOURNAL=$ROOT/data/restoring
 TEMPORARY=$ROOT/data/tmp
+TEMPORARY_FILES=$ROOT/data/unfinished
 
 # shellcheck source=deploy/collector-account.sh
 source "$ROOT/deploy/collector-account.sh"
@@ -188,37 +190,53 @@ rename_databases() {
         --command="ALTER DATABASE $3 RENAME TO $4"
 }
 
+# The last word is a checksum. So a damaged journal is noticed, whatever has changed in it.
+journal_text() { # journal_text NAME_OF_THE_DATABASE VERSION
+    echo "$1 $2 $(cksum <<<"$1 $2" | tr ' ' -)"
+}
+
 # Without the journal, nobody knows which database is the right one. So an error while reading it must
-# never look like "there is none".
+# never look like "there is none". It is read here and nowhere else.
+JOURNAL_REPLACED= # empty: there is no journal
+JOURNAL_VERSION=
 JOURNAL_ERROR=
 journal_is_clear() {
-    local replaced version
+    local text
+    JOURNAL_REPLACED=
+    JOURNAL_VERSION=
     [[ -e $JOURNAL || -L $JOURNAL ]] || return 0
-    read -r replaced version <"$JOURNAL" && [[ -n $version && $replaced == hcr_replaced_* ]] &&
+    text=$(cat "$JOURNAL" 2>/dev/null) || text=
+    read -r JOURNAL_REPLACED JOURNAL_VERSION _ <<<"$text"
+    if [[ $text == "$(journal_text "$JOURNAL_REPLACED" "$JOURNAL_VERSION")" ]]; then
         return 0 # with the number, see clean_up
+    fi
     if [[ -n $JOURNAL_ERROR ]]; then return 1; fi # it was already said
     JOURNAL_ERROR=yes
-    echo "$JOURNAL cannot be read. It says which data is the right one after a restore that was"
-    echo "interrupted. Nothing was deleted. Make the file readable again and run: deploy/server.sh install"
+    echo "$JOURNAL cannot be read or is damaged. It says which data is the right one after a restore"
+    echo "that was interrupted. Nothing was deleted. Repair the file and run: deploy/server.sh install"
     return 1
 } >&2
 
 restore_is_pending() {
-    local version
     journal_is_clear || exit 1
-    [[ -e $JOURNAL ]] && read -r _ version <"$JOURNAL" && [[ $version != "$(version_of "$INSTALLED")" ]]
+    [[ -n $JOURNAL_VERSION && $JOURNAL_VERSION != "$(version_of "$INSTALLED")" ]]
 }
 
-# Nobody knows how far a restore came that failed or was interrupted. So this looks.
+# Nobody knows how far a restore came that failed or was interrupted. So this looks. It needs
+# restore_is_pending before.
 undo_replacement() {
-    local replaced names
-    read -r replaced _ <"$JOURNAL" && compose up --detach --wait --no-deps db &&
-        names=$(replaced_databases) || return 1
-    if grep -qx "$replaced" <<<"$names"; then
+    local names
+    compose up --detach --wait --no-deps db &&
+        names=$(admin_query --command="SELECT datname FROM pg_database") || return 1
+    if grep -qx "$JOURNAL_REPLACED" <<<"$names"; then
         echo "Going back to the data from before"
         compose stop "${PROGRAMS[@]}" && admin_query --command="SELECT count(pg_terminate_backend(pid))
             FROM pg_stat_activity WHERE datname = 'hcr'" >/dev/null &&
-            rename_databases hcr hcr_restore "$replaced" hcr || return 1
+            rename_databases hcr hcr_restore "$JOURNAL_REPLACED" hcr || return 1
+    elif ! grep -qx hcr_restore <<<"$names"; then
+        # The two are exchanged in one step, so one of them is always there.
+        echo "The journal names the database $JOURNAL_REPLACED, but it does not exist." >&2
+        return 1
     fi
     rm -f "${JOURNAL:?}"
 }
@@ -267,21 +285,27 @@ check_space() {
 
 docker_folder() { "${DOCKER[@]}" info --format '{{.DockerRootDir}}'; }
 
+# Print the text with this name out of JSON from Docker Compose, which has one name in each line.
+json_text() { sed -n "s/^ *\"$1\": \"\(.*\)\",*\$/\1/p"; }
+
 # Whether something else already uses the address. If it is only noticed after the last check, the new
 # version is final and cannot be opened.
 check_port() {
-    local address port ours used other
-    address=$(setting HCR_HTTP_ADDRESS)
-    address=${address:-127.0.0.1}
-    port=$(setting HCR_HTTP_PORT)
-    port=${port:-8080}
+    local settings address port ours used other
+    # From Docker Compose, because it also understands quotation marks and comments in .env.
+    { settings=$(use_version "$NEW" && compose config --format json api) &&
+        port=$(json_text published <<<"$settings") && [[ -n $port ]]; } ||
+        fail "cannot read the port of the web app from .env. $NOTHING_CHANGED"
+    address=$(json_text host_ip <<<"$settings")
+    address=${address:-0.0.0.0}
+    if [[ $address == *:* ]]; then address="[$address]"; fi # as in the output of ss
     ours=$(compose port api 8080 2>/dev/null) || ours=
     used=$(ss --listening --tcp --numeric --no-header "sport = :$port") ||
         fail "cannot find out who uses the port $port. $NOTHING_CHANGED"
     while read -r _ _ _ other _; do
         if [[ -z $other || $other == "$ours" ]]; then continue; fi
         case "$address ${other%:*}" in
-        "$address $address" | "0.0.0.0 "* | *" 0.0.0.0" | *" *" | *" [::]")
+        "$address $address" | "0.0.0.0 "* | "[::] "* | *" 0.0.0.0" | *" *" | *" [::]")
             fail "another program uses the port $port. Stop it, or change HCR_HTTP_PORT in .env." \
                 "$NOTHING_CHANGED"
             ;;
@@ -712,8 +736,7 @@ write_backup() {
     local file=$1
     install -d -m 0700 "$ROOT/data" "$BACKUPS"
     [[ ! -e $file && ! -L $file ]] || fail "$file already exists."
-    # A new file that only the user may read. Nobody can prepare its random name.
-    UNFINISHED_BACKUP=$(mktemp "$file.unfinished.XXXXXX") || fail "cannot create $file."
+    UNFINISHED_BACKUP=$(temporary_file "$file.unfinished") || fail "cannot create $file."
     backup_tool save >"$UNFINISHED_BACKUP" || fail "the backup failed."
     backup_tool check <"$UNFINISHED_BACKUP" >/dev/null || fail "the new backup cannot be read."
     sync # before the rename, so that a power failure leaves no incomplete backup
@@ -723,30 +746,29 @@ write_backup() {
     echo "Saved $file"
 }
 
-# Files of commands that were killed. Only names that this script gives, and no links. So nobody else
-# may use these names, see refuse_temporary_name.
-OWN_BACKUP='(before-update-)?[0-9]{8}-[0-9]{6}\.tar\.gz\.unfinished\.[A-Za-z0-9]{6}'
-OWN_COPY='restore\.[A-Za-z0-9]{6}'
-remove_temporary_files() {
-    delete_files "$BACKUPS" "$OWN_BACKUP"
-    delete_files "$TEMPORARY" "$OWN_COPY"
-}
-delete_files() { # delete_files FOLDER NAMES
-    if [[ ! -d $1 ]]; then return; fi
-    find "$1" -maxdepth 1 -type f -regextype posix-extended -regex ".*/$2" -delete
+# temporary_file START_OF_THE_NAME   create a file that only the user may read, and print its name.
+# Nobody can prepare its random name. The list is for the next command, if this one is killed.
+temporary_file() {
+    local file
+    file=$(mktemp "$(realpath -m -- "$1").XXXXXX") || return 1
+    echo "$(stat --format=%i "$file") $file" >>"$TEMPORARY_FILES" || return 1
+    echo "$file"
 }
 
-# refuse_temporary_name FILE   before the first command deletes it
-refuse_temporary_name() {
-    if [[ $(basename "$1") =~ ^($OWN_BACKUP|$OWN_COPY)$ ||
-        $(basename "$(realpath -m -- "$1")") =~ ^($OWN_BACKUP|$OWN_COPY)$ ]]; then
-        fail "$1 has the name of a temporary file of this script, which deletes such files. Use" \
-            "another name. $NOTHING_CHANGED"
-    fi
+# Files of commands that were killed. Only those that this script has created, and that nobody has
+# replaced since then. Users can have files with similar names.
+remove_temporary_files() {
+    local number file
+    if [[ ! -e $TEMPORARY_FILES ]]; then return; fi
+    while read -r number file; do
+        if [[ -f $file && ! -L $file && $(stat --format=%i "$file") == "$number" ]]; then
+            rm -f "${file:?}"
+        fi
+    done <"$TEMPORARY_FILES"
+    rm -f "${TEMPORARY_FILES:?}"
 }
 
 backup() {
-    refuse_temporary_name "${1:-}"
     require_installation
     only_one_at_a_time
     find_docker
@@ -775,7 +797,6 @@ restore() {
     done
     [[ -n $file ]] || fail "which file? Example: deploy/server.sh restore data/backups/FILE"
     [[ -f $file ]] || fail "$file does not exist."
-    refuse_temporary_name "$file"
     require_installation
     # Only `install` makes the folder of the broker and the connection to the collector.
     is_installed || fail "the server is not installed. Run deploy/server.sh install first, and then this."
@@ -784,7 +805,7 @@ restore() {
     # From now on only this copy, which nobody else changes. So what was checked is what is loaded.
     install -d -m 0700 "$ROOT/data" "$TEMPORARY"
     check_space "$TEMPORARY" $(($(stat --dereference --format=%s "$file") + 10000000))
-    PRIVATE_COPY=$(mktemp "$TEMPORARY/restore.XXXXXX") || fail "cannot create a file in $TEMPORARY."
+    PRIVATE_COPY=$(temporary_file "$TEMPORARY/restore") || fail "cannot create a file in $TEMPORARY."
     cat "$file" >"$PRIVATE_COPY" || fail "$file cannot be copied. $NOTHING_CHANGED"
     create_secrets # an older version can need others
     prepare_version
@@ -804,7 +825,7 @@ restore() {
     RESTORING=yes
     backup_tool load <"$PRIVATE_COPY" || fail "the restore failed."
     replaced=hcr_replaced_$(date +%Y%m%d_%H%M%S)
-    echo "$replaced $NEW" >"$JOURNAL.new"
+    journal_text "$replaced" "$NEW" >"$JOURNAL.new"
     sync
     mv "$JOURNAL.new" "$JOURNAL"
     sync
