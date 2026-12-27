@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
-import { expect, silenceRooms, test } from "./fixtures.ts";
+import { expect, test } from "./fixtures.ts";
 
 const plate = (page: Page, name: string) =>
   page.getByRole("listitem").filter({ has: page.getByRole("heading", { name }) });
@@ -45,7 +45,7 @@ test("a state gets old without a new answer of the server", async ({ page, mock,
   await page.clock.install();
   await openAs("resident", "/#/rooms/1");
   await expect(light(page, "Ceiling").locator(".light-state")).toHaveText("on, 60%");
-  await silenceRooms(page, mock);
+  await page.route("**/api/rooms", () => {}); // the next answer needs a long time
   await page.clock.runFor(40_000); // before the whole page counts as old
   await expect(light(page, "Ceiling")).toContainText("Last known: on, 60%");
   await expect(panel(page)).toContainText("Some lights have reported nothing");
