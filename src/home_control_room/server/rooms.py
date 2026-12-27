@@ -30,6 +30,8 @@ RANGES = {
 # A light can have thousands of rows. So `known_lights` jumps from one light to the next in the
 # primary key, with one search each. One that was missing for a day while others reported was
 # removed or has a new name. A row that is confirmed in the future is from a wrong clock.
+# After a correction of the clock, the rows of a light can overlap. So the latest state is the one
+# that was confirmed last, and of two, the one that began later.
 _ROOMS = """
     WITH RECURSIVE known_lights AS (
         (SELECT room_id, light FROM light_states ORDER BY room_id, light LIMIT 1)
@@ -44,7 +46,7 @@ _ROOMS = """
             SELECT * FROM light_states
             WHERE room_id = known_lights.room_id AND light = known_lights.light
                 AND confirmed_at <= statement_timestamp()
-            ORDER BY changed_at DESC LIMIT 1
+            ORDER BY confirmed_at DESC, changed_at DESC LIMIT 1
         ) AS latest_state
     )
     SELECT id, name, measured_at, temperature::float8, humidity::float8, battery, rssi,

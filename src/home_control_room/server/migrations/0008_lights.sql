@@ -1,5 +1,6 @@
 -- What the lights of a room report. One row is a time in which a light kept the same state and
--- reported it without a longer pause. So the last row of a light is its latest state.
+-- reported it without a longer pause. After a correction of the clock, the rows of a light can
+-- overlap. So its latest state is the row that was confirmed last.
 CREATE TABLE light_states (
     room_id integer NOT NULL REFERENCES rooms (id),
     light text NOT NULL,
@@ -14,6 +15,9 @@ CREATE TABLE light_states (
     CHECK (is_reachable = (is_on IS NOT NULL)),
     CHECK (brightness IS NULL OR coalesce(is_on, false))
 );
+
+-- To find this row at once. A light can have thousands of them.
+CREATE INDEX light_states_latest ON light_states (room_id, light, confirmed_at, changed_at);
 
 GRANT SELECT ON light_states TO hcr_api, hcr_worker;
 GRANT DELETE ON light_states TO hcr_worker;
