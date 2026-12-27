@@ -39,12 +39,13 @@ def main() -> int:
     app = create_app(pool, Passwords(), origins=settings.origins, web_folder=settings.web_folder)
     uvicorn.run(
         app,
-        host="0.0.0.0",  # noqa: S104 - compose.yaml decides who can reach the container
+        uds=settings.socket,  # if there is one, the address and the port are not used
+        host="0.0.0.0",  # noqa: S104 - only in the demo, see compose.demo.yaml
         port=PORT,
         log_config=None,  # ours, from above
         access_log=False,  # it would contain query strings
         server_header=False,
-        proxy_headers=False,  # anyone can send X-Forwarded-For
+        proxy_headers=False,  # `access.py` decides when X-Forwarded-For counts
         ws="none",
         timeout_graceful_shutdown=5,
     )

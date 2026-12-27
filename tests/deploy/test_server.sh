@@ -57,6 +57,9 @@ all_stored() { [[ $(simulated) == "$(stored_simulation)" ]]; }
 test_demo() {
     PROJECT=hcr-demo
     expect "the demo starts next to a real installation" quietly script demo --quiet-logins
+    expect "it has no proxy" test -z "$(in_docker ps -aq --filter name=hcr-demo-caddy)"
+    expect "its network gets no answers from the internet" test "$(in_docker network inspect -f \
+        '{{index .Options "com.docker.network.bridge.enable_ip_masquerade"}}' hcr-demo_web)" = false
     refuse "it can hide the passwords, for a public log" grep -qF \
         -e "$(secret demo/demo_admin_password)" -e "$(secret demo/demo_resident_password)" "$(output)"
     test_demo_logins
@@ -189,30 +192,20 @@ collector_property() { systemctl show --value -p "$1" "$COLLECTOR.service"; }
 
 test_containers() {
     echo "== Containers"
-    local service settings ports
+    local service settings
     for service in mqtt db worker api; do
-        ports="map[]"
-        if [[ $service == api ]]; then ports="map[8080/tcp:[{127.0.0.1 8080}]]"; fi
         settings=$(in_docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}
             {{.HostConfig.SecurityOpt}} {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.PortBindings}}
-            {{gt .HostConfig.Memory 0}} {{index .HostConfig.LogConfig.Config "max-size"}}' \
+            {{.HostConfig.NetworkMode}} {{gt .HostConfig.Memory 0}} {{index .HostConfig.LogConfig.Config "max-size"}}' \
             "$(container "$service")" | tr -s ' \n' ' ')
-        expect "$service has few permissions, limits and only its own port" test "$settings" = \
-            "true [ALL] [no-new-privileges:true] unless-stopped $ports true 5m "
+        expect "$service has few permissions, limits, no port and only the internal network" \
+            test "$settings" = "true [ALL] [no-new-privileges:true] unless-stopped map[] \
+${PROJECT}_internal true 5m "
         refuse "$service does not run as root" \
             test "$(in_docker exec "$(container "$service")" id -u)" = 0
     done
     expect "the network has no way out" \
         test "$(in_docker network inspect -f '{{.Internal}}' "${PROJECT}_internal")" = true
-    expect "the network of the API gets no answers from the internet" \
-        test "$(in_docker network inspect -f \
-            '{{index .Options "com.docker.network.bridge.enable_ip_masquerade"}}' \
-            "${PROJECT}_web")" = false
-    expect "the database, the broker and the worker are not in it" \
-        test "$(in_docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' \
-            "${PROJECT}_web")" = "$(container api) "
-    refuse "other computers cannot reach the web app" quietly python3 -c "
-import socket; socket.create_connection(('$(hostname -I | cut -d' ' -f1)', 8080), 5)"
 
     local name file=$WORK/traces
     in_docker inspect "$(container mqtt)" "$(container db)" "$(container worker)" \
@@ -266,7 +259,6 @@ import socket; socket.socket(socket.AF_UNIX).connect('$SOCKET')"
     refuse "its log contains no data" grep -q "private" "$(output)"
 }
 
-ADDRESS=localhost:8080
 ADMIN_PASSWORD="invented admin word"
 TEMPORARY_PASSWORD="invented temporary word"
 in_terminal() { quietly python3 "$REPO/tests/support/terminal.py" "$@"; }
@@ -277,7 +269,6 @@ test_users() {
     expect "the web app is there" answers 200 "$ADDRESS" GET /
     refuse "the tools that built it are not" in_docker exec "$(container api)" \
         sh -c "command -v node || command -v npm"
-    HOST_NAME=other.example expect "another name is refused" answers 400 "$ADDRESS" GET /api/health
     refuse "users need a terminal" quietly script create-admin </dev/null
     expect "create the first admin" in_terminal alex Alex "$ADMIN_PASSWORD" "$ADMIN_PASSWORD" \
         -- "$CHECKOUT/deploy/server.sh" create-admin

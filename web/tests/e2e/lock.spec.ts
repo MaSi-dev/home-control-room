@@ -12,17 +12,22 @@ const NEXT = "invented-better-word";
 // A login ends the old session, so a page that loads something in this moment gets a refusal.
 test.beforeEach(({ expectProblem }) => expectProblem(/401 /));
 
+/** WebKit loads the page again if it is already there, and then knows more than the test wants. */
+async function openAccount(page: Page) {
+  if (!page.url().endsWith("/#/account")) await page.goto("/#/account");
+}
+
 const start = {
   async login(page: Page) {
     await page.goto("/");
     await logIn(page, LOGINS.admin);
   },
   async logout(page: Page) {
-    await page.goto("/#/account");
+    await openAccount(page);
     await page.getByRole("button", { name: "Log out" }).click();
   },
   async password(page: Page) {
-    await page.goto("/#/account");
+    await openAccount(page);
     await page.getByLabel("Current password").fill(LOGINS.admin.password);
     await page.getByLabel("New password", { exact: true }).fill(NEXT);
     await page.getByLabel("Repeat new password").fill(NEXT);

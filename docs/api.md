@@ -6,7 +6,8 @@ the code follows. The backend also creates an exact description in the OpenAPI f
 
 ## General
 
-- All paths start with `/api`. Requests and answers are JSON. Unknown fields in a request are
+- The server is only reachable with HTTPS, at the one name in `HCR_HOSTNAME`, see
+  [decision 0010](decisions/0010-https.md). All paths start with `/api`. Requests and answers are JSON. Unknown fields in a request are
   an error.
 - Times are UTC in ISO 8601: `"2030-01-01T12:00:00Z"`. Numbers are numbers, not text.
 - Lists with pages take `limit` (1 to 200, normally 50) and `before` (the `next` value of the
@@ -105,7 +106,8 @@ one, the answer is 422, and the code of the field `new_password` is `invalid`.
 Limits for failed logins, counted in the database: 5 in 15 minutes for the same user name and
 network address, 20 in 15 minutes for the same address, and 50 in 15 minutes for the same user
 name. Then even the right password is refused until `Retry-After`. The addresses are deleted
-when they no longer count.
+when they no longer count. The address comes from the proxy in front of the API. For IPv6, the whole
+/64 network counts as one address, because one device can use all addresses in it.
 
 ## Rooms and readings
 

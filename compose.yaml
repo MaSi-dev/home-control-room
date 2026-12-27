@@ -1,4 +1,4 @@
-# The server: MQTT broker, database and our own programs.
+# The server: MQTT broker, database, our own programs and the proxy for HTTPS.
 # Use deploy/server.sh. It creates the secrets and starts everything in the right order.
 
 name: home-control-room
@@ -10,7 +10,6 @@ x-service: &service
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   pids_limit: 100
-  networks: [internal]
   logging:
     driver: json-file
     options:
@@ -20,6 +19,7 @@ x-service: &service
 # Our own programs. The user is in the Dockerfile.
 x-program: &program
   <<: *service
+  networks: [internal]
   # Each installed version has a tag of its own, see deploy/server.sh. The demo uses "latest".
   image: ${COMPOSE_PROJECT_NAME}-server:${HCR_IMAGE_TAG:-latest}
   pull_policy: never # it exists only here
@@ -31,6 +31,7 @@ services:
     image: eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
     command: [sh, /config/start.sh]
     user: "1883:1883"
+    networks: [internal]
     mem_limit: 96m
     volumes:
       # Docker must never create the folders of this project. They would belong to root, and block the
@@ -58,6 +59,7 @@ services:
     <<: *service
     image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     user: "70:70"
+    networks: [internal]
     mem_limit: 384m
     shm_size: 64m
     # For a Pi with 4 GB that also does other things: little memory, few connections, and few
@@ -176,26 +178,69 @@ services:
       start_interval: 1s
 
   # The web API and the web app. deploy/server.sh also uses it to run commands for users.
+  # It has no port. Docker before version 28 lets neighbours in the network reach a published port
+  # also if it is only for 127.0.0.1. Only the proxy can use the Unix socket.
   api:
     <<: *program
     command: [python, -m, home_control_room.server.api]
     # Python, and two passwords at the same time, which need 64 MB each.
     mem_limit: 320m
-    networks: [internal, web]
-    ports:
-      - ${HCR_HTTP_ADDRESS:-127.0.0.1}:${HCR_HTTP_PORT:-8080}:8080
+    volumes:
+      - api-socket:/run/api
     environment:
       PGHOST: db
       PGDATABASE: hcr
       PGUSER: hcr_api
       HCR_DB_PASSWORD_FILE: /run/secrets/db_api_password
-      HCR_PUBLIC_ORIGINS: ${HCR_PUBLIC_ORIGINS:-http://localhost:${HCR_HTTP_PORT:-8080}}
+      HCR_API_SOCKET: /run/api/api.sock
+      HCR_PUBLIC_ORIGINS: https://${HCR_HOSTNAME:-}
     secrets: [db_api_password]
     depends_on:
       migrate: {condition: service_completed_successfully}
     healthcheck:
       test: [CMD, python, -m, home_control_room.server.api.healthcheck]
       interval: 30s
+      timeout: 10s
+      start_period: 60s
+      start_interval: 1s
+
+  # HTTPS for the home network. It uses the network of the Pi itself. So Docker opens nothing, the
+  # firewall of the Pi decides who gets in, and the API learns the real addresses.
+  caddy:
+    <<: *service
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    user: "10002:10002"
+    network_mode: host
+    # Port 443 needs this permission. Caddy gets it from its file, which no-new-privileges would
+    # prevent. The image has no other file that gives permissions.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: []
+    mem_limit: 128m
+    environment:
+      HCR_HOSTNAME: ${HCR_HOSTNAME:-}
+    # For the health check. The name must also work without the network.
+    extra_hosts: ["${HCR_HOSTNAME:-localhost}:127.0.0.1"]
+    volumes:
+      - type: bind # as in mqtt
+        source: ./deploy/caddy
+        target: /etc/caddy
+        read_only: true
+        bind: {create_host_path: false}
+      - api-socket:/run/api:ro
+      - type: bind # the certificate authority with its key, see deploy/authority.sh
+        source: ${HCR_AUTHORITY:-./authority}
+        target: /authority
+        read_only: true
+        bind: {create_host_path: false}
+    tmpfs:
+      # What Caddy makes with the authority. It writes a key and its certificate one after the other, so
+      # after a power failure on a disk, they may not fit and Caddy would never start again. In memory,
+      # each start makes new ones. Phones do not notice, because they only know the authority.
+      - /data:uid=10002,gid=10002,mode=0700,size=1m
+      - /config:size=1m # not used, but Caddy looks for it
+    healthcheck:
+      test: [CMD, sh, /etc/caddy/healthcheck.sh]
+      interval: 60s
       timeout: 10s
       start_period: 60s
       start_interval: 1s
@@ -207,11 +252,6 @@ networks:
   # Without a way in or out.
   internal:
     internal: true
-  # Only for the port of the API. Docker does not translate addresses here, so no answer from
-  # the internet can come back.
-  web:
-    driver_opts:
-      com.docker.network.bridge.enable_ip_masquerade: "false"
 
 volumes:
   db-data:
@@ -223,6 +263,14 @@ volumes:
       type: tmpfs
       device: tmpfs
       o: uid=1883,gid=1883,mode=0750,size=1m
+
+  # In memory. The API writes in it, and only the proxy may also use it.
+  api-socket:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=10001,gid=10002,mode=0750,size=1m
 
 # Random values, created by deploy/server.sh.
 secrets:
