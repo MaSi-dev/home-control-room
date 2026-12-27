@@ -3,7 +3,7 @@
 A control room for a home, on a Raspberry Pi 5. It watches the rooms, opens a ticket when something is
 wrong, and shows everything in a web app for the phone. It handles these events like an IT department
 does: with the ITIL practices for incidents, target times and an audit log. Everything runs at home,
-without a cloud or an account.
+without a cloud account.
 
 | Overview | Room | Heating and lights | Ticket |
 |---|---|---|---|

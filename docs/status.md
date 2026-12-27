@@ -8,7 +8,7 @@ accepts it after the test on the Pi.
 
 | Part | Pull request | What it brings |
 |---|---|---|
-| A Review of all of `develop` | [#12](https://github.com/MaSi-dev/home-control-room/pull/12), [#13](https://github.com/MaSi-dev/home-control-room/pull/13), [#11](https://github.com/MaSi-dev/home-control-room/pull/11) | Separate database roles, safe backup, restore, update and way back, and a limit for logins that locks out nobody else |
+| A Review of all of `develop` | [#12](https://github.com/MaSi-dev/home-control-room/pull/12), [#13](https://github.com/MaSi-dev/home-control-room/pull/13), [#11](https://github.com/MaSi-dev/home-control-room/pull/11) | Separate database roles, safe backup, restore, update and way back, and a limit for logins. Nobody else can lock out a browser in which you have logged in before, see [0007](decisions/0007-login-limit.md) |
 | B HTTPS at home | [#16](https://github.com/MaSi-dev/home-control-room/pull/16) | Caddy with its own certificate authority, only for the home network |
 | C Ticket rules | [#14](https://github.com/MaSi-dev/home-control-room/pull/14) | Average over 30 minutes, a pause after a closing, reopening with a reason |
 | D Mould risk | [#15](https://github.com/MaSi-dev/home-control-room/pull/15) | An estimate for each room, with advice about airing |
@@ -79,20 +79,31 @@ Nothing is installed on the Pi yet. Do this in order. The [README](../README.md)
    deploy/server.sh status
    ```
 
-5. **Pi and Mac:** the [firewall](../README.md#firewall), in exactly this order, or SSH is blocked. If
-   `sudo ufw status numbered` shows an old rule for SSH, for example `OpenSSH`, delete it only after a new
-   connection with the new rule worked.
+5. **Pi and Mac:** the [firewall](../README.md#firewall), in exactly this order, or SSH is blocked. Keep two
+   connections open until the end of this step. If `sudo ufw status numbered` shows an old rule for SSH, for
+   example `OpenSSH`, it also lets you in if your new rule is wrong. So the test counts only without it:
+   - **Pi:** compare the network in your new rule once more with the first address of `echo $SSH_CONNECTION`.
+   - **Pi:** delete the old rule, for example with `sudo ufw delete allow OpenSSH`.
+   - **Mac:** make a new connection with `ssh -4 USER@PI`. If it does not work, run `sudo ufw disable` in an open
+     connection, and correct the rule. Close the other connections only when a new one works.
 6. **Pi:** `deploy/server.sh certificate`. Then install the certificate on each phone and computer:
    [English](guides/phone.en.md), [Deutsch](guides/phone.de.md). Open the address that `install` has shown.
-7. **Pi:** save the key of the certificate and the first data, then try to restore it:
+7. **Pi:** save the key of the certificate and the first data. Both commands show the name of the file:
 
    ```sh
    deploy/server.sh backup-authority
    deploy/server.sh backup
+   ```
+
+   **Mac:** copy both files to your computer with `scp`, before you go on.
+
+   **Pi:** then try a restore once, now while the server is new. **A restore replaces everything. All readings and
+   changes after the backup are lost,** here those of a few minutes. Later, do this only if you need it:
+
+   ```sh
    deploy/server.sh restore data/backups/FILE
    ```
 
-   **Mac:** copy both files to your computer with `scp`.
 8. **Pi:** check that readings return by themselves after
    - `sudo systemctl restart bluetooth`, within about 2 minutes
    - `sudo reboot`
