@@ -32,10 +32,10 @@ program waits for it, and tickets, limits and airing advice never need it.
 | Program | May read | May write | Keys and network |
 |---|---|---|---|
 | Context builder | only the data listed below, and which rooms are excluded | the context | none |
-| Checker | the answer of the adviser, released devices, limits, the stored target temperature. It never gives any of this to the adviser | requests and proposals, audit log | none |
+| Checker | the answer of the adviser, released devices, limits, the stored target temperature, and the readings and room status for the [mould risk](#mould-risk-and-lowering-the-heating). It never gives any of this to the adviser | requests and proposals, audit log | none |
 | Adviser | only the prepared context | only its answer | the key of the AI service, and only this one address |
 | Backend | proposals and results | approvals, emergency stop, audit log | none |
-| Action service | proposals, approvals, limits, the stop, latest readings and room status, status and `version` of the ticket, whether the approver is still active and has the role | executions and results, audit log, through one fixed function in the database: a comment, a new ticket, or a new priority | device keys, only the addresses of the devices |
+| Action service | proposals, approvals, limits, the stop, the readings and room status, also for the mould risk, status and `version` of the ticket, whether the approver is still active and has the role | executions and results, audit log, through one fixed function in the database: a comment, a new ticket, or a new priority | device keys, only the addresses of the devices |
 
 No program can change a proposal or an approval after it was saved. Database rights and triggers
 enforce this, as for the audit log.
@@ -124,7 +124,7 @@ proposal is shown, and again by the action service with the current state of the
 
 | Action | Fixed limits | Risk | Who approves | Expires after |
 |---|---|---|---|---|
-| Change the target temperature of a room | 17 to 22 °C, at most 2 °C up or down for each action, always with an end after 1 to 12 hours, then back to the old value. One change per room at the same time. **Only if the device itself ends the change** | medium | admin | 15 minutes |
+| Change the target temperature of a room | 17 to 22 °C, at most 2 °C up or down for each action, always with an end after 1 to 12 hours, then back to the old value. One change per room at the same time. **Only if the device itself ends the change.** Lower only with a low [mould risk](#mould-risk-and-lowering-the-heating) | medium | admin | 15 minutes |
 | Change the priority of a ticket | only an open ticket, and only if it still has the `version` of the proposal | low | admin or resident | 24 hours |
 | Everything else: lights, locks, alarm, camera, sockets, cooker, boiler | **not possible**, the program has no code for it | | | |
 
@@ -135,8 +135,27 @@ add up to more than 2 °C.
 
 A target of 17 °C does **not** promise that a room stays that warm or free of mould: a window can be
 open or the heating can fail. The [mould guide of the German Environment Agency][uba] explains why
-cool rooms are at risk. So the page shows the mould risk next to the action, and lowering is not
-offered while the risk is medium, high or unknown.
+cool rooms are at risk. So the page shows the mould risk next to the action.
+
+### Mould risk and lowering the heating
+
+**If the mould risk of the room is high, unknown or based on old data, lowering the heating is not allowed,
+even with an approval.** The same is true for medium. This last part is our own, more careful choice.
+
+- **The risk comes from our own data, never from the answer of the AI.** Fixed rules calculate it from the
+  stored readings. The form of the answer has no field for it, and an answer with more fields is thrown
+  away. If the text of the AI says something about the risk, that changes nothing.
+- **Old data** means that the latest accepted reading of the room is 10 minutes old or older. Then the risk
+  counts as unknown. It is also unknown if the sensor is `silent` or `suspicious`, if there are too few
+  readings, or if it cannot be read or calculated.
+- **It is checked twice.** The checker makes no proposal for a lower target if this rule forbids it. The action
+  service calculates the risk again itself, directly before it sends, because it can have changed since the
+  approval. If the rule then forbids it, nothing is sent, the approval is used up, and people see the reason.
+- **Lower** means below the target that the device has at this moment. Going back early from a higher target
+  is lowering too. When the device itself ends a higher target, it only goes back to what people had set
+  before, so this rule does not stop it.
+- If the risk rises while a lower target is running, people get a notice, and going back early is offered. A
+  higher target does not depend on the mould risk.
 
 ### One approval, one action
 
@@ -155,8 +174,10 @@ The action service takes these steps:
 2. **Compare.** It reads the device. If it does not have the old value of the proposal, somebody else
    changed it: stop, nothing is sent.
 3. **Send once.** Directly before sending, it takes the lock of the emergency stop, checks that the
-   stop is off, the approval has not expired and the claim is still valid, saves "sending", sends with
-   a short time limit, and only then gives the lock back. It never sends again by itself.
+   stop is off, the approval has not expired and the claim is still valid. For a lower target, it also
+   calculates the [mould risk](#mould-risk-and-lowering-the-heating) from the readings of this moment. If
+   everything is right, it saves "sending", sends with a short time limit, and only then gives the lock
+   back. It never sends again by itself.
 4. **Check.** It reads the device again and saves the result: done, failed, or **unknown**, for example
    after a power failure in between. Unknown is never repeated. It is shown to people, and new actions
    for this room wait until a person has looked at it.
@@ -225,7 +246,16 @@ Each is a small pull request, first with a simulator:
    a person who loses the role in between.
 2. The adviser with a simulated model, and the test that only the allowed fields leave the home. Then the
    comparison of the models with invented tickets.
-3. The action service with a simulated heating, with a test for each limit.
+3. The action service with a simulated heating, with a test for each limit. For the mould risk, these tests
+   belong to it, each one for the checker and for the action service:
+   - With a high, medium or unknown risk, a lower target is refused, also with a valid approval.
+   - With a latest reading that is 10 minutes old, a silent or suspicious sensor, too few readings, or an
+     error in the calculation, it is refused too.
+   - The risk is low at the approval and high directly before the action: nothing is sent.
+   - The latest reading becomes too old between the approval and the action: nothing is sent.
+   - The answer of the AI says that the risk is low, in its text or in an extra field, but our data says
+     high: refused.
+   - With a low risk and new data, a lower target is possible. A higher one is possible with every risk.
 4. The real heating.
 
 ## Decisions of the Product Owner
@@ -239,10 +269,14 @@ From 2026-12-27:
    presence, travel dates, photos or free text from users.
 3. The AI only suggests. A person approves every action. The action service checks the limits itself: 17
    to 22 °C, at most 2 °C for each action, with an end, then back to the old value.
-4. For now this is only a design, without code.
+4. If the mould risk is high, unknown or based on old data, lowering the heating is not allowed, even with
+   an approval. The checker reads the risk from our own data, never from the answer of the AI, and the action
+   service checks it again directly before the action.
+5. For now this is only a design, without code.
 
 To decide before it is built: which AI service and account, the monthly limit for its costs, and
-whether it is right that only admins approve a change of the heating.
+whether it is right that only admins approve a change of the heating, and that a medium mould risk also
+forbids a lower target.
 
 [retention]: https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data
 [pi]: https://stratospherelinuxips.readthedocs.io/en/develop/immune/research_rpi_llm_performance.html
