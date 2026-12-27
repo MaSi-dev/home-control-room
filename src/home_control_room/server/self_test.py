@@ -36,6 +36,10 @@ _READ_HEATING = (
     "SELECT room_id, measured_at, temperature, target_temperature, valve_position, clock_was_wrong"
     " FROM heating_readings LIMIT 1"
 )
+_READ_LIGHTS = (
+    "SELECT room_id, light, changed_at, confirmed_at, is_reachable, is_on, brightness"
+    " FROM light_states LIMIT 1"
+)
 _READ_TICKETS = (
     "SELECT id, number, room_id, status, priority, assignee_id, opened_at, closed_at, version,"
     " open_above, close_below, minutes, highest_humidity, reopened_at, counts_from,"
@@ -69,6 +73,7 @@ PROGRAMS = {
         _READ_ROOMS,
         _READ_READINGS,
         _READ_HEATING,
+        _READ_LIGHTS,
         _READ_TICKETS,
         "SELECT id, username, display_name, role, active, password_hash, password_changed_at,"
         " must_change_password, created_at, last_login_at FROM users LIMIT 1",
@@ -96,6 +101,14 @@ PROGRAMS = {
         " WHERE room_id = (SELECT min(id) FROM rooms) AND measured_at = '2000-01-01 00:00Z'",
         "DELETE FROM heating_readings"
         " WHERE room_id = (SELECT min(id) FROM rooms) AND measured_at = '2000-01-01 00:00Z'",
+        "INSERT INTO light_states"
+        " (room_id, light, changed_at, confirmed_at, is_reachable, is_on, brightness)"
+        " SELECT min(id), 'Self test', '2000-01-01 00:00Z', '2000-01-01 00:00Z', true, true, 50"
+        " FROM rooms HAVING count(*) > 0",
+        "UPDATE light_states SET confirmed_at = '2000-01-01 00:01Z'"
+        " WHERE room_id = (SELECT min(id) FROM rooms) AND changed_at = '2000-01-01 00:00Z'",
+        "DELETE FROM light_states"
+        " WHERE room_id = (SELECT min(id) FROM rooms) AND changed_at = '2000-01-01 00:00Z'",
         "INSERT INTO tickets (room_id, opened_at, counts_from, open_above, close_below, minutes,"
         " highest_humidity) SELECT id, now(), now(), 65, 60, 30, 70 FROM rooms WHERE false",
         "UPDATE tickets SET highest_humidity = 71, status = 'closed', closed_at = now(),"
@@ -107,6 +120,7 @@ PROGRAMS = {
         _READ_ROOMS,
         _READ_READINGS,
         _READ_HEATING,
+        _READ_LIGHTS,
         _READ_TICKETS,
     ),
 }

@@ -150,6 +150,19 @@ export const en = {
     only: "This room has no humidity sensor. The values come from the heating.",
   },
 
+  lights: {
+    title: "Lights",
+    on: "on",
+    onWith: (brightness: string) => `on, ${brightness}`,
+    off: "off",
+    notReachable: "not reachable",
+    last: (state: string) => `Last known: ${state}`,
+    silent:
+      "Some lights have reported nothing for 10 minutes or more. Their last known state is old and can be wrong now.",
+    note: "The app only shows the lights and cannot switch them. For this, use the light switch, the remote control or the app of the manufacturer. A light that is not reachable often has no power, for example because of a wall switch.",
+    only: "This room has no humidity sensor. The app only knows its lights.",
+  },
+
   status: {
     ok: "Sensor OK",
     silent: "Sensor silent",

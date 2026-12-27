@@ -20,9 +20,14 @@ from home_control_room.collectors.bosch.connection import (
 from home_control_room.collectors.bosch.settings import (
     Settings,
     client_files,
-    is_home_address,
     load,
     save,
+)
+from home_control_room.collectors.pairing_dialog import (
+    Cancelled,
+    agrees,
+    is_home_address,
+    printable,
 )
 from home_control_room.mqtt import SettingsError, problem_with_room
 
@@ -48,10 +53,6 @@ TRANSLATIONS = {
 }
 
 
-class Cancelled(Exception):
-    """The user, or a failed check, has ended the dialog. The text says what to do next."""
-
-
 def pair(
     folder: Path,
     known_rooms: Sequence[str],
@@ -67,7 +68,7 @@ def pair(
         old = None
     client = None  # a new one
     try:
-        if old and _agrees("There is already a pairing. Keep it, and only choose the rooms again?"):
+        if old and agrees("There is already a pairing. Keep it, and only choose the rooms again?"):
             new = replace(old, address=_ask_address(old.address))
         else:
             address = _ask_address(old.address if old else None)
@@ -134,7 +135,7 @@ def _find_controller(address: str, files: ClientFiles, port: int, root: Path) ->
     print(f"\n    {controller_id}\n")
     print("Compare it with the label on your controller (often called MAC). Upper and lower case")
     print("and the separators do not matter. If it is different, somebody may be in between.")
-    if not _agrees("Is it the same?", default=False):
+    if not agrees("Is it the same?", default=False):
         raise Cancelled("this is not your controller. Nothing was sent")
     return controller_id
 
@@ -200,19 +201,13 @@ def _read_rooms(client: Client) -> dict[str, str]:
         if isinstance(services := device.get("deviceServiceIds"), list) and TARGET in services
     }
     found = {
-        room["id"]: _printable(room.get("name"))
+        room["id"]: printable(room.get("name"), "room without a name")
         for room in rooms
         if isinstance(room.get("id"), str) and room["id"] in heated
     }
     if not found:
         raise Cancelled("the controller has no room with a thermostat")
     return found
-
-
-def _printable(name: object) -> str:
-    """Remove what could change the terminal."""
-    text = "".join(c for c in name if c.isprintable()).strip() if isinstance(name, str) else ""
-    return text or "room without a name"
 
 
 def _choose_rooms(
@@ -263,10 +258,3 @@ def _suggestion(bosch_name: str, known: Sequence[str]) -> str | None:
 def _simple(name: str) -> str:
     """Return the name in the style of the names in our settings."""
     return re.sub(r"[\W_]+", "_", name.casefold()).strip("_")
-
-
-def _agrees(question: str, *, default: bool = True) -> bool:
-    while True:
-        answer = input(f"{question} [{'Y/n' if default else 'y/N'}]: ").strip().casefold()
-        if answer in ("", "y", "yes", "n", "no"):
-            return default if not answer else answer.startswith("y")

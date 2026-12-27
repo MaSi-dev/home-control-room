@@ -87,6 +87,18 @@ export interface Heating {
 
 export type HeatingStatus = "ok" | "silent";
 
+export interface Light {
+  name: string;
+  measured_at: Time;
+  reachable: boolean;
+  /** Null: unknown, because the light is not reachable. */
+  on: boolean | null;
+  brightness: number | null;
+  status: LightStatus;
+}
+
+export type LightStatus = "ok" | "silent";
+
 export interface HumidityLimits {
   open_above: number;
   close_below: number;
@@ -102,6 +114,7 @@ export interface Room {
   latest: Reading | null;
   climate: Climate;
   heating: Heating | null;
+  lights: Light[];
   limits: HumidityLimits;
   open_ticket: { id: number; number: string } | null;
 }

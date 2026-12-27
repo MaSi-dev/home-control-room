@@ -88,6 +88,9 @@ test_demo() {
     expect "each of them has a heating" test "$(query "SELECT string_agg(DISTINCT name, ' ' ORDER BY name)
         FROM heating_readings JOIN rooms ON rooms.id = room_id")" = "bathroom bedroom living_room"
     expect "its simulator is healthy" healthy bosch-simulator
+    expect "each room has lights" test "$(query "SELECT string_agg(DISTINCT name, ' ' ORDER BY name)
+        FROM light_states JOIN rooms ON rooms.id = room_id")" = "bathroom bedroom living_room"
+    expect "their simulator is healthy" healthy ikea-simulator
 
     test_too_much_for_the_broker # before the next one, which throws the worker out of the broker
     test_topics "$(secret demo/mqtt_collector_password)" "$(secret demo/mqtt_worker_password)"
@@ -213,7 +216,7 @@ ${PROJECT}_internal true 5m "
     in_docker history --no-trunc "$(in_docker inspect -f '{{.Config.Image}}' "$(container api)")" >>"$file"
     for service in mqtt db worker api; do in_docker logs "$(container "$service")" >>"$file" 2>&1; done
     for name in db_owner_password db_api_password db_worker_password mqtt_collector_password \
-        mqtt_worker_password mqtt_bosch_password; do
+        mqtt_worker_password mqtt_bosch_password mqtt_ikea_password; do
         refuse "$name is not in settings, logs or the image" grep -qF "$(secret "$name")" "$file"
     done
     expect "other users cannot read the secrets" test "$(stat -c %a "$CHECKOUT/secrets")" = 700

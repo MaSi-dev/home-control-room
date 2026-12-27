@@ -16,12 +16,13 @@ test("the room shows its heating next to the sensor", async ({ page, openAs }) =
   await expect(panel(page)).toContainText(
     "The app only shows these values and cannot change them.",
   );
-  // First what the sensor says, then the heating, and the settings at the end.
+  // First what the sensor says, then the other devices, and the settings at the end.
   await expect(page.locator("section.panel h2")).toHaveText([
     "Temperature",
     "Humidity",
     "Mould risk: low",
     "Heating",
+    "Lights",
     "Humidity limits",
   ]);
   // The sensor keeps its own temperature.

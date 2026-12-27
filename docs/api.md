@@ -124,6 +124,9 @@ when they no longer count. The address comes from the proxy in front of the API.
       "latest": {"measured_at": "2030-01-01T12:00:00Z", "temperature": 21.5, "humidity": 45.0, "battery": 87, "rssi": -66},
       "climate": {"dew_point": 9.1, "absolute_humidity": 8.5, "known_hours": 24, "damp_hours": 0, "surface_humidity": 61, "mould_risk": "low"},
       "heating": {"measured_at": "2030-01-01T12:00:00Z", "temperature": 22.1, "target_temperature": 21.0, "valve_position": 35, "status": "ok"},
+      "lights": [
+        {"name": "Ceiling", "measured_at": "2030-01-01T12:00:00Z", "reachable": true, "on": true, "brightness": 60, "status": "ok"}
+      ],
       "limits": {"open_above": 65.0, "close_below": 60.0, "minutes": 30},
       "open_ticket": {"id": 7, "number": "INC-000007"}
     }
@@ -181,9 +184,21 @@ them.
 - `status` is `silent` if `measured_at` is 10 minutes old or older. Otherwise it is `ok`.
 - Values with a time in the future, from a clock that was wrong, are never here.
 - The heating never opens a ticket and does not change `climate`.
-- A room can have only heating. Then `had_sensor` is `false`, `status` is `no_data` and `latest` is `null`.
-  When the last heating value of such a room is older than 7 days, `GET /api/rooms` no longer returns it,
-  until there is a new value. All other paths still know it. A room with `had_sensor` always stays.
+- A room can have only heating or lights. Then `had_sensor` is `false`, `status` is `no_data` and `latest` is
+  `null`. When the last heating value and the last message about the lights of such a room are older than 7
+  days, `GET /api/rooms` no longer returns it, until there is a new one. All other paths still know it. A room
+  with `had_sensor` always stays.
+
+`lights` is the latest state of each light in the room, sorted by name, or an empty list. This API cannot change
+them, and it has no path for the older states.
+
+- `on` is `null` if the light is not `reachable`. Then nobody knows its state.
+- `brightness` is from 1 to 100 %. It is `null` if the light is not on or cannot be dimmed.
+- `measured_at` is the time of the last message with this state, and not when the light was switched. `status`
+  follows the same rule as for `heating`.
+- States with a time in the future, from a clock that was wrong, are never here.
+- A light that has been missing for a day while others reported is not in the list any more.
+- Lights never open a ticket.
 
 `GET /api/rooms/{id}/history?range=24h|7d|30d`:
 

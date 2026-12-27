@@ -165,6 +165,16 @@ class Heating(BaseModel):
     status: Literal["ok", "silent"]
 
 
+# What a light reports. `on` is null for a light that is not reachable.
+class Light(BaseModel):
+    name: str
+    measured_at: Time
+    reachable: bool
+    on: bool | None
+    brightness: int | None
+    status: Literal["ok", "silent"]
+
+
 class HumidityLimits(BaseModel):
     open_above: float
     close_below: float
@@ -191,6 +201,7 @@ class Room(BaseModel):
     latest: Reading | None
     climate: Climate
     heating: Heating | None
+    lights: list[Light]
     limits: HumidityLimits
     open_ticket: OpenTicket | None
 

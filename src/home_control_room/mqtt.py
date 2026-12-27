@@ -22,6 +22,10 @@ ALL_READINGS = "hcr/readings/#"
 HEATING = "hcr/heating/"
 BOSCH_TOPIC = HEATING + "bosch"
 ALL_HEATING = HEATING + "#"
+# What lamps report.
+LIGHTS = "hcr/lights/"
+IKEA_TOPIC = LIGHTS + "ikea"
+ALL_LIGHTS = LIGHTS + "#"
 
 # The server rejects longer names, so the collector must not accept them either.
 MAX_ROOM_LENGTH = 100

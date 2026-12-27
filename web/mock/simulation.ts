@@ -5,6 +5,7 @@ import type {
   HistoryPoint,
   HistoryRange,
   HumidityLimits,
+  Light,
   Reading,
   Room,
   RoomStatus,
@@ -37,6 +38,16 @@ export interface SimulatedRoom {
   /** Only if they are different from the normal ones. */
   limits?: HumidityLimits;
   heating?: SimulatedHeating;
+  lights?: SimulatedLight[];
+}
+
+export interface SimulatedLight {
+  name: string;
+  /** Null: not reachable. */
+  on: boolean | null;
+  /** Without it, the light cannot be dimmed. */
+  brightness?: number;
+  silentFor?: number; // as for the heating
 }
 
 export interface SimulatedHeating {
@@ -60,6 +71,7 @@ export const ROOMS: readonly SimulatedRoom[] = [
     gaps: [],
     shower: true,
     heating: { temperature: 23.4, target: 23, valve: 0 },
+    lights: [{ name: "Mirror", on: true }],
   },
   {
     id: 2,
@@ -102,6 +114,10 @@ export const ROOMS: readonly SimulatedRoom[] = [
     rssi: -58,
     gaps: [],
     heating: { temperature: 20.4, target: 21, valve: 40, silentFor: 2 * HOUR },
+    lights: [
+      { name: "Worktop", on: true, brightness: 80, silentFor: 2 * HOUR },
+      { name: "Ceiling", on: false },
+    ],
   },
   {
     id: 1,
@@ -112,6 +128,11 @@ export const ROOMS: readonly SimulatedRoom[] = [
     rssi: -66,
     gaps: [{ from: 3 * DAY, to: 2.8 * DAY }],
     heating: { temperature: 21.9, target: 22, valve: 35 },
+    lights: [
+      { name: "Reading lamp", on: false },
+      { name: "Ceiling", on: true, brightness: 60 },
+      { name: "Shelf", on: null },
+    ],
   },
   {
     id: 7,
@@ -214,10 +235,25 @@ function latestReading(room: SimulatedRoom, now: number): Reading | null {
   };
 }
 
+function lastMessage({ silentFor }: { silentFor?: number }, now: number): number {
+  return silentFor === undefined ? Math.floor(now / MINUTE) * MINUTE : START - silentFor;
+}
+
+function lightOf(light: SimulatedLight, now: number): Light {
+  const time = lastMessage(light, now);
+  return {
+    name: light.name,
+    measured_at: iso(time),
+    reachable: light.on !== null,
+    on: light.on,
+    brightness: (light.on && light.brightness) || null,
+    status: now - time >= 10 * MINUTE ? "silent" : "ok",
+  };
+}
+
 function heatingOf({ heating }: SimulatedRoom, now: number): Heating | null {
   if (!heating) return null;
-  const time =
-    heating.silentFor === undefined ? Math.floor(now / MINUTE) * MINUTE : START - heating.silentFor;
+  const time = lastMessage(heating, now);
   return {
     measured_at: iso(time),
     temperature: heating.temperature,
@@ -310,6 +346,7 @@ export function simulatedRooms(rooms: readonly SimulatedRoom[], now: number): Ro
       latest,
       climate: climateOf(latest, status === "ok" ? lastDay(room, now) : null),
       heating: heatingOf(room, now),
+      lights: (room.lights ?? []).map((light) => lightOf(light, now)),
       limits: room.limits ?? LIMITS,
       open_ticket: null,
     };

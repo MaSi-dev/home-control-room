@@ -2,7 +2,7 @@
 
 import dataclasses
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import psycopg
 
@@ -10,6 +10,7 @@ from home_control_room.server import humidity_check
 from home_control_room.server.humidity import LOOK_BACK
 from home_control_room.server.readings import (
     HeatingReading,
+    LightReading,
     Message,
     Reading,
     Rejection,
@@ -19,6 +20,10 @@ from home_control_room.server.readings import (
 
 # For each room, so that a long backlog is deleted in short transactions.
 DELETE_BATCH = 1000
+
+# After a longer pause nobody knows what a light did in between. So its next message starts a new
+# row, also with the same state. This also keeps the times of a wrong clock in their own rows.
+MAX_PAUSE = timedelta(minutes=10)
 
 _ADD_ROOM = """
     INSERT INTO rooms (name)
@@ -130,6 +135,48 @@ _KEEP_HEATING = """
 _DELETE_WRONG = {Reading: _DELETE_WRONG_READING, HeatingReading: _DELETE_WRONG_HEATING}
 _ADD = {Reading: _ADD_READING, HeatingReading: _ADD_HEATING}
 
+# Most messages only confirm the state of before. If a row already covers the time of a message with
+# the same state, it was only delivered twice.
+# But after the clock was set back, a row can reach into the future. It is from the wrong clock, so
+# it must not swallow what a light really reports now. Then a new row starts, as for another state.
+_ADD_LIGHT = """
+    WITH previous AS (
+        SELECT light_states.*, (is_reachable, is_on, brightness) IS NOT DISTINCT FROM
+            (%(is_reachable)s::boolean, %(is_on)s::boolean, %(brightness)s::smallint) AS is_same
+        FROM light_states JOIN rooms ON rooms.id = room_id
+        WHERE name = %(room)s AND light = %(light)s AND changed_at <= %(measured_at)s
+        ORDER BY changed_at DESC LIMIT 1
+    ), confirmed AS (
+        UPDATE light_states SET confirmed_at = %(measured_at)s FROM previous
+        WHERE light_states.room_id = previous.room_id AND light_states.light = previous.light
+            AND light_states.changed_at = previous.changed_at AND is_same
+            AND previous.confirmed_at < %(measured_at)s
+            AND previous.confirmed_at >= %(measured_at)s - %(max_pause)s
+        RETURNING light_states.room_id
+    )
+    INSERT INTO light_states
+        (room_id, light, changed_at, confirmed_at, is_reachable, is_on, brightness)
+    SELECT id, %(light)s, %(measured_at)s, %(measured_at)s, %(is_reachable)s, %(is_on)s,
+        %(brightness)s
+    FROM rooms WHERE name = %(room)s AND NOT EXISTS (SELECT FROM confirmed)
+        AND NOT EXISTS (
+            SELECT FROM previous WHERE is_same AND confirmed_at >= %(measured_at)s
+                AND (confirmed_at <= %(now)s OR %(measured_at)s > %(now)s)
+        )
+    ON CONFLICT DO NOTHING
+"""
+_DELETE_OLD_LIGHTS = """
+    DELETE FROM light_states USING (
+        SELECT room_id, light, changed_at FROM light_states
+        WHERE confirmed_at < %(limit)s LIMIT %(batch)s
+    ) AS expired
+    WHERE light_states.room_id = expired.room_id AND light_states.light = expired.light
+        AND light_states.changed_at = expired.changed_at
+"""
+# These are not marked as wrong, but deleted: nobody needs them, and they show habits. A row that
+# begins before this time and ends after it was continued by the wrong clock.
+_DELETE_WRONG_LIGHTS = "DELETE FROM light_states WHERE confirmed_at > %s"
+
 
 class ReadingStore:
     """All database work of the worker, with one connection in autocommit mode."""
@@ -156,6 +203,10 @@ class ReadingStore:
             for message in messages:
                 if isinstance(message, Rejection):
                     cursor.execute(_NOTE_REJECTION, dataclasses.asdict(message))
+                elif isinstance(message, LightReading):
+                    state = dataclasses.asdict(message) | {"max_pause": MAX_PAUSE, "now": now}
+                    cursor.execute(_ADD_LIGHT, state)
+                    continue
                 else:
                     # A reading that cannot be real yet never replaces another one.
                     if message.measured_at <= now + max_future(message):
@@ -185,7 +236,7 @@ class ReadingStore:
         parameters = {"limit": limit, "look_back": LOOK_BACK, "batch": batch}
         return sum(
             self._connection.execute(statement, parameters).rowcount
-            for statement in (_DELETE_OLD, _DELETE_OLD_HEATING)
+            for statement in (_DELETE_OLD, _DELETE_OLD_HEATING, _DELETE_OLD_LIGHTS)
         )
 
     def rooms_behind(self, limit: datetime) -> int:
@@ -200,7 +251,7 @@ class ReadingStore:
         return humidity_check.room_ids(self._connection)
 
     def forget_wrong_times(self, wrong_times: WrongTimes) -> int:
-        """Never use what has a wrong time. Return the number of such readings."""
+        """Never use readings with a wrong time. Return their number."""
         # All or nothing, as explained there.
         with self._connection.transaction(), self._connection.cursor() as cursor:
             marked = humidity_check.forget_wrong_times(self._connection, wrong_times)
@@ -210,6 +261,14 @@ class ReadingStore:
                 cursor.executemany(_KEEP_HEATING, heating)
                 marked -= cursor.rowcount
             return marked
+
+    def delete_wrong_lights(self, now: datetime) -> int:
+        """Delete all states of lights from a later time than now, and return their number.
+
+        `now` is the first moment in which the clock can be trusted. Later, nobody can tell wrong
+        states and real ones apart. So this must work before the next message is stored.
+        """
+        return self._connection.execute(_DELETE_WRONG_LIGHTS, [now]).rowcount
 
     def correct_times(self, until: datetime, meanwhile: Mapping[str, float]) -> None:
         """Begin the check of all rooms again after the clock was set. Before, it said `until`.

@@ -32,8 +32,10 @@ from paho.mqtt.client import Client, MQTTMessage, error_string
 
 from home_control_room.mqtt import (
     ALL_HEATING,
+    ALL_LIGHTS,
     ALL_READINGS,
     HEATING,
+    LIGHTS,
     REJECTED,
     BrokerSettings,
     SettingsError,
@@ -44,12 +46,14 @@ from home_control_room.server.database import connection_options
 from home_control_room.server.readings import (
     MAX_FUTURE,
     InvalidMessage,
+    LightReading,
     Message,
     Reading,
     Rejection,
     WrongTimes,
     parse,
     parse_heating,
+    parse_light,
     parse_rejection,
     problem_with_time,
 )
@@ -69,6 +73,7 @@ STEADY_TIME = 3600.0  # seconds without a change of the clock before it is trust
 MAX_CLOCK_CHANGE = 60.0  # seconds; smaller corrections are normal
 SUBSCRIBE_TIMEOUT = 30.0  # seconds
 MAX_BATCH = 100  # messages in one transaction
+MAX_KNOWN_LIGHTS = 10_000  # messages; with 10 lights, these are about 16 hours
 RECEIVE_TIMEOUT = 1.0  # seconds; also the longest delay of a clean stop
 RETRY_DELAY = 1.0  # seconds; doubled after each attempt that fails
 MAX_RETRY_DELAY = 30.0  # seconds
@@ -164,6 +169,7 @@ class Worker:
         self._wrong_times_forgotten = False  # since the clock is steady
         self._next_marking = 0.0
         self._marking_failed = False  # logged once, not on each attempt
+        self._known_lights: dict[LightReading, None] = {}  # what was stored last, in this order
 
     def stop(self) -> None:
         self._stop.set()
@@ -260,7 +266,7 @@ class Worker:
             if reason.is_failure:
                 self._refusal = reason
             else:
-                client.subscribe([(ALL_READINGS, 1), (ALL_HEATING, 1)])
+                client.subscribe([(ALL_READINGS, 1), (ALL_HEATING, 1), (ALL_LIGHTS, 1)])
 
         def on_subscribe(client, userdata, message_id, reasons, properties) -> None:
             if any(reason.is_failure for reason in reasons):
@@ -311,6 +317,9 @@ class Worker:
 
         A rejection from the future is never stored, because it would hide the later ones. The
         collector sends it again as long as the problem exists.
+
+        The state of a light that comes twice is skipped here. A wrong one was deleted, so only this
+        keeps it from coming back when its time is there.
         """
         contents = []
         for message in messages:
@@ -318,6 +327,8 @@ class Worker:
                 content = _parser(message.topic)(message.payload)
             except InvalidMessage as error:
                 logger.warning("skipping an invalid message: %s", error)
+                continue
+            if content in self._known_lights:
                 continue
             problem = problem_with_time(content, now=moment.utc, max_age=self._retention)
             contents.append((content, problem))
@@ -335,6 +346,9 @@ class Worker:
             self._save_all(store, valid, moment)
         except (psycopg.DataError, psycopg.IntegrityError):
             self._save_one_by_one(store, valid, moment)
+        self._known_lights |= dict.fromkeys(m for m in valid if isinstance(m, LightReading))
+        while len(self._known_lights) > MAX_KNOWN_LIGHTS:
+            del self._known_lights[next(iter(self._known_lights))]
 
     def _save_one_by_one(self, store: ReadingStore, valid: list[Message], moment: Moment) -> None:
         for message in valid:
@@ -411,9 +425,17 @@ class Worker:
         counts, because the app shows such a reading as the current one when its time comes.
 
         An error here must never stop the storing of readings. A lock delays them by 0.2 seconds.
+        Only the lights are different: nothing else uses their table, so an error there would also
+        stop the storing itself.
         """
         now = moment.monotonic
-        if not self._wrong_times or now < self._next_marking or not self._is_still_right(moment):
+        if not self._wrong_times or not self._is_still_right(moment):
+            return
+        if not self._wrong_times.lights_are_right:
+            if deleted := store.delete_wrong_lights(self._wrong_times.now):
+                logger.warning("deleted %d states of lights, their time was wrong", deleted)
+            self._wrong_times.lights_are_right = True
+        if now < self._next_marking:
             return
         if self._uncorrected(moment):
             return  # it needs the readings before their mark, and tries again
@@ -462,6 +484,8 @@ class Worker:
 def _parser(topic: str) -> Callable[[bytes], Message]:
     if topic.startswith(HEATING):
         return parse_heating
+    if topic.startswith(LIGHTS):
+        return parse_light
     return parse_rejection if topic.endswith(REJECTED) else parse
 
 

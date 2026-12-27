@@ -1,7 +1,7 @@
 """Run a command in a real terminal and type answers when it asks.
 
 Programs read passwords directly from the terminal and throw away what was typed too early. So
-this waits for each question, which must end with a colon.
+this waits for each question, which must end with a colon, and after which the program waits.
 
 Usage: python terminal.py ANSWER... -- COMMAND...
 """
@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 TIMEOUT = 60  # seconds without any output
+PAUSE = 0.2  # seconds; a line that ends with a colon can arrive before its end of line
 
 
 def run_in_terminal(command, answers, **options):
@@ -39,7 +40,8 @@ def run_in_terminal(command, answers, **options):
             if not data:  # macOS
                 break
             shown += data
-            if shown[asked:].rstrip(b" ").endswith(b":") and answers:
+            is_question = shown[asked:].rstrip(b" ").endswith(b":")
+            if is_question and answers and not select.select([ours], [], [], PAUSE)[0]:
                 asked = len(shown)
                 os.write(ours, answers.pop(0).encode() + b"\n")
         return process.wait(TIMEOUT), shown.decode()

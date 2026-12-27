@@ -52,6 +52,7 @@ SAVED = {
     "users": 2,
     "readings": 1,
     "heating_readings": 7,
+    "light_states": 8,
     "tickets": 4,
     "ticket_history": 4,
     "audit_log": 2,
@@ -113,6 +114,17 @@ COLUMNS = {
             "target_temperature numeric(4,1)",
             "valve_position smallint",
             "clock_was_wrong boolean",
+        ],
+    },
+    "light_states": {
+        8: [
+            "room_id integer",
+            "light text",
+            "changed_at timestamp with time zone",
+            "confirmed_at timestamp with time zone",
+            "is_reachable boolean",
+            "is_on boolean",
+            "brightness smallint",
         ],
     },
     "tickets": {

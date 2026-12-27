@@ -27,7 +27,8 @@ RANGES = {
 # The values are deleted by age. So without any value, the age of the room itself counts.
 _IS_GONE = """
     NOT had_sensor
-    AND coalesce(greatest(heating_at), created_at) < statement_timestamp() - interval '7 days'
+    AND coalesce(greatest(heating_at, lights_at), created_at)
+        < statement_timestamp() - interval '7 days'
 """
 
 # Readings with `clock_was_wrong` are never shown. This is only noted after the clock was right for
@@ -35,15 +36,36 @@ _IS_GONE = """
 # One search per room, because the primary key of the readings starts with the room.
 # The averages of each hour are for the risk of mould. The app asks every 30 seconds, and this way
 # 24 numbers leave the database and not 1440. This day ends now: a reading from the next minutes may
-# be shown, but it cannot say anything about the last 24 hours. The heating has no such minutes,
-# because its collector uses the clock of this computer.
+# be shown, but it cannot say anything about the last 24 hours. The heating and the lights have no
+# such minutes, because their collectors use the clock of this computer.
+# A light can have thousands of rows. So `known_lights` jumps from one light to the next in the
+# primary key, with one search each. One that was missing for a day while others reported was
+# removed or has a new name. A row that is confirmed in the future is from a wrong clock.
+# After a correction of the clock, the rows of a light can overlap. So the latest state is the one
+# that was confirmed last, and of two, the one that began later.
 _ROOMS = f"""
+    WITH RECURSIVE known_lights AS (
+        (SELECT room_id, light FROM light_states ORDER BY room_id, light LIMIT 1)
+        UNION ALL
+        SELECT following.* FROM known_lights CROSS JOIN LATERAL (
+            SELECT room_id, light FROM light_states
+            WHERE (room_id, light) > (known_lights.room_id, known_lights.light)
+            ORDER BY room_id, light LIMIT 1
+        ) AS following
+    ), latest_lights AS (
+        SELECT latest_state.* FROM known_lights CROSS JOIN LATERAL (
+            SELECT * FROM light_states
+            WHERE room_id = known_lights.room_id AND light = known_lights.light
+                AND confirmed_at <= statement_timestamp()
+            ORDER BY confirmed_at DESC, changed_at DESC LIMIT 1
+        ) AS latest_state
+    )
     SELECT id, name, measured_at, temperature::float8, humidity::float8, battery, rssi,
         CASE WHEN last_rejected_at <= statement_timestamp() + interval '5 minutes'
             THEN last_rejected_at END AS last_rejected_at, statement_timestamp() AS server_time,
         humidity_open_above::float8 AS open_above, humidity_close_below::float8 AS close_below,
         humidity_minutes AS minutes, ticket_id, ticket_number, hourly_temperature, hourly_humidity,
-        newest_of_day, heating_at, heating_temperature, target_temperature, valve_position,
+        newest_of_day, heating_at, heating_temperature, target_temperature, valve_position, lights,
         had_sensor, {_IS_GONE} AS is_gone
     FROM rooms LEFT JOIN LATERAL (
         SELECT * FROM readings
@@ -76,6 +98,15 @@ _ROOMS = f"""
             AND measured_at <= statement_timestamp()
         ORDER BY measured_at DESC LIMIT 1
     ) AS latest_heating ON true
+    CROSS JOIN LATERAL (
+        SELECT coalesce(json_agg(json_build_object('name', light, 'measured_at', confirmed_at,
+            'reachable', is_reachable, 'on', is_on, 'brightness', brightness) ORDER BY light)
+            FILTER (WHERE confirmed_at >
+                (SELECT max(confirmed_at) FROM latest_lights) - interval '1 day'), '[]') AS lights,
+            max(confirmed_at) AS lights_at
+        FROM latest_lights
+        WHERE room_id = rooms.id
+    ) AS lights_of_room
     ORDER BY name
 """  # noqa: S608
 

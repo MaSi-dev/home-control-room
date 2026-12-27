@@ -8,7 +8,9 @@ import {
   isFresh,
   issuesOf,
   isTooHumid,
+  lightStatusOf,
   mouldRiskOf,
+  onlyLightOf,
   roomName,
   statusOf,
 } from "../lib/rooms.ts";
@@ -50,10 +52,13 @@ export function Overview() {
   else if (troubled.length > 1) verdict = t.overview.attention(troubled.length);
   else if (first) verdict = t.overview.oneIssue(first.name, t.issues[first.issues[0] as Issue]);
   // An estimate is no reason for an alarm, and a new sensor has none yet. But then nobody knows
-  // that all rooms are fine. The same is true for a heating that reports nothing.
+  // that all rooms are fine. The same is true for a heating or a light that reports nothing.
   else if (
     rooms.some(
-      (room) => mouldRiskOf(room, now) !== "low" || heatingStatusOf(room, now) === "silent",
+      (room) =>
+        mouldRiskOf(room, now) !== "low" ||
+        heatingStatusOf(room, now) === "silent" ||
+        room.lights.some((light) => lightStatusOf(light, now) === "silent"),
     )
   ) {
     verdict = t.overview.notUrgent;
@@ -101,8 +106,9 @@ function RoomPlate({
   const { latest } = room;
   // The heating has its place on the page of the room. Here it only fills an empty plate.
   const heating = hasOnlyHeating(room) ? room.heating : null;
+  const light = onlyLightOf(room);
   const tooHumid = !old && isTooHumid(room, now);
-  const faded = old || !isFresh(heating ?? latest, now);
+  const faded = old || !isFresh(heating ?? light ?? latest, now);
   const status = statusOf(room, now);
   return (
     <li class={`plate ${tooHumid ? "humid" : ""} ${faded ? "faded" : ""}`}>
@@ -111,7 +117,7 @@ function RoomPlate({
           {/* The link covers the whole plate, but a screen reader reads only the name. */}
           <a href={href({ page: "room", id: room.id, range: "24h" })}>{name}</a>
         </h2>
-        {!heating && <SensorStatus status={status} old={old} />}
+        {!heating && !light && <SensorStatus status={status} old={old} />}
       </div>
       {latest ? (
         <>
@@ -166,6 +172,13 @@ function RoomPlate({
           <p class="plate-empty">{t.heating.only}</p>
           <p class="plate-foot">
             <Age reading={heating} now={now} />
+          </p>
+        </>
+      ) : light ? (
+        <>
+          <p class="plate-empty">{t.lights.only}</p>
+          <p class="plate-foot">
+            <Age reading={light} now={now} />
           </p>
         </>
       ) : (

@@ -33,7 +33,8 @@ It prints the address, http://127.0.0.1:8081, and the logins. Use Chrome, Edge o
 Safari [does not keep the login](#web-app-on-the-server) there. The bedroom is suspicious, because
 the demo also [imitates its sensor](#imitated-sensors). The bathroom has an open
 [ticket](#humidity-tickets), because it is too humid after a shower. The heating values come from an
-invented [Bosch controller](#heating-with-a-bosch-controller).
+invented [Bosch controller](#heating-with-a-bosch-controller), and the lights from an invented
+[IKEA gateway](#lights-from-an-ikea-gateway).
 
 ## Read real sensors
 
@@ -306,6 +307,7 @@ The server stores the readings. It runs in containers:
 | `caddy` | takes the connections of the browsers with HTTPS and passes them on to `api` |
 | `api` | logins, the web API and the [web app](#web-app-on-the-server) |
 | `bosch` | reads the thermostats of a [Bosch controller](#heating-with-a-bosch-controller). It exists only after you have paired it |
+| `ikea` | reads the lights of an [IKEA gateway](#lights-from-an-ikea-gateway). It exists only after you have paired it |
 | `db` | the database, PostgreSQL |
 | `migrate` | brings the tables up to date after an update, then ends |
 
@@ -428,10 +430,10 @@ yourself out.**
 
 ### Backup and restore
 
-A **backup** contains all readings and heating values, room names, limits, tickets with their comments,
-users and the audit log. Passwords are only in it as hashes. Sessions, network addresses, the key of the
-[certificate](#certificate) and the pairing with a Bosch controller are not in it. Copy it to another place,
-because the SD card can fail. Old backups are not deleted.
+A **backup** contains all readings, heating values and states of lights, room names, limits, tickets with
+their comments, users and the audit log. Passwords are only in it as hashes. Sessions, network addresses,
+the key of the [certificate](#certificate) and the pairings with a Bosch controller or an IKEA gateway are
+not in it. Copy it to another place, because the SD card can fail. Old backups are not deleted.
 
 **Keep backups as safe as the Pi itself.** Whoever can read one sees all data. Whoever can change one
 can change the data, for example add an admin, and you would not notice it after a restore. But a backup
@@ -633,12 +635,82 @@ The heating never opens a ticket and does not change the mould risk. The thermos
 radiator, so it can show another temperature than the sensor. The reasons are in
 [decision 0012](docs/decisions/0012-bosch.md).
 
+### Lights from an IKEA gateway
+
+If you have the old IKEA TRADFRI gateway, the web app can also show for each light whether it is on, its
+brightness and whether the gateway can reach it. **It only reads.** It cannot switch a light. Without a
+gateway, you need nothing from this section. The newer hub DIRIGERA works in another way and is not supported.
+
+Before you start:
+
+- **This data shows habits:** when somebody is at home, awake or away. All users of the web app see the current
+  state, so ask everybody who lives with you. You can leave lights out.
+- You need the IP address of the gateway and the security code on the label under it. In your router, set that
+  the gateway always gets the same address.
+- The key that this creates could also switch lights, because the gateway has no key that can only read. Only our
+  program limits itself. So nobody else may get this key.
+
+Then, on the Pi:
+
+1. Update the server: `deploy/server.sh install`
+2. Start the pairing in a terminal:
+
+   ```sh
+   deploy/server.sh pair-ikea
+   ```
+
+3. Enter the address.
+4. Type the security code. You cannot see it. It is used once and not saved.
+5. Choose a room and a name for each light. Use the same names of rooms as for the sensors, so that the web app
+   shows everything of a room together. A minus sign as the room leaves a light out.
+
+   The number next to each name tells two lights apart that have the same name in the IKEA app. To find out which
+   one is which, stop with Ctrl+C, rename one in the app for a moment, and run the command again. Then
+   keep the pairing.
+
+If the gateway does not accept the code, check it: upper and lower case matter. If there is no answer, check the
+address, and restart the gateway.
+
+| Task | Command |
+|---|---|
+| Choose the lights again, or change the address | `deploy/server.sh pair-ikea`, and keep the pairing |
+| Is it running? | `deploy/server.sh status` |
+| Messages of this program, without names and states | `sudo docker logs -f home-control-room-ikea-1` |
+| Stop it and delete the key | `deploy/server.sh unpair-ikea` |
+
+The program asks the gateway once a minute, so a change appears after about a minute. "Not reachable" often means that
+a light has no power, for example because of a wall switch. The gateway then still remembers the last state, but
+the web app does not show it as if it were true.
+
+The gateway is said to forget a key that was not used for about 6 weeks. If the web app shows only old states,
+look at the messages of the program. If they say so, run `pair-ikea` again and do not keep the pairing.
+After a new pairing, no new states arrive until you have chosen all lights again. Until then, the web app shows the
+last states, with their time. The names from before are only suggestions. Check each one, because a gateway that
+was reset can give its numbers to other lights. A room that only had lights and gets another name, or is left
+out, is still shown for 7 days.
+
+`unpair-ikea` deletes our key, but **our name stays in the gateway.** Nobody can use it without the key. We know
+no way to remove only this name. If somebody else may have the key, only a reset of the gateway helps for sure, and
+this removes your lights from it too. States that are already stored stay until they are too old.
+`uninstall --delete-data` removes the pairing too, and `uninstall` alone keeps it.
+
+An update also brings a new version of this program. If it does not run, the update still works, and the
+script says what is wrong. The rest of the server does not need it.
+
+The key and the address are in `/etc/home-control-room/ikea/`. Only the administrator and this container can read
+them. They are not in a backup of the database, so on a new Pi, pair again. The states of the lights are in the
+database and its backups, but never in a ticket or a log.
+
+This was never tested with a real gateway until now. The reasons for all this are in
+[decision 0013](docs/decisions/0013-ikea.md).
+
 ### How long data is kept
 
 | Data | Kept |
 |---|---|
 | Readings and heating values in the database | 365 days. Change `READINGS_RETENTION_DAYS` in `.env`, at least 31 |
-| Readings that wait in the broker while the database is down | until they are stored, up to 50 000. That is 3 days for 10 sensors, or 2 with the heating of 7 rooms |
+| States of lights in the database | as long as readings. There is only a new row when something changes, or after a pause |
+| Readings that wait in the broker while the database is down | until they are stored, up to 50 000. That is 3 days for 10 sensors, 2 with the heating of 7 rooms, or 30 hours with 10 lights as well |
 | Readings that wait in the collector while the broker is down | up to 6000. That is 10 hours for 10 sensors |
 | Sessions of the web app | 7 days without use, 30 days at most |
 | Network addresses of failed logins | about 15 minutes |
@@ -646,10 +718,10 @@ radiator, so it can show another temperature than the sensor. The reasons are in
 | Log of each container, without readings | the last 15 MB |
 | Backups | until you delete them |
 
-With 10 sensors, a year of readings needs about 500 MB, and the heating of 7 rooms about 370 MB. Old
-readings are deleted once a day, but only if the clock of the Pi was not set during the last hour.
-Otherwise a wrong clock could delete all of them. A room also keeps them as long as its humidity could
-not be checked. The log of the worker then says so once a day.
+With 10 sensors, a year of readings needs about 500 MB, and the heating of 7 rooms about 370 MB. 10 lights
+that change 20 times a day need about 10 MB. Old readings are deleted once a day, but only if the clock of
+the Pi was not set during the last hour. Otherwise a wrong clock could delete all of them. A room also keeps
+them as long as its humidity could not be checked. The log of the worker then says so once a day.
 
 ### Uninstall
 
@@ -790,10 +862,12 @@ tests/deploy/in_throwaway_system.sh test_https.sh network
 tests/deploy/in_throwaway_system.sh test_https.sh authority
 tests/deploy/in_throwaway_system.sh test_browsers.sh
 tests/deploy/in_throwaway_system.sh test_bosch.sh
+tests/deploy/in_throwaway_system.sh test_ikea.sh
 ```
 
 [test_bosch.sh](tests/deploy/test_bosch.sh) pairs the server with an invented Bosch controller, which the
-demo and the other tests use too.
+demo and the other tests use too. [test_ikea.sh](tests/deploy/test_ikea.sh) does the same with an invented
+IKEA gateway.
 
 A new table in the database needs a decision: is its content part of a backup? Add it to one of the two
 lists in [backup.py](src/home_control_room/server/backup.py), with the number of its migration. A test
