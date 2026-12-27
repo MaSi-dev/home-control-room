@@ -95,6 +95,24 @@ def test_the_first_reading_of_a_sensor_does_not_wait_for_a_lock(save, worker_db,
     assert sensors(worker_db) == {"bedroom": True, "attic": True, "hall": True}
 
 
+def test_the_only_message_of_a_sensor_is_noted_after_a_lock(store, save, worker_db, owner):
+    save([heating(0), heating(0, room="attic"), heating(0, room="hall")])
+    owner.execute("UPDATE rooms SET last_rejected_at = %s WHERE name = 'attic'", [START])
+    worker_db.execute("SET lock_timeout = '100ms'")
+    with owner.transaction():
+        owner.execute("SELECT FROM rooms WHERE name = 'bedroom' FOR NO KEY UPDATE")
+        save([reading(0)])
+        assert len(store.rooms()) == 3  # this does not wait either
+        assert sensors(worker_db) == {"bedroom": False, "attic": True, "hall": False}
+        # Until it is noted, the reading is the only sign of the sensor.
+        owner.execute("UPDATE rooms SET humidity_checked_until = %s", [START + timedelta(days=99)])
+    assert store.delete_older_than(START + timedelta(minutes=1)) == 3  # only the heating
+    assert count(worker_db) == 1
+    store.rooms()
+    assert sensors(worker_db) == {"bedroom": True, "attic": True, "hall": False}
+    assert store.delete_older_than(START + timedelta(minutes=1)) == 1
+
+
 def test_same_reading_is_stored_once_and_the_first_one_wins(save, worker_db):
     save([reading(0), reading(0)])
     save([reading(0, temperature=99.0), reading(1)])
