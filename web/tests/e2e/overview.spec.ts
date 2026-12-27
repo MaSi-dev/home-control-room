@@ -104,16 +104,15 @@ test("tells a problem of the server apart from a missing connection", async ({
   mock.failure = "unavailable";
   await page.clock.runFor(31_000);
   await expect(page.getByText("The control room has a problem.")).toBeVisible();
-  // This page asks once more at once. If that worked, the button would be gone before the click.
-  let answers = 0;
-  page.on("response", (one) => {
-    if (one.url().endsWith("/api/session")) answers += 1;
-  });
   await page.reload();
   await expect(page.getByRole("heading", { name: "The control room has a problem" })).toBeVisible();
-  await expect.poll(() => answers).toBeGreaterThan(1);
-  mock.failure = null;
+  // The app also asks by itself, for example when the window gets the focus. So the problem goes on
+  // until the button was used. Otherwise the button can be gone before the click.
+  const asked = page.waitForRequest("**/api/session");
   await page.getByRole("button", { name: "Try again" }).click();
+  await asked;
+  mock.failure = null;
+  await page.clock.runFor(10_000);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("5 rooms need a look");
 });
 
