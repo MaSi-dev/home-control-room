@@ -185,6 +185,7 @@ if [[ -n \${BEFORE:-} && \$call == *\$BEFORE* && ! -e $WORK/stopped ]]; then
     fi
     bash -c "\$ACTION" >/dev/null 2>&1
 fi
+if [[ -e $WORK/fails && \$call == *\$(<$WORK/fails)* ]]; then exit 1; fi
 exec $([[ $tool == docker ]] && echo "${DOCKER[*]/#docker//usr/bin/docker}" || echo "/usr/bin/$tool") "\$@"
 TEXT
         chmod +x "$WORK/bin/$tool"

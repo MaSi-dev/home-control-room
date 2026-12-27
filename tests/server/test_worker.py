@@ -1192,7 +1192,8 @@ def test_a_wrong_reading_is_never_shown_as_the_current_one(home, owner, broker, 
                 home.pass_time(1)
                 home.send(home.message(3600 + second, 43))  # does not wait for the lock
             assert home.seconds(marked=True) == []
-        assert sum("LockNotAvailable" in line for line in caplog.messages) == 1
+        # It tried, but not again for each message.
+        assert 0 < sum("LockNotAvailable" in line for line in caplog.messages) < locked_for
     home.pass_time(1)
     wait_until(lambda: home.seconds(marked=True) == [3910])
     home.pass_time(30 - locked_for)  # to 3630

@@ -62,6 +62,83 @@ LEFT_OUT = {
     "login_attempts": 2,  # contains network addresses, and counts only for minutes
     "schema_migrations": 1,  # the manifest has the version, and the migrations write it again
 }
+# The columns of the saved tables and their types, with the number of the migration that adds them,
+# in the order of the tables. Without this, somebody would notice only while restoring that a column
+# is missing, or never that a value was rounded. Columns that PostgreSQL calculates are not here.
+COLUMNS = {
+    "rooms": {
+        1: ["id integer", "name text", "created_at timestamp with time zone"],
+        3: ["last_rejected_at timestamp with time zone"],
+        4: [
+            "humidity_open_above numeric(4,1)",
+            "humidity_close_below numeric(4,1)",
+            "humidity_minutes smallint",
+            "humidity_checked_until timestamp with time zone",
+        ],
+    },
+    "users": {
+        2: [
+            "id integer",
+            "username text",
+            "display_name text",
+            "role text",
+            "active boolean",
+            "password_hash text",
+            "password_changed_at timestamp with time zone",
+            "must_change_password boolean",
+            "created_at timestamp with time zone",
+            "last_login_at timestamp with time zone",
+        ],
+    },
+    "readings": {
+        1: [
+            "room_id integer",
+            "measured_at timestamp with time zone",
+            "temperature numeric(4,1)",
+            "humidity numeric(4,1)",
+            "battery smallint",
+            "rssi smallint",
+        ],
+        4: ["clock_was_wrong boolean"],
+    },
+    "tickets": {
+        4: [
+            "id integer",
+            "room_id integer",
+            "status text",
+            "priority text",
+            "assignee_id integer",
+            "opened_at timestamp with time zone",
+            "closed_at timestamp with time zone",
+            "version integer",
+            "open_above numeric(4,1)",
+            "close_below numeric(4,1)",
+            "minutes smallint",
+            "highest_humidity numeric(4,1)",
+        ],
+    },
+    "ticket_history": {
+        4: [
+            "id bigint",
+            "ticket_id integer",
+            "time timestamp with time zone",
+            "actor_id integer",
+            "kind text",
+            "changes jsonb",
+            "text text",
+        ]
+    },
+    "audit_log": {
+        2: [
+            "id bigint",
+            "time timestamp with time zone",
+            "actor_id integer",
+            "action text",
+            "target text",
+            "details jsonb",
+        ]
+    },
+}
 # Default values that a migration calculated, so that they are data too.
 SAVED_DEFAULTS = {"rooms.humidity_checked_until": 4}
 
@@ -156,14 +233,40 @@ def _tables(names: Mapping[str, int], version: int) -> dict[str, int]:
     return {name: since for name, since in names.items() if since <= version}
 
 
+def _expected_columns(version: int) -> dict[str, list[str]]:
+    """Return the saved tables of this version with their columns, without the types."""
+    return {
+        name: [column.split(" ", 1)[0] for column in columns]
+        for name, columns in _expected_types(version).items()
+    }
+
+
+def _expected_types(version: int) -> dict[str, list[str]]:
+    return {
+        name: [
+            column
+            for since, added in sorted(COLUMNS[name].items())
+            if since <= version
+            for column in added
+        ]
+        for name in _tables(SAVED, version)
+    }
+
+
 def _columns(connection: psycopg.Connection, version: int) -> dict[str, list[str]]:
-    """Return the tables to save with their columns, except those that PostgreSQL calculates."""
+    """Return the tables to save with their columns, except those that PostgreSQL calculates.
+
+    The database must have exactly what our migrations made, or a restore would not work.
+    """
     rows = connection.execute(
         """
-        SELECT relname, array_agg(attname::text ORDER BY attnum) FILTER (WHERE attgenerated = '')
-        FROM pg_class JOIN pg_attribute ON attrelid = pg_class.oid
+        SELECT relname, coalesce(
+            array_agg(attname || ' ' || format_type(atttypid, atttypmod) ORDER BY attnum)
+                FILTER (WHERE attgenerated = ''), '{}'
+        )
+        FROM pg_class LEFT JOIN pg_attribute
+            ON attrelid = pg_class.oid AND attnum > 0 AND NOT attisdropped
         WHERE relnamespace = to_regnamespace(%s) AND relkind IN ('r', 'p')
-            AND attnum > 0 AND NOT attisdropped
         GROUP BY relname
         """,
         [SCHEMA],
@@ -177,7 +280,13 @@ def _columns(connection: psycopg.Connection, version: int) -> dict[str, list[str
             f"nobody decided whether a backup contains {', '.join(unknown)}. "
             "Add new tables to SAVED or LEFT_OUT in server/backup.py."
         )
-    return {name: columns[name] for name in _tables(SAVED, version)}
+    saved = _expected_types(version)
+    if wrong := sorted(name for name in saved if columns[name] != saved[name]):
+        raise BackupError(
+            f"the database does not have the columns of its version in {', '.join(wrong)}. "
+            "Somebody has changed the tables, or COLUMNS in server/backup.py is not up to date."
+        )
+    return _expected_columns(version)
 
 
 def _saved_defaults(connection: psycopg.Connection, version: int) -> dict[str, datetime]:
@@ -385,6 +494,8 @@ class BackupFile:
             raise BackupError("this is not a complete backup.")
         if [table.name for table in self.manifest.tables] != list(_tables(SAVED, version)):
             raise BackupError("it does not have the tables of its version.")
+        if {one.name: one.columns for one in self.manifest.tables} != _expected_columns(version):
+            raise BackupError("it does not have the columns of its version.")
         if self.manifest.defaults.keys() != _tables(SAVED_DEFAULTS, version).keys():
             raise BackupError("it does not have the settings of its version.")
 
@@ -434,7 +545,7 @@ class BackupFile:
 
 
 def check(file: io.BufferedReader) -> Manifest:
-    """Read the whole file. Only `load` notices whether the tables have the right columns."""
+    """Read the whole file."""
     backup = BackupFile(file)
     for _, content in backup.tables():
         for _ in content:
@@ -456,8 +567,6 @@ def load(
     migrate(connection, migrations[: len(manifest.migrations)])
 
     columns = _columns(connection, len(manifest.migrations))
-    if {table.name: table.columns for table in manifest.tables} != columns:
-        raise BackupError("it does not have the columns of its version.")
     for table, content in backup.tables():
         _copy_in(connection, table, columns, content)
     for name in columns:

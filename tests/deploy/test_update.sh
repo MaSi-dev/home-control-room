@@ -49,6 +49,11 @@ add_migration() { # add_migration NUMBER
         >"$SOURCE/migrations/$(printf %04d "$1")_extra.sql"
     sed -i "s/^LEFT_OUT = {/&\n    \"extra\": $1,/" "$SOURCE/backup.py"
     grep -q '"extra": ' "$SOURCE/backup.py" || failed "the list of tables was not changed"
+    add_column extra "$1"
+}
+add_column() { # add_column NAME VERSION   to the list of columns of the rooms, for the backup
+    sed -i "s/^    \"rooms\": {\$/&\n        $2: [\"$1 integer\"],/" "$SOURCE/backup.py"
+    grep -q "$2: \[\"$1 integer\"\]" "$SOURCE/backup.py" || failed "the list of columns was not changed"
 }
 create_versions() {
     local number
@@ -63,6 +68,7 @@ create_versions() {
     checkout "$NEW"
     echo "ALTER TABLE rooms ADD COLUMN newer integer;" \
         >"$SOURCE/migrations/$(printf %04d $((number + 2)))_newer.sql"
+    add_column newer $((number + 2))
     NEWER=$(commit "Newer version")
     checkout "$OLD"
 }
@@ -292,6 +298,66 @@ test_failed_restores() {
     expect "the web app is open" web_app_answers
     expect "nothing is left behind" test "$(databases) $(versions)" = "hcr 1 1"
 }
+
+test_files_and_states_of_the_user() {
+    echo "== Files of the user"
+    local file
+    mkdir -p "$CHECKOUT/data/tmp"
+    cp "$BACKUPS/first.tar.gz" "$CHECKOUT/data/tmp/mine.tar.gz"
+    add_room third
+    expect "a restore from the folder of the script" \
+        quietly script restore "$CHECKOUT/data/tmp/mine.tar.gz" --yes
+    refuse "the data is from the backup" has_room third
+    expect "the file is still there" cmp "$BACKUPS/first.tar.gz" "$CHECKOUT/data/tmp/mine.tar.gz"
+
+    # The names look like those of the script.
+    local own=("$CHECKOUT/data/tmp/restore.backup" "$BACKUPS/20300101-000000.tar.gz.unfinished.ABCdef")
+    for file in "${own[@]}"; do
+        expect "a backup with a similar name: $(basename "$file")" quietly script backup "$file"
+        cp "$file" "$WORK/copy"
+        expect "a restore of it" quietly script restore "$file" --yes
+        expect "the next command too" quietly script backup "$WORK/next"
+        expect "the file is still there" cmp "$WORK/copy" "$file"
+        rm "$WORK/next"
+    done
+    rm "$CHECKOUT/data/tmp/mine.tar.gz" "${own[@]}"
+
+    unfinished() { compgen -G "$BACKUPS/*.unfinished.*" >/dev/null; }
+    interrupted KILL "server.backup check" backup
+    expect "an interrupted backup leaves a file" unfinished
+    expect "the next backup" quietly script backup "$WORK/next"
+    refuse "it has deleted the file" unfinished
+    rm "$WORK/next"
+
+    echo "== A backup that nobody could restore"
+    query "ALTER TABLE readings RENAME COLUMN rssi TO signal"
+    refuse "it is not written" quietly script backup "$BACKUPS/useless.tar.gz"
+    expect "it says why" says "does not have the columns of its version in readings"
+    refuse "there is no file" compgen -G "$BACKUPS/useless*"
+    query "ALTER TABLE readings RENAME COLUMN signal TO rssi"
+    query "ALTER TABLE readings ALTER COLUMN rssi TYPE integer"
+    refuse "the same with another type" quietly script backup "$BACKUPS/useless.tar.gz"
+    query "ALTER TABLE readings ALTER COLUMN rssi TYPE smallint"
+    expect "without the change, it is" quietly script backup "$WORK/next"
+    rm "$WORK/next"
+
+    echo "== The old data cannot be deleted"
+    refuse "the restore does not say that everything is done" before "$OPEN" \
+        "echo 'hcr?_replaced' >$WORK/fails" restore "$BACKUPS/first.tar.gz" --yes
+    expect "it says that steps are missing" says "the last steps are"
+    expect "the old data is still there" grep -qE '^hcr hcr_replaced_[0-9_]+$' <(databases)
+    rm "$WORK/fails"
+    expect "install finishes it" quietly script install
+    expect "nothing is left behind" test "$(databases) $(versions)" = "hcr 1 1"
+
+    echo "== A restore after an uninstall"
+    expect "uninstall" quietly script uninstall
+    refuse "a restore needs an installed server" restore_first
+    expect "it says so" says "Run deploy/server.sh install first"
+    expect "install still works" quietly script install
+    expect "everything runs" running
+    expect "a restore too" restore_first
+}
 private_copy_exists() { compgen -G "$CHECKOUT/data/tmp/*" >/dev/null; }
 
 test_interruptions() {
@@ -308,6 +374,27 @@ test_interruptions() {
         expect "nothing is left behind" test "$(databases) $(versions)" = "hcr 1 1"
         refuse "also no copy of the file" private_copy_exists
     done
+
+    echo "== The journal of an interrupted restore cannot be read"
+    interrupted KILL "$COMMIT" restore "$BACKUPS/first.tar.gz" --yes
+    chmod 000 "$CHECKOUT/data/restoring"
+    for step in install uninstall backup; do
+        refuse "this stops: $step" quietly script "$step"
+        expect "it says why" says "data/restoring cannot be read"
+        expect "both databases are still there" grep -qE '^hcr hcr_replaced_[0-9_]+$' <(databases)
+    done
+    chmod 600 "$CHECKOUT/data/restoring"
+    cp "$CHECKOUT/data/restoring" "$WORK/journal"
+    for step in "s/.*//" 's/. /X /' 's/$/ more/' 's/-/_/' 's/^/ /' 's/$/\nanother line/'; do
+        sed "$step" "$WORK/journal" >"$CHECKOUT/data/restoring"
+        refuse "a damaged one stops it too: $step" quietly script install
+        expect "it says why" says "data/restoring cannot be read or is damaged"
+        expect "both databases are still there" grep -qE '^hcr hcr_replaced_[0-9_]+$' <(databases)
+    done
+    cp "$WORK/journal" "$CHECKOUT/data/restoring"
+    expect "install repairs it" quietly script install
+    expect "the old data is there" has_room later
+    expect "nothing is left behind" test "$(databases) $(versions)" = "hcr 1 1"
 
     echo "== A command that changes nothing after an interruption"
     interrupted KILL "self_test api" install
@@ -541,6 +628,7 @@ if [[ $PART == updates ]]; then
     test_update_and_way_back
 elif [[ $PART == restores ]]; then
     test_failed_restores
+    test_files_and_states_of_the_user
     test_socket_folder
 else
     test_interruptions
