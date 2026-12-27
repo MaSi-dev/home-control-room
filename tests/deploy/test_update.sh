@@ -350,6 +350,17 @@ test_files_and_states_of_the_user() {
     done
     rm "$CHECKOUT/data/tmp/mine.tar.gz" "${own[@]}"
 
+    # Where the script keeps the list of its temporary files.
+    cp "$BACKUPS/first.tar.gz" "$CHECKOUT/data/unfinished"
+    refuse "a backup while a file of the user is in the way" quietly script backup "$WORK/next"
+    expect "it says why" says "data/unfinished is not from this script"
+    refuse "a restore too" restore_first
+    expect "the file is still there" cmp "$BACKUPS/first.tar.gz" "$CHECKOUT/data/unfinished"
+    refuse "there is no new file" compgen -G "$WORK/next*"
+    : >"$CHECKOUT/data/unfinished"
+    expect "an empty list of a killed command is no problem" quietly script backup "$WORK/next"
+    rm "$WORK/next"
+
     unfinished() { compgen -G "$BACKUPS/*.unfinished.*" >/dev/null; }
     interrupted KILL "server.backup check" backup
     expect "an interrupted backup leaves a file" unfinished
@@ -413,7 +424,10 @@ test_interruptions() {
     done
     chmod 600 "$CHECKOUT/data/restoring"
     cp "$CHECKOUT/data/restoring" "$WORK/journal"
-    for step in "s/.*//" 's/. /X /' 's/$/ more/' 's/-/_/' 's/^/ /' 's/$/\nanother line/'; do
+    expect "an older version understands the first line" \
+        grep -qxE 'hcr_replaced_[0-9_]+ [^ ]+' <(head -n 1 "$WORK/journal")
+    for step in "s/.*//" 's/. /X /' 's/$/ more/' 's/-/_/' 's/^/ /' 's/$/\nanother line/' \
+        '1d' '2d' '2s/[0-9]/x/'; do
         sed "$step" "$WORK/journal" >"$CHECKOUT/data/restoring"
         refuse "a damaged one stops it too: $step" quietly script install
         expect "it says why" says "data/restoring cannot be read or is damaged"
