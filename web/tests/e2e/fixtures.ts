@@ -200,3 +200,14 @@ export async function holdAnswer(page: Page, path: string, method = "GET") {
     },
   };
 }
+
+/** Loses the answer to the next such request, after the server has done what it says. */
+export async function loseAnswer(page: Page, path: string, method: string) {
+  let used = false;
+  await page.route(path, async (route) => {
+    if (used || route.request().method() !== method) return route.fallback();
+    used = true;
+    await route.fetch();
+    await route.abort();
+  });
+}

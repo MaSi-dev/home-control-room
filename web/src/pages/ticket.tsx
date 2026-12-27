@@ -1,5 +1,5 @@
 import type { TargetedSubmitEvent } from "preact";
-import { useState } from "preact/hooks";
+import { type Dispatch, type StateUpdater, useRef, useState } from "preact/hooks";
 import { ApiError } from "../api/client.ts";
 import type {
   Person,
@@ -15,9 +15,10 @@ import { fieldName, valueText } from "../lib/changes.ts";
 import { usePolling } from "../lib/poll.ts";
 import { roomName } from "../lib/rooms.ts";
 import { href } from "../lib/router.ts";
-import { PRIORITIES, STATUSES } from "../lib/tickets.ts";
+import { hasOwnEntry, newestEntry, PRIORITIES, STATUSES } from "../lib/tickets.ts";
 import { loadRooms, REFRESH } from "../state/rooms.ts";
 import { api } from "../state/session.ts";
+import { Dialog, DialogButtons } from "../ui/dialog.tsx";
 import { checkText, Form, Select, SubmitButton, TextArea, useAction } from "../ui/form.tsx";
 import { BackIcon } from "../ui/icons.tsx";
 import { LoadError, Loading, PageTitle } from "../ui/page.tsx";
@@ -28,6 +29,7 @@ export function TicketPage({ id, me }: { id: number; me: SessionUser }) {
   const [ticket, setTicket] = useState<TicketWithHistory | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
   const [error, setError] = useState<ApiError | null>(null);
+  const [comment, setComment] = useState("");
 
   /** A slow answer must not bring back an older state. */
   function show(next: TicketWithHistory) {
@@ -89,6 +91,9 @@ export function TicketPage({ id, me }: { id: number; me: SessionUser }) {
           show(next);
           void loadRooms(); // they name the open ticket too
         }}
+        onUnsavedReason={(reason) =>
+          setComment((typed) => (typed.trim() ? `${typed}\n\n${reason}` : reason))
+        }
       />
       <section class="panel" aria-labelledby="history">
         <h2 id="history">{t.tickets.history}</h2>
@@ -97,7 +102,7 @@ export function TicketPage({ id, me }: { id: number; me: SessionUser }) {
             <Entry key={entry.id} entry={entry} />
           ))}
         </ol>
-        <CommentForm id={id} onTicket={show} />
+        <CommentForm ticket={ticket} me={me} text={comment} setText={setComment} onTicket={show} />
       </section>
     </div>
   );
@@ -105,7 +110,7 @@ export function TicketPage({ id, me }: { id: number; me: SessionUser }) {
 
 function Facts({ ticket }: { ticket: TicketWithHistory }) {
   const { t, format } = useLanguage();
-  const { details, closed_at } = ticket;
+  const { details, reopened_at, closed_at } = ticket;
   const time = (value: string) => (
     <time dateTime={value}>{format.dateTime(Date.parse(value))}</time>
   );
@@ -119,9 +124,18 @@ function Facts({ ticket }: { ticket: TicketWithHistory }) {
           <dt>{t.tickets.opened}</dt>
           <dd>{time(ticket.opened_at)}</dd>
         </div>
+        {reopened_at && (
+          <div>
+            <dt>{t.tickets.reopened}</dt>
+            <dd>{time(reopened_at)}</dd>
+          </div>
+        )}
         <div>
           <dt>{t.tickets.due}</dt>
-          <dd>{time(ticket.due_at)}</dd>
+          <dd>
+            {time(ticket.due_at)}{" "}
+            {reopened_at && <small class="due-note">{t.tickets.dueNote}</small>}
+          </dd>
         </div>
         {closed_at && (
           <div>
@@ -151,9 +165,12 @@ function Facts({ ticket }: { ticket: TicketWithHistory }) {
   );
 }
 
-/** What the person has chosen, but not saved. `version` is the ticket that they saw then. */
+/** What the person has chosen, but not saved. */
 interface Draft {
+  /** The ticket that they saw then. */
   version: number;
+  /** Its newest entry. */
+  after: number;
   status?: TicketStatus;
   priority?: Priority;
   assignee_id?: number | null;
@@ -164,13 +181,26 @@ interface HandlingProps {
   people: Person[];
   me: SessionUser;
   onTicket: (ticket: TicketWithHistory) => void;
+  onUnsavedReason: (reason: string) => void;
 }
 
-function Handling({ ticket, people, me, onTicket }: HandlingProps) {
+function Handling({ ticket, people, me, onTicket, onUnsavedReason }: HandlingProps) {
   const { t, format } = useLanguage();
+  const messages = {
+    saved: t.tickets.saved,
+    nothing: t.tickets.nothing,
+    reopened: t.tickets.reopenDone,
+  };
+  /** How someone else left the ticket. */
+  const conflicts = {
+    changed: t.tickets.conflict,
+    closed: t.tickets.conflictClosed,
+    open: t.tickets.conflictOpen,
+  };
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [message, setMessage] = useState<"saved" | "nothing" | null>(null);
-  const [conflict, setConflict] = useState(false);
+  const [message, setMessage] = useState<keyof typeof messages | null>(null);
+  const [reopening, setReopening] = useState(false);
+  const [conflict, setConflict] = useState<keyof typeof conflicts | null>(null);
   const action = useAction();
   const closed = ticket.status === "closed";
   const assignee = ticket.assignee?.id ?? null;
@@ -192,38 +222,75 @@ function Handling({ ticket, people, me, onTicket }: HandlingProps) {
   const changed = Object.keys(changes()).length > 0;
 
   function choose(change: Partial<Draft>) {
-    setDraft({ version: ticket.version, ...draft, ...change });
+    setDraft({ version: ticket.version, after: newestEntry(ticket), ...draft, ...change });
     setMessage(null);
+  }
+
+  /** Whether the person has saved this before, but the answer got lost. */
+  function wasSaved(now: TicketWithHistory, { after }: Draft) {
+    return hasOwnEntry(now, me.id, after, ["changed", "closed"]);
+  }
+
+  function showSaved(next: TicketWithHistory) {
+    // What the person chose while this was on its way is not saved yet.
+    const seen = { version: next.version, after: newestEntry(next) };
+    setDraft((now) => (now && now !== draft ? { ...now, ...seen } : null));
+    setMessage("saved");
+    onTicket(next);
+    // The form is gone now, and the focus with it.
+    if (next.status === "closed") document.querySelector("h1")?.focus();
   }
 
   async function save(event: TargetedSubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (action.busy) return;
-    setConflict(false);
+    setConflict(null);
     setMessage(null);
     if (!draft || !changed) {
+      action.clear();
       setDraft(null);
-      setMessage("nothing");
+      setMessage(draft && wasSaved(ticket, draft) ? "saved" : "nothing");
       return;
     }
+    const wanted = changes();
     await action.run(async () => {
       try {
-        const next = await api.changeTicket(ticket.id, { version: draft.version, ...changes() });
-        // What the person chose while this was on its way is not saved yet.
-        setDraft((now) => (now && now !== draft ? { ...now, version: next.version } : null));
-        setMessage("saved");
-        onTicket(next);
-        // The form is gone now, and the focus with it.
-        if (next.status === "closed") document.querySelector("h1")?.focus();
+        showSaved(await api.changeTicket(ticket.id, { version: draft.version, ...wanted }));
       } catch (error) {
         if (!(error instanceof ApiError) || error.code !== "conflict") throw error;
-        // The person sees the new state first. What they chose stays, until they save again.
         const fresh = await api.ticket(ticket.id);
+        const { status, priority } = fresh;
+        const state = { status, priority, assignee_id: fresh.assignee?.id ?? null };
+        const same = Object.entries({ ...state, ...wanted }).every(
+          ([name, value]) => state[name as keyof typeof state] === value,
+        );
+        if (same && wasSaved(fresh, draft)) return showSaved(fresh);
+        // The person sees the new state first. What they chose stays, until they save again.
         onTicket(fresh);
-        setDraft((now) => ({ ...now, version: fresh.version }));
-        setConflict(true);
+        setDraft((now) => ({ ...now, version: fresh.version, after: newestEntry(fresh) }));
+        setConflict(fresh.status === "closed" ? "closed" : "changed");
       }
     });
+  }
+
+  function startReopening() {
+    action.clear();
+    setConflict(null);
+    setMessage(null);
+    setReopening(true);
+  }
+
+  /** The button that opened the dialog is gone if the ticket is open now, and the focus with it. */
+  function stopReopening(unsavedReason: string | null) {
+    setDraft(null);
+    setReopening(false);
+    if (unsavedReason === null) {
+      setMessage("reopened");
+    } else {
+      setConflict("open");
+      onUnsavedReason(unsavedReason);
+    }
+    requestAnimationFrame(() => document.querySelector("h1")?.focus());
   }
 
   // A person who is not active any more can stay the assignee.
@@ -239,13 +306,14 @@ function Handling({ ticket, people, me, onTicket }: HandlingProps) {
   return (
     <section class="panel" aria-labelledby="handle">
       <h2 id="handle">{t.tickets.handle}</h2>
-      <div role="alert">
-        {conflict && (
-          <p class="explain silent">{closed ? t.tickets.conflictClosed : t.tickets.conflict}</p>
-        )}
-      </div>
+      <div role="alert">{conflict && <p class="explain silent">{conflicts[conflict]}</p>}</div>
       {closed ? (
-        <p class="quiet">{t.tickets.closedNote}</p>
+        <>
+          <p class="quiet">{t.tickets.closedNote}</p>
+          <button type="button" class="button reopen" onClick={startReopening}>
+            {t.tickets.reopen}
+          </button>
+        </>
       ) : (
         <form class="form" onSubmit={save} data-unsaved={changed || undefined}>
           <div class="handling">
@@ -277,27 +345,117 @@ function Handling({ ticket, people, me, onTicket }: HandlingProps) {
         </form>
       )}
       <p class="toast" role="status">
-        {message && <span>{message === "saved" ? t.tickets.saved : t.tickets.nothing}</span>}
+        {message && <span>{messages[message]}</span>}
       </p>
+      {reopening && (
+        <ReopenDialog
+          ticket={ticket}
+          me={me}
+          onTicket={onTicket}
+          onClose={() => setReopening(false)}
+          onDone={stopReopening}
+        />
+      )}
     </section>
   );
 }
 
-function CommentForm(props: { id: number; onTicket: (ticket: TicketWithHistory) => void }) {
+interface ReopenProps {
+  ticket: TicketWithHistory;
+  me: SessionUser;
+  onTicket: (ticket: TicketWithHistory) => void;
+  onClose: () => void;
+  /** Now the ticket is open. If somebody else was faster, the reason is not saved. */
+  onDone: (unsavedReason: string | null) => void;
+}
+
+function ReopenDialog({ ticket, me, onTicket, onClose, onDone }: ReopenProps) {
   const { t } = useLanguage();
-  const [text, setText] = useState("");
-  const [sent, setSent] = useState(false);
+  const [reason, setReason] = useState("");
+  // The ticket that the person has seen, also if it is refreshed behind the dialog.
+  const [version, setVersion] = useState(ticket.version);
+  const [after] = useState(() => newestEntry(ticket));
   const action = useAction();
+
+  async function send() {
+    const text = reason.trim();
+    try {
+      onTicket(await api.reopenTicket(ticket.id, { version, reason: text }));
+      onDone(null);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== "conflict") throw error;
+      const fresh = await api.ticket(ticket.id);
+      onTicket(fresh);
+      setVersion(fresh.version);
+      if (fresh.status === "closed") throw error;
+      // The first answer can have got lost. Then it was not somebody else.
+      onDone(hasOwnEntry(fresh, me.id, after, ["reopened"], text) ? null : text);
+    }
+  }
+
+  return (
+    <Dialog title={t.tickets.reopenTitle(ticket.number)} busy={action.busy} onClose={onClose}>
+      <Form
+        action={action}
+        check={() => checkText(t, "reason", reason.trim())}
+        send={send}
+        explain={(error) => (error.code === "conflict" ? t.tickets.reopenConflict : null)}
+      >
+        {(errors) => (
+          <>
+            <p>{t.tickets.reopenText}</p>
+            <TextArea
+              label={t.tickets.reason}
+              name="reason"
+              value={reason}
+              onValue={setReason}
+              error={errors.reason}
+              readOnly={action.busy}
+            />
+            <DialogButtons busy={action.busy} submit={t.tickets.reopenSubmit} onClose={onClose} />
+          </>
+        )}
+      </Form>
+    </Dialog>
+  );
+}
+
+interface CommentProps {
+  ticket: TicketWithHistory;
+  me: SessionUser;
+  text: string;
+  setText: Dispatch<StateUpdater<string>>;
+  onTicket: (ticket: TicketWithHistory) => void;
+}
+
+function CommentForm({ ticket, me, text, setText, onTicket }: CommentProps) {
+  const { t } = useLanguage();
+  const [sent, setSent] = useState(false);
+  /** The newest entry before the first try, as long as none has worked. */
+  const firstTry = useRef<number | null>(null);
+  const action = useAction();
+
+  async function send() {
+    const comment = text.trim();
+    let next: TicketWithHistory | null = null;
+    if (firstTry.current !== null) {
+      // The answer can have got lost. The same comment must not be there twice.
+      const fresh = await api.ticket(ticket.id);
+      if (hasOwnEntry(fresh, me.id, firstTry.current, ["comment"], comment)) next = fresh;
+    }
+    firstTry.current ??= newestEntry(ticket);
+    onTicket(next ?? (await api.comment(ticket.id, { text: comment })));
+    firstTry.current = null;
+    // What the person typed while this was on its way must not disappear.
+    setText((now) => (now === text ? "" : now));
+  }
+
   return (
     <>
       <Form
         action={action}
         check={() => checkText(t, "text", text.trim())}
-        send={async () => {
-          props.onTicket(await api.comment(props.id, { text: text.trim() }));
-          // What the person typed while this was on its way must not disappear.
-          setText((now) => (now === text ? "" : now));
-        }}
+        send={send}
         onDone={() => setSent(true)}
       >
         {(errors) => (

@@ -86,18 +86,30 @@ class ClockWatch:
     def __init__(self) -> None:
         self._difference: float | None = None
         self._not_set_since = 0.0
+        self._confirmed: float | None = None  # the difference for which everything is corrected
 
     def steady_since(self, utc: datetime, monotonic: float) -> datetime | None:
         """Return the first moment in which the clock could be trusted, because it was not set for
         a while. Call this often. After an outage, that moment can be long ago."""
         difference = utc.timestamp() - monotonic
         if self._difference is None or abs(difference - self._difference) > MAX_CLOCK_CHANGE:
-            if self._difference is not None:
+            if self._difference is None:
+                self._confirmed = difference
+            else:
                 logger.warning("the clock was set. No readings are deleted for the next hour")
             self._difference = difference
             self._not_set_since = monotonic
         trusted = monotonic - self._not_set_since - STEADY_TIME
         return utc - timedelta(seconds=trusted) if trusted >= 0 else None
+
+    def correction(self) -> datetime | None:
+        """If the clock was set since the last `confirm`, return what it said directly before."""
+        if self._confirmed is None or self._difference == self._confirmed:
+            return None
+        return datetime.fromtimestamp(self._confirmed + self._not_set_since, UTC)
+
+    def confirm(self) -> None:
+        self._confirmed = self._difference
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +152,9 @@ class Worker:
         self._next_cleanup = 0.0
         self._next_humidity = 0.0
         self._unchecked: deque[int] = deque()  # the rooms that this round still has to check
+        self._next_correction = 0.0
+        # The highest humidity of each room since the clock was set, until `_correct_times` worked.
+        self._highest_meanwhile: dict[str, float] = {}
         # Only between the first moment with a steady clock and the marking of the wrong times.
         self._wrong_times: WrongTimes | None = None
         self._wrong_times_forgotten = False  # since the clock is steady
@@ -204,6 +219,7 @@ class Worker:
         while not self._stop.is_set():
             self._receive(client, messages)
             moment = self._look_at_the_clocks()
+            self._correct_times(store, moment)
             self._forget_wrong_times(store, moment)
             if messages:
                 self._save(store, messages, moment)
@@ -313,7 +329,7 @@ class Worker:
         if not valid:
             return
         try:
-            store.save(valid, now=moment.utc, wrong_times=self._wrong_times)
+            self._save_all(store, valid, moment)
         except (psycopg.DataError, psycopg.IntegrityError):
             self._save_one_by_one(store, valid, moment)
 
@@ -322,10 +338,24 @@ class Worker:
     ) -> None:
         for message in valid:
             try:
-                store.save([message], now=moment.utc, wrong_times=self._wrong_times)
+                self._save_all(store, [message], moment)
             except (psycopg.DataError, psycopg.IntegrityError) as error:
                 # The full text would contain the reading.
                 logger.warning("the database refused a message: %s", type(error).__name__)
+
+    def _save_all(
+        self, store: ReadingStore, valid: list[Reading | Rejection], moment: Moment
+    ) -> None:
+        store.save(valid, now=moment.utc, wrong_times=self._wrong_times)
+        if self._uncorrected(moment) is None:
+            return
+        for message in valid:
+            # Those that waited since before the clock was set have other times.
+            if isinstance(message, Reading) and (
+                abs((message.measured_at - moment.utc).total_seconds()) <= MAX_CLOCK_CHANGE
+            ):
+                highest = self._highest_meanwhile.get(message.room, message.humidity)
+                self._highest_meanwhile[message.room] = max(highest, message.humidity)
 
     def _maintain(self, store: ReadingStore, moment: Moment) -> None:
         """Delete old readings once a day, and show that everything works."""
@@ -350,6 +380,33 @@ class Worker:
             self._healthy_file.touch()
             self._next_check = now + CHECK_INTERVAL
 
+    def _uncorrected(self, moment: Moment) -> datetime | None:
+        """Return what the clock said before it was set if `_correct_times` did not work since then.
+        Also if it is right again, but readings were stored in the meantime."""
+        return self._clock.correction() or (moment.utc if self._highest_meanwhile else None)
+
+    def _correct_times(self, store: ReadingStore, moment: Moment) -> None:
+        """After the clock was set, begin the check of all rooms again. This comes before the next
+        reading is stored, because later nobody can tell old and new ones apart.
+
+        But an error here must never stop the storing. Then this tries again a minute later, and
+        the highest humidity until then is kept for the open tickets.
+        """
+        until = self._uncorrected(moment)
+        if until is None or moment.monotonic < self._next_correction:
+            return
+        self._next_correction = moment.monotonic + HUMIDITY_INTERVAL
+        try:
+            store.correct_times(until, self._highest_meanwhile)
+        except Exception as error:
+            if store.closed:
+                raise  # as in `_check_humidity`
+            logger.error("cannot correct times after the clock was set: %s", type(error).__name__)
+        else:
+            self._clock.confirm()
+            self._highest_meanwhile.clear()
+            self._next_correction = 0.0
+
     def _forget_wrong_times(self, store: ReadingStore, moment: Moment) -> None:
         """Mark the readings with a wrong time as soon as the clock can be trusted. Every second
         counts, because the app shows such a reading as the current one when its time comes.
@@ -359,6 +416,8 @@ class Worker:
         now = moment.monotonic
         if not self._wrong_times or now < self._next_marking or not self._is_still_right(moment):
             return
+        if self._uncorrected(moment):
+            return  # it needs the readings before their mark, and tries again
         self._next_marking = now + MARKING_INTERVAL  # if this fails
         try:
             marked = store.forget_wrong_times(self._wrong_times)
@@ -375,12 +434,13 @@ class Worker:
         self._wrong_times_forgotten = True
 
     def _check_humidity(self, store: ReadingStore, moment: Moment) -> None:
-        """Do one step: find the rooms, or check one of them. As soon as the clock can be trusted,
-        no room is checked before the readings with a wrong time are marked.
+        """Do one step: find the rooms, or check one of them. After the clock was set, no room is
+        checked before `_correct_times` worked. As soon as the clock can be trusted, no room is
+        checked before the readings with a wrong time are marked.
 
         An error here must never stop the storing of readings. The next round tries again.
         """
-        if self._wrong_times:
+        if self._uncorrected(moment) or self._wrong_times:
             return
         now = moment.monotonic
         what = "the rooms"

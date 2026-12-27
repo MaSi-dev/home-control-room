@@ -52,8 +52,8 @@ def filled(owner, add_user):
     )
     alex = add_user("alex", "admin")
     owner.execute(
-        "INSERT INTO tickets (room_id, assignee_id, opened_at, open_above, close_below, minutes, "
-        "highest_humidity) VALUES (2, %s, now(), 65, 60, 30, 70.5)",
+        "INSERT INTO tickets (room_id, assignee_id, opened_at, counts_from, open_above, "
+        "close_below, minutes, highest_humidity) VALUES (2, %s, now(), now(), 65, 60, 30, 70.5)",
         [alex.id],
     )
     owner.execute(

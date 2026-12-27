@@ -157,7 +157,7 @@ function AddDialog(props: { onClose: () => void; onDone: (user: User, password: 
   });
 
   return (
-    <Dialog title={t.users.addTitle} onClose={props.onClose}>
+    <Dialog title={t.users.addTitle} busy={action.busy} onClose={props.onClose}>
       <Form
         action={action}
         check={check}
@@ -222,7 +222,7 @@ function EditDialog(props: {
   }
 
   return (
-    <Dialog title={t.users.editTitle(user.display_name)} onClose={props.onClose}>
+    <Dialog title={t.users.editTitle(user.display_name)} busy={action.busy} onClose={props.onClose}>
       <Form
         action={action}
         check={() => checkText(t, "display_name", name.trim())}
@@ -272,7 +272,11 @@ function ResetDialog(props: {
   const [password, setPassword] = useState("");
   const action = useAction();
   return (
-    <Dialog title={t.users.resetTitle(props.user.display_name)} onClose={props.onClose}>
+    <Dialog
+      title={t.users.resetTitle(props.user.display_name)}
+      busy={action.busy}
+      onClose={props.onClose}
+    >
       <p class="lead">{t.users.resetText}</p>
       <Form
         action={action}

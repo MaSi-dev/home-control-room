@@ -1,13 +1,13 @@
 """Write readings to the database and delete old ones."""
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 import psycopg
 
 from home_control_room.server import humidity_check
-from home_control_room.server.humidity import LONGEST_SERIES
+from home_control_room.server.humidity import LOOK_BACK
 from home_control_room.server.readings import MAX_FUTURE, Reading, Rejection, WrongTimes
 
 # For each room, so that a long backlog is deleted in short transactions.
@@ -41,7 +41,7 @@ _NOTE_REJECTION = """
 # Whether a room has readings to delete that its check still needs.
 _IS_BEHIND = """
     EXISTS (SELECT FROM readings WHERE room_id = rooms.id AND NOT clock_was_wrong
-        AND measured_at > humidity_checked_until AND measured_at < %(limit)s + %(series)s)
+        AND measured_at > humidity_checked_until AND measured_at < %(limit)s + %(look_back)s)
 """
 # One search per room, because the primary key starts with the room.
 _DELETE_OLD = f"""
@@ -104,13 +104,13 @@ class ReadingStore:
 
         A room keeps all of them as long as its humidity was not checked.
         """
-        parameters = {"limit": limit, "series": LONGEST_SERIES, "batch": batch}
+        parameters = {"limit": limit, "look_back": LOOK_BACK, "batch": batch}
         return self._connection.execute(_DELETE_OLD, parameters).rowcount
 
     def rooms_behind(self, limit: datetime) -> int:
         """Return how many rooms still need readings that are older than `limit`."""
         query = f"SELECT count(*) FROM rooms WHERE {_IS_BEHIND}"  # noqa: S608
-        parameters = {"limit": limit, "series": LONGEST_SERIES}
+        parameters = {"limit": limit, "look_back": LOOK_BACK}
         return self._connection.execute(query, parameters).fetchone()[0]
 
     def rooms(self) -> list[int]:
@@ -119,6 +119,11 @@ class ReadingStore:
     def forget_wrong_times(self, wrong_times: WrongTimes) -> int:
         """Never use what has a wrong time. Return the number of such readings."""
         return humidity_check.forget_wrong_times(self._connection, wrong_times)
+
+    def correct_times(self, until: datetime, meanwhile: Mapping[str, float]) -> None:
+        """Begin the check of all rooms again after the clock was set. Before, it said `until`.
+        `meanwhile` has the highest humidity of each room that was stored since then."""
+        humidity_check.correct_times(self._connection, until, meanwhile)
 
     def check_humidity(self, room_id: int) -> bool:
         """Open and close tickets of one room. Return whether there are more readings to check."""

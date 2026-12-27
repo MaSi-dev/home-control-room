@@ -9,7 +9,7 @@ from support.browser import Browser, problem
 from support.fake_broker import wait_until
 
 from home_control_room.server import sessions, tickets
-from home_control_room.server.humidity import Limits
+from home_control_room.server.humidity import Limits, Opening
 from home_control_room.server.tickets import TARGETS
 
 ALEX, SAM = {"id": 1, "display_name": "Alex"}, {"id": 2, "display_name": "Sam"}
@@ -24,7 +24,8 @@ def add_ticket(connection, room="bathroom", *, minutes_ago=0):
     ).fetchone()
     limits = Limits(Decimal(65), Decimal(60), 30)
     with connection.transaction():
-        return tickets.open_for_room(connection, room_id, limits, time, Decimal("71.2"))["id"]
+        opening = Opening(time, time - limits.duration, Decimal("71.2"))
+        return tickets.open_for_room(connection, room_id, limits, opening)["id"]
 
 
 @pytest.fixture
@@ -66,6 +67,7 @@ def test_a_new_ticket_follows_the_contract(resident, ticket):
         "assignee": None,
         "opened_at": body["opened_at"],
         "overdue": False,
+        "reopened_at": None,
         "closed_at": None,
         "version": 1,
         "details": {
@@ -104,11 +106,12 @@ def test_both_roles_handle_tickets(admin, resident, owner, ticket):
     room = {"number": "INC-000001", "room": "bathroom"}
     # Two people can have the same name, so the audit log also has the ID.
     ticket["history"][1]["changes"]["assignee_id"] = [None, 1]
+    more = {"closed": {"highest_humidity": 71.2}}  # not stored before
     assert log(owner) == [
         (None, "ticket.opened", "ticket:1", room),
         *(
             (one["actor"]["id"], f"ticket.{name}", "ticket:1",
-             room | ({"changes": one["changes"]} if one["changes"] else {}))
+             room | ({"changes": one["changes"]} if one["changes"] else {}) | more.get(name, {}))
             for name, one in zip(
                 ("changed", "commented", "closed"), ticket["history"][1:], strict=True
             )
@@ -177,6 +180,134 @@ def test_a_closed_ticket_can_only_get_comments(resident, ticket):
     answer = resident.post("/api/tickets/1/comments", {"text": "It was the shower."})
     assert (answer.status_code, answer.json()["version"]) == (201, 3)
     assert answer.json()["status"] == "closed"
+
+
+# --- Reopen ---
+
+REOPEN = {"version": 2, "reason": "The wall is still damp."}
+
+
+@pytest.fixture
+def closed(resident, ticket):
+    resident.patch("/api/tickets/1", {"version": 1, "status": "closed"})
+
+
+def test_both_roles_reopen_a_ticket_with_a_reason(admin, resident, owner, closed):
+    before = resident.get("/api/tickets/1").json()
+    answer = resident.post("/api/tickets/1/reopen", REOPEN | {"reason": " The wall\r\nis damp. "})
+    after = answer.json()
+    assert answer.status_code == 200
+    entry = after["history"][-1]
+    changed = {
+        "status": "in_progress",
+        "closed_at": None,
+        "reopened_at": entry["time"],
+        "version": 3,
+    }
+    assert without_history(after) == without_history(before) | changed | {"due_at": after["due_at"]}
+    changes = {"status": ["closed", "in_progress"]}
+    assert (entry["actor"], entry["kind"], entry["changes"], entry["text"]) == (
+        SAM, "reopened", changes, "The wall\nis damp."
+    )  # fmt: skip
+    assert after["history"][:-1] == before["history"]
+    assert resident.get("/api/rooms").json()["items"][0]["open_ticket"]["id"] == 1
+    # The log knows who and when, but not the reason.
+    details = {"number": "INC-000001", "room": "bathroom", "changes": changes}
+    assert log(owner)[-1] == (2, "ticket.reopened", "ticket:1", details)
+    assert "damp" not in str(owner.execute("SELECT * FROM audit_log").fetchall())
+
+    # The same again, by the other role. Afterwards, the ticket is a normal one.
+    admin.patch("/api/tickets/1", {"version": 3, "status": "closed"})
+    again = admin.post("/api/tickets/1/reopen", REOPEN | {"version": 4}).json()
+    assert [one["kind"] for one in again["history"]] == [
+        "opened", "closed", "reopened", "closed", "reopened"
+    ]  # fmt: skip
+    change = admin.patch("/api/tickets/1", {"version": 5, "status": "new", "priority": "low"})
+    assert (change.status_code, change.json()["version"]) == (200, 6)
+
+
+@pytest.mark.parametrize("priority", TARGETS)
+def test_the_target_time_counts_from_the_reopening(resident, owner, ticket, priority):
+    owner.execute(
+        "UPDATE tickets SET status = 'closed', opened_at = now() - interval '30 days', "
+        "counts_from = now() - interval '31 days', closed_at = now() - interval '29 days', "
+        "priority = %s",
+        [priority],
+    )
+    body = resident.post("/api/tickets/1/reopen", REOPEN | {"version": 1}).json()
+    due_at, reopened_at = (datetime.fromisoformat(body[name]) for name in ("due_at", "reopened_at"))
+    assert due_at - reopened_at == TARGETS[priority]
+    assert body["overdue"] is False
+    owner.execute("UPDATE tickets SET reopened_at = reopened_at - %s", [TARGETS[priority]])
+    assert resident.get("/api/tickets/1").json()["overdue"] is True
+
+
+def test_only_a_closed_ticket_can_be_reopened(resident, owner, ticket):
+    before = resident.get("/api/tickets/1").json()
+    for status in ("new", "in_progress", "on_hold"):
+        owner.execute("UPDATE tickets SET status = %s", [status])
+        answer = resident.post("/api/tickets/1/reopen", REOPEN | {"version": 1})
+        assert problem(answer) == (409, "conflict")
+    owner.execute("UPDATE tickets SET status = 'new'")
+    assert resident.get("/api/tickets/1").json() == before
+
+
+def test_reopening_needs_the_current_version(resident, closed):
+    resident.post("/api/tickets/1/comments", {"text": "Look again tomorrow."})
+    assert problem(resident.post("/api/tickets/1/reopen", REOPEN)) == (409, "conflict")
+    answer = resident.post("/api/tickets/1/reopen", REOPEN | {"version": 3})
+    assert (answer.status_code, answer.json()["version"]) == (200, 4)
+
+
+def test_a_room_with_another_open_ticket_keeps_that_one(resident, owner, worker_db, closed):
+    add_ticket(worker_db)
+    before = resident.get("/api/tickets/1").json()
+    answer = resident.post("/api/tickets/1/reopen", REOPEN)
+    assert problem(answer) == (409, "room_has_open_ticket")
+    assert resident.get("/api/tickets/1").json() == before
+    assert log(owner)[-1][1] == "ticket.opened"
+    # The open ticket of another room does not matter.
+    resident.patch("/api/tickets/2", {"version": 1, "status": "closed"})
+    add_ticket(worker_db, "bedroom")
+    assert resident.post("/api/tickets/1/reopen", REOPEN).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("body", "fields"),
+    [
+        ({}, {"version": "required", "reason": "required"}),
+        ({"version": 2}, {"reason": "required"}),
+        ({"version": "2", "reason": "x"}, {"version": "invalid"}),
+        ({"version": 2, "reason": " \n "}, {"reason": "too_short"}),
+        ({"version": 2, "reason": "x" * 2001}, {"reason": "too_long"}),
+        ({"version": 2, "reason": None}, {"reason": "invalid"}),
+        ({"version": 2, "reason": "a\x00b"}, {"reason": "invalid"}),
+        ({"version": 2, "reason": "a\rb"}, {"reason": "invalid"}),
+        ({"version": 2, "reason": "x", "status": "new"}, {"status": "invalid"}),
+    ],
+)
+def test_wrong_reopenings(resident, closed, body, fields):
+    answer = resident.post("/api/tickets/1/reopen", body)
+    assert problem(answer) == (422, "invalid")
+    assert answer.json()["error"]["fields"] == fields
+    assert resident.get("/api/tickets/1").json()["status"] == "closed"
+
+
+@pytest.mark.parametrize("version", [0, -1, 2**40])
+def test_a_version_that_never_existed_is_a_conflict(resident, closed, version):
+    answer = resident.post("/api/tickets/1/reopen", {"version": version, "reason": "x"})
+    assert problem(answer) == (409, "conflict")
+
+
+def test_a_reason_keeps_its_lines_and_tabs(resident, closed):
+    answer = resident.post("/api/tickets/1/reopen", REOPEN | {"reason": "\r\nOne\r\n\tTwo\n"})
+    assert answer.json()["history"][-1]["text"] == "One\n\tTwo"
+
+
+def test_the_longest_reason_is_plain_text(resident, closed):
+    text = "<b>x</b>".ljust(2000, "ä")
+    answer = resident.post("/api/tickets/1/reopen", REOPEN | {"reason": text})
+    assert answer.json()["history"][-1]["text"] == text
 
 
 def test_the_assignee_must_be_active(admin, resident, ticket, add_user):
@@ -277,6 +408,7 @@ def test_missing_tickets(resident, ticket, ticket_id):
     assert problem(resident.get(address)) == (404, "not_found")
     assert problem(resident.patch(address, {"version": 1})) == (404, "not_found")
     assert problem(resident.post(f"{address}/comments", {"text": "x"})) == (404, "not_found")
+    assert problem(resident.post(f"{address}/reopen", REOPEN)) == (404, "not_found")
 
 
 # --- Limits of a room ---
@@ -368,14 +500,17 @@ def test_two_people_at_once_do_not_overwrite_each_other(api, admin, resident, ti
     assert len(admin.get("/api/tickets/1").json()["history"]) == 2
 
 
-@pytest.mark.parametrize("kind", ["closed", "changed", "comment"])
+@pytest.mark.parametrize("kind", ["closed", "changed", "comment", "reopened"])
 def test_the_time_of_a_change_is_after_the_wait_for_others(resident, owner, ticket, kind):
     """Otherwise the history says that a person was faster than somebody who came first."""
     actions = {
         "closed": lambda: resident.patch("/api/tickets/1", {"version": 1, "status": "closed"}),
         "changed": lambda: resident.patch("/api/tickets/1", {"version": 1, "priority": "high"}),
         "comment": lambda: resident.post("/api/tickets/1/comments", {"text": "Hello"}),
+        "reopened": lambda: resident.post("/api/tickets/1/reopen", REOPEN | {"version": 1}),
     }
+    if kind == "reopened":
+        owner.execute("UPDATE tickets SET status = 'closed', closed_at = now()")
     with ThreadPoolExecutor(1) as threads:
         with owner.transaction():
             owner.execute("SELECT FROM tickets FOR UPDATE")
@@ -389,20 +524,25 @@ def test_the_time_of_a_change_is_after_the_wait_for_others(resident, owner, tick
             (before,) = owner.execute("SELECT clock_timestamp()").fetchone()
         assert answer.result().is_success
     row = owner.execute(
-        "SELECT ticket_history.time, audit_log.time, coalesce(closed_at, ticket_history.time) "
+        "SELECT ticket_history.time, audit_log.time, "
+        "coalesce(closed_at, reopened_at, ticket_history.time) "
         "FROM ticket_history, audit_log, tickets "
         "ORDER BY ticket_history.id DESC, audit_log.id DESC LIMIT 1"
     ).fetchone()
     assert all(time >= before for time in row)
-    assert row[0] == row[2]  # closed at the same moment in both places
+    assert row[0] == row[2]  # closed or reopened at the same moment in both places
 
 
-@pytest.mark.parametrize("request_", ["GET", "PATCH", "nothing", "comment"])
+@pytest.mark.parametrize("request_", ["GET", "PATCH", "nothing", "comment", "reopen"])
 def test_the_ticket_and_its_history_are_from_the_same_moment(
     resident, owner, ticket, monkeypatch, request_
 ):
     """Another change arrives between the two queries. Each change is one version and one entry."""
     history = tickets.history
+    status = "new"
+    if request_ == "reopen":
+        resident.patch("/api/tickets/1", {"version": 1, "status": "closed"})
+        status = "in_progress"
 
     def slow_history(connection, ticket_id):
         try:
@@ -416,13 +556,15 @@ def test_the_ticket_and_its_history_are_from_the_same_moment(
     monkeypatch.setattr(tickets, "history", slow_history)
     if request_ == "GET":
         answer = resident.get("/api/tickets/1")
+    elif request_ == "reopen":
+        answer = resident.post("/api/tickets/1/reopen", REOPEN)
     elif request_ == "comment":
         answer = resident.post("/api/tickets/1/comments", {"text": "Hello"})
     else:
         body = {"version": 1} | ({"priority": "high"} if request_ == "PATCH" else {})
         answer = resident.patch("/api/tickets/1", body)
     body = answer.json()
-    assert (body["status"], len(body["history"])) == ("new", body["version"])
+    assert (body["status"], len(body["history"])) == (status, body["version"])
 
 
 def test_the_answer_to_new_limits_is_what_was_saved(admin, owner, ticket, monkeypatch):

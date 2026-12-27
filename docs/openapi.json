@@ -575,6 +575,65 @@
         }
       }
     },
+    "/api/tickets/{ticket_id}/reopen": {
+      "post": {
+        "summary": "Reopen Ticket",
+        "operationId": "reopen_ticket",
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReopenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketWithHistory"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        }
+      }
+    },
     "/api/people": {
       "get": {
         "summary": "Get People",
@@ -1030,6 +1089,7 @@
               "username_taken",
               "last_admin",
               "conflict",
+              "room_has_open_ticket",
               "invalid",
               "too_many_attempts",
               "unavailable"
@@ -1379,6 +1439,27 @@
         ],
         "title": "Reading"
       },
+      "ReopenRequest": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version",
+          "reason"
+        ],
+        "title": "ReopenRequest"
+      },
       "Room": {
         "properties": {
           "id": {
@@ -1572,6 +1653,18 @@
             "type": "boolean",
             "title": "Overdue"
           },
+          "reopened_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reopened At"
+          },
           "closed_at": {
             "anyOf": [
               {
@@ -1604,6 +1697,7 @@
           "opened_at",
           "due_at",
           "overdue",
+          "reopened_at",
           "closed_at",
           "version",
           "details"
@@ -1710,7 +1804,8 @@
               "opened",
               "changed",
               "comment",
-              "closed"
+              "closed",
+              "reopened"
             ],
             "title": "Kind"
           },
@@ -1862,6 +1957,18 @@
             "type": "boolean",
             "title": "Overdue"
           },
+          "reopened_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reopened At"
+          },
           "closed_at": {
             "anyOf": [
               {
@@ -1901,6 +2008,7 @@
           "opened_at",
           "due_at",
           "overdue",
+          "reopened_at",
           "closed_at",
           "version",
           "details",

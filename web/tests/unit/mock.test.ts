@@ -369,6 +369,74 @@ describe("tickets", () => {
     });
   });
 
+  it("can be reopened with a reason, if the room has no other", async () => {
+    const access = await openAs("resident");
+    const reopen = (id: number, body: unknown) =>
+      call("POST", `/tickets/${id}/reopen`, body, access);
+    const body = { version: 2, reason: " Still damp " };
+    expect(await reopen(54, body)).toMatchObject(refused(409, "room_has_open_ticket"));
+    expect(await reopen(55, { ...body, version: 1 })).toMatchObject(refused(409, "conflict"));
+    const { status, body: ticket } = await reopen(55, body);
+    expect(status).toBe(200);
+    expect(ticket).toMatchObject({ status: "in_progress", closed_at: null, version: 3 });
+    expect(Date.parse(ticket.due_at) - Date.parse(ticket.reopened_at)).toBe(24 * 3600_000);
+    const changes = { status: ["closed", "in_progress"] };
+    expect(ticket.history.at(-1)).toMatchObject({ kind: "reopened", changes, text: "Still damp" });
+    expect(await reopen(55, { ...body, version: 3 })).toMatchObject(refused(409, "conflict"));
+    const log = await call("GET", "/audit-log", undefined, await openAs("admin"));
+    expect((log.body as Page<AuditEntry>).items[0]).toMatchObject({
+      action: "ticket.reopened",
+      details: { number: "INC-000055", room: "kitchen", changes },
+    });
+  });
+
+  // The same examples as in tests/server/api/test_tickets.py, `test_wrong_reopenings`.
+  it.each([
+    [{}, { version: "required", reason: "required" }],
+    [{ version: 2 }, { reason: "required" }],
+    [{ version: "2", reason: "x" }, { version: "invalid" }],
+    [{ version: 2, reason: " \n " }, { reason: "too_short" }],
+    [{ version: 2, reason: "x".repeat(2001) }, { reason: "too_long" }],
+    [{ version: 2, reason: null }, { reason: "invalid" }],
+    [{ version: 2, reason: "a\u0000b" }, { reason: "invalid" }],
+    [{ version: 2, reason: "a\rb" }, { reason: "invalid" }],
+    [{ version: 2, reason: "x", status: "new" }, { status: "invalid" }],
+  ])("refuse a wrong reopening: %j", async (body, fields) => {
+    const answer = await call("POST", "/tickets/55/reopen", body, await openAs("resident"));
+    expect(answer).toMatchObject(refused(422, "invalid"));
+    expect(answer.body.error.fields).toEqual(fields);
+  });
+
+  it.each([0, -1, 2 ** 40])("treat the version %i as an old one", async (version) => {
+    const access = await openAs("resident");
+    const body = { version, reason: "x" };
+    const conflict = refused(409, "conflict");
+    expect(await call("POST", "/tickets/55/reopen", body, access)).toMatchObject(conflict);
+    const change = { version, priority: "low" };
+    expect(await call("PATCH", "/tickets/57", change, access)).toMatchObject(conflict);
+  });
+
+  it("keep lines and tabs of a text", async () => {
+    const access = await openAs("resident");
+    const text = "\r\nOne\r\n\tTwo\n";
+    const { body } = await call("POST", "/tickets/57/comments", { text }, access);
+    expect(body.history.at(-1).text).toBe("One\n\tTwo");
+    const reason = { version: 2, reason: text };
+    // Only one ticket of a room can be open, and the kitchen has none.
+    const reopened = await call("POST", "/tickets/55/reopen", reason, access);
+    expect(reopened.body.history.at(-1).text).toBe("One\n\tTwo");
+  });
+
+  it("have their highest humidity in the audit log when they are closed", async () => {
+    const access = await openAs("resident");
+    await call("PATCH", "/tickets/57", { version: 3, status: "closed" }, access);
+    const log = await call("GET", "/audit-log", undefined, await openAs("admin"));
+    expect((log.body as Page<AuditEntry>).items[0]).toMatchObject({
+      action: "ticket.closed",
+      details: { highest_humidity: 81.7, changes: { status: ["in_progress", "closed"] } },
+    });
+  });
+
   it("can only get comments when they are closed", async () => {
     const access = await openAs("resident");
     await call("PATCH", "/tickets/57", { version: 3, status: "closed" }, access);

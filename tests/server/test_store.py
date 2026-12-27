@@ -201,8 +201,9 @@ def test_old_readings_are_deleted_in_batches(store, save, worker_db):
 
 def test_readings_that_were_not_checked_are_not_deleted(store, save, worker_db):
     limit = START + timedelta(days=1)
-    minutes = [0, 1, 24 * 60 + 200]
-    for room, checked in (("done", 24 * 60 + 200), ("behind", 1), ("silent", 2000)):
+    newest = 24 * 60 + 720 + 249
+    minutes = [0, 1, newest]
+    for room, checked in (("done", newest), ("behind", 1), ("silent", 3000)):
         save([reading(minute, room) for minute in minutes])
         worker_db.execute(
             "UPDATE rooms SET humidity_checked_until = %s WHERE name = %s",
@@ -211,7 +212,7 @@ def test_readings_that_were_not_checked_are_not_deleted(store, save, worker_db):
     assert store.delete_older_than(limit) == 4
     assert store.delete_older_than(limit) == 0
     rooms = "SELECT name, count(*) FROM readings JOIN rooms ON rooms.id = room_id GROUP BY name"
-    # The last reading of `behind` can belong to a series that began before the limit.
+    # The check of the last reading of `behind` can need others from 970 minutes before.
     assert dict(worker_db.execute(rooms).fetchall()) == {"done": 1, "behind": 3, "silent": 1}
     assert store.rooms_behind(limit) == 1
     worker_db.execute("UPDATE rooms SET humidity_checked_until = %s", [limit + timedelta(days=1)])
@@ -227,7 +228,7 @@ def test_deleting_uses_the_primary_key(save, owner):
     owner.execute("ANALYZE")
     plan = owner.execute(
         "EXPLAIN " + store_module._DELETE_OLD,
-        {"limit": START, "series": timedelta(hours=4), "batch": 1000},
+        {"limit": START, "look_back": timedelta(hours=17), "batch": 1000},
     ).fetchall()
     text = "\n".join(line for (line,) in plan)
     assert "readings_pkey" in text

@@ -46,6 +46,9 @@ class FakeStore:
         self.checks = []  # of the humidity: which room
         self.forgotten = []  # the times that were said to be right
         self.forget_error = None
+        self.corrections = []  # of the clock
+        self.meanwhile = []  # the highest humidity of the rooms for each correction
+        self.correction_error = None
         self.backlog = {}  # how many more checks a room needs
         self.check_error = None
         self.closed = False
@@ -92,6 +95,13 @@ class FakeStore:
             raise self.forget_error
         self.forgotten.append(wrong_times.now)
         return 7
+
+    def correct_times(self, until, meanwhile):
+        self.steps.append("correct")
+        if self.correction_error:
+            raise self.correction_error
+        self.corrections.append(until)
+        self.meanwhile.append(dict(meanwhile))
 
     def check_humidity(self, room):
         self.steps.append(room)
@@ -652,6 +662,120 @@ def test_wrong_times_are_forgotten_before_anything_is_stored(start, broker, stor
     assert store.forgotten == [NOW + timedelta(seconds=3600)]
 
 
+def test_no_room_is_checked_before_it_begins_again(start, broker, store, caplog):
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: store.checks == [1])
+    after_some_messages(broker)
+    assert "correct" not in store.steps
+    store.steps.clear()
+    store.correction_error = psycopg.errors.LockNotAvailable("private")
+    clocks.pass_time(500)
+    wait_until(lambda: len(store.checks) == 2)
+    old_now = clocks.utc
+    store.steps.clear()
+    clocks.utc += timedelta(hours=13)
+    wait_until(lambda: "correct" in store.steps)
+    after_some_messages(broker)
+    text = "cannot correct times after the clock was set: LockNotAvailable"
+    assert caplog.messages.count(text) == 1  # and not each second
+    clocks.pass_time(60)
+    wait_until(lambda: store.steps.count("correct") == 2)
+    after_some_messages(broker)
+    assert [step for step in store.steps if step != "save"] == ["correct", "correct"]
+    store.correction_error = None
+    clocks.pass_time(60)
+    wait_until(lambda: len(store.checks) == 3)
+    clocks.pass_time(60)
+    wait_until(lambda: len(store.checks) == 4)
+    once = ["correct", "correct", "correct", "rooms", 1, "rooms", 1]
+    assert [step for step in store.steps if step != "save"] == once
+    assert store.corrections == [old_now]
+
+
+def test_times_are_corrected_before_a_reading_with_a_new_time_is_stored(start, broker, store):
+    """The clock was set and readings waited while the database was down."""
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: store.checks == [1])
+    store.available = False
+    clocks.pass_time(60)
+    opened = store.opened
+    wait_until(lambda: store.opened > opened + 1)
+    store.steps.clear()
+    clocks.utc -= timedelta(hours=2)
+    broker.deliver(message(0))
+    store.available = True
+    wait_until(lambda: "save" in store.steps)
+    assert store.steps[:2] == ["correct", "save"]
+
+
+def test_a_clock_that_was_set_twice_is_corrected_once(start, broker, store):
+    """The database did not answer in between."""
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: store.checks == [1])
+    store.correction_error = psycopg.errors.LockNotAvailable("private")
+    clocks.utc += timedelta(hours=13)
+    after_some_messages(broker)
+    clocks.utc -= timedelta(hours=13)
+    after_some_messages(broker)
+    store.correction_error = None
+    clocks.pass_time(60)
+    wait_until(lambda: len(store.checks) == 2)
+    assert store.corrections == []
+
+
+def send(broker, clocks, humidity, *, room="bedroom", ago=0):
+    time = (clocks.utc - timedelta(seconds=ago)).isoformat()
+    values = {"temperature": 20.5, "humidity": humidity, "battery": 100, "rssi": -60}
+    count = len(broker.confirmed)
+    broker.deliver(json.dumps({"time": time, "room": room} | values).encode())
+    wait_until(lambda: len(broker.confirmed) > count)
+
+
+@pytest.mark.parametrize("by", [timedelta(hours=13), timedelta(hours=-13)])
+def test_the_highest_humidity_until_the_correction_works_is_kept(start, broker, store, by):
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: store.checks == [1])
+    send(broker, clocks, 99.0)  # the database has this one
+    old_now = clocks.utc
+    store.correction_error = psycopg.errors.LockNotAvailable("private")
+    clocks.utc += by
+    wait_until(lambda: "correct" in store.steps)
+    for humidity in (70.0, 93.0, 71.0):
+        send(broker, clocks, humidity)
+    send(broker, clocks, 80.0, room="kitchen")
+    send(broker, clocks, 98.0, ago=3600)  # waited somewhere, with another time
+    store.correction_error = None
+    clocks.pass_time(60)
+    wait_until(lambda: store.corrections == [old_now])
+    assert store.meanwhile == [{"bedroom": 93.0, "kitchen": 80.0}]
+    clocks.utc += by  # the next time begins without them
+    wait_until(lambda: len(store.corrections) == 2)
+    assert store.meanwhile[1] == {}
+
+
+def test_the_clock_was_right_again_before_the_correction_worked(start, broker, store):
+    """But a reading was stored with a wrong time, so the rooms begin again."""
+    clocks = Clocks()
+    start(**clocks.options())
+    wait_until(lambda: store.checks == [1])
+    store.correction_error = psycopg.errors.LockNotAvailable("private")
+    clocks.utc += timedelta(hours=13)
+    send(broker, clocks, 93.0)
+    clocks.utc -= timedelta(hours=13)
+    after_some_messages(broker)
+    clocks.pass_time(60)
+    wait_until(lambda: store.steps.count("correct") == 2)
+    assert store.checks == [1]
+    store.correction_error = None
+    clocks.pass_time(60)
+    wait_until(lambda: len(store.checks) == 2)
+    assert store.meanwhile == [{"bedroom": 93.0}]
+
+
 def test_each_room_is_checked_once_a_minute(start, broker, store):
     clocks = Clocks()
     store.room_ids = [1, 2, 3]
@@ -899,15 +1023,38 @@ def home(worker_db, owner, start, store, broker, monkeypatch):
         [NOW - timedelta(days=1)],
     )
     home = Home()
+    home.attempts = []
     home.pass_time(0)
 
     @contextlib.contextmanager
     def open_store():
+        home.attempts.append(home.clocks.utc)
         home.database.check()
         yield home.database
 
     store.open = open_store
     return home
+
+
+@pytest.mark.parametrize("by", [timedelta(hours=13), timedelta(hours=-13)])
+def test_a_room_begins_again_after_the_clock_was_set(home, owner, by):
+    owner.execute(
+        "UPDATE rooms SET humidity_reset_at = %s, humidity_paused_until = %s",
+        [NOW, NOW + timedelta(hours=12)],
+    )
+    room = "SELECT humidity_reset_at, humidity_paused_until FROM rooms"
+    home.start()
+    home.send(home.message(0, 70))
+    assert owner.execute(room).fetchone() == (NOW, NOW + timedelta(hours=12))
+    home.database.down = True  # so both clocks change together for the worker
+    home.pass_time(60)
+    opened = len(home.attempts)
+    wait_until(lambda: len(home.attempts) > opened + 1)
+    home.clocks.utc += by
+    home.pass_time(0)
+    home.database.down = False
+    wait_until(lambda: owner.execute(room).fetchone()[1] is None)
+    assert owner.execute(room).fetchone()[0] == NOW + timedelta(seconds=60) + by
 
 
 def test_a_redelivery_never_brings_wrong_readings_back(home, owner):
