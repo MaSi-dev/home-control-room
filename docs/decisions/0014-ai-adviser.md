@@ -1,7 +1,7 @@
 # 0014: AI adviser, human approval and action service
 
-Date: 2026-12-26. Status: **proposed by the lead developer. Nothing of it is built.** It needs the
-decisions of the Product Owner at the end.
+Date: 2026-12-27. Status: **design with the [decisions of the Product Owner](#decisions-of-the-product-owner).
+Nothing of it is built,** and building it needs a new order.
 
 The rule in [AGENTS.md](../../AGENTS.md) stays: the AI only suggests. Only the action service
 controls devices, after human approval and within fixed limits.
@@ -17,7 +17,7 @@ flowchart LR
     V --> P[Proposal in the web app]
     P -->|a person approves<br/>exactly this| S[Action service<br/>checks everything again]
     P -->|rejected or expired| L
-    S -->|the only one with device keys| D[Heating, lights]
+    S -->|the only one with device keys| D[Heating]
     S --> L
     E[Emergency stop] --> S
 ```
@@ -26,12 +26,15 @@ Each box is a program of its own, with its own role in the database and its own 
 or an attack in the adviser cannot reach a device. This needs separate roles for all programs, not
 one shared role as in [0004](0004-backend.md).
 
+**Without the adviser, everything else works as before.** It is off after the installation. No other
+program waits for it, and tickets, limits and airing advice never need it.
+
 | Program | May read | May write | Keys and network |
 |---|---|---|---|
 | Context builder and checker | the data listed below, released devices, limits | requests and proposals, audit log | none |
 | Adviser | only the prepared context | only its answer | the key of the AI service, and only this one address |
 | Backend | proposals and results | approvals, emergency stop, audit log | none |
-| Action service | proposals, approvals, limits, the stop, latest readings and room status, status and `version` of the ticket, whether the approver is still active and has the role | executions and results, audit log, through one fixed function in the database: a comment, a new ticket, or a new priority and assignee | device keys, only the addresses of the devices |
+| Action service | proposals, approvals, limits, the stop, latest readings and room status, status and `version` of the ticket, whether the approver is still active and has the role | executions and results, audit log, through one fixed function in the database: a comment, a new ticket, or a new priority | device keys, only the addresses of the devices |
 
 No program can change a proposal or an approval after it was saved. Database rights and triggers
 enforce this, as for the audit log.
@@ -47,11 +50,15 @@ enforce this, as for the audit log.
 | Quality | **Not measured.** We expect simple summaries, and mistakes with numbers and in German | **Not measured.** We expect good texts in both languages. Can still be wrong |
 | Without internet | Works | No suggestions. Everything else keeps working |
 
-**Suggestion: a cloud model, switched off by default, with the small context below.** We expect that
+**Decision: a cloud model behind an interface that can be replaced, off by default.** We expect that
 the local models that fit next to the server are too weak for advice that people should trust. This
-is an assumption: before the choice is final, a local and a cloud model are compared with 30 invented
-tickets in both languages. The adviser is optional: tickets, limits and airing advice come from fixed
-rules and work without it. The interface is the same for both, so the model can be changed later.
+is an assumption: before the first real use, a local and a cloud model are compared with 30 invented
+tickets in both languages.
+
+The interface is one function: the context below goes in, an answer in the fixed form comes out. There
+is one small adapter for each model, and one that is simulated for tests. The rest of the system does
+not know which one is used. Every adapter gets only the finished context, so another model never
+sees more. If the model is off, slow, wrong or gone, the web app says that there is no suggestion.
 
 Not chosen: a second, bigger computer at home (cost and power), and letting the model call tools by
 itself (it would then need rights).
@@ -62,18 +69,34 @@ A list of what is allowed, not of what is forbidden. A fixed program builds the 
 cannot ask for more. People choose a question from a fixed list, such as "Why did this ticket open?"
 or "What can I do now?". There is no free text field.
 
-| Allowed | Never |
-|---|---|
-| Rooms as a type with a random number that is new for each request: "bathroom 4". The server translates it back | Names of people, users and the home |
-| Temperature, humidity and mould risk as averages of 30 minutes, at most 24 hours, times relative to now ("2 hours ago") | Exact times, longer histories, anything that shows when people are away or asleep |
-| Limits, priority, status and age of the ticket | Comments, reasons and all other text that people wrote |
-| Target temperature, valve position, light on or off, only if the ticket is about them | Addresses, serial numbers, names of devices, keys, network details |
-| The list of allowed actions with their limits | Camera pictures, audit log, logins |
+**This is all that may leave the home:**
 
-**Even this data can show habits.** The AI service knows when a request arrives, so "2 hours ago" is a
-real time for it, and many requests together show a daily rhythm. So the adviser asks only when a
-person presses a button, never by itself. An admin has to switch it on, sees the exact context of
-each request in the web app, and can exclude single rooms.
+| Allowed | In which form |
+|---|---|
+| Room | A neutral letter: room A, B, C. The letters are mixed again for each request, and the server translates them back |
+| Temperature and humidity | For each room two averages: of the last 30 minutes and of the last 24 hours. No list of values and no time of day |
+| Mould risk | low, medium, high or unknown |
+| Ticket | Its type, such as "humidity", and for how many hours it has been open |
+
+With it goes a fixed instruction from our code: the chosen question, the language of the answer and the
+form of the answer. It is the same text for every home and contains no data.
+
+**Never:** names, accounts, addresses, addresses of sensors, light states, presence, travel dates,
+photos, or free text from users. Also nothing else that is not in the table, for example the name or
+type of a room, times, comments, target temperatures, valves, priorities, assignees, serial numbers,
+keys, the audit log and logins. A test compares the names of all fields with this table, so a new field
+needs a change of this record.
+
+This has two consequences:
+
+- The model does not know the target temperature. So it can only suggest a **difference**, such as "1 °C
+  less for 3 hours in room A". Our own program calculates the new value and checks it.
+- The model knows nothing about lights, so it cannot suggest anything for them.
+
+**What remains:** the AI service sees when a request arrives and from which internet connection, and a
+high humidity can mean that somebody has just had a shower. So the adviser asks only when a person
+presses a button, never by itself. An admin has to switch it on, sees the exact context of each request
+in the web app, and can exclude single rooms.
 
 ## Protection against prompt injection
 
@@ -81,15 +104,15 @@ Prompt injection means that text in the data gives orders to the model. [OWASP][
 labels in a prompt are no safe border, and that rules must be enforced outside of the model. We
 assume that every answer can be manipulated:
 
-1. **No foreign text in the context.** Only numbers, and words from our own fixed lists. If comments
-   are ever added, this record must be changed first.
+1. **No foreign text in the context.** Only numbers, and words from our own fixed lists.
 2. **The model has no tools and no keys.** Its container reaches only the AI service.
 3. **A fixed form for the answer:** a text of at most 600 characters and at most one action from the
-   list, with numbers within limits. Everything else is thrown away by normal program code, not by another model.
+   list, with numbers within limits. Everything else is thrown away by normal program code, not by
+   another model.
 4. **The text is shown as plain text everywhere,** also in logs and lists for admins, marked as AI,
    without links or pictures. It is never part of a later context.
-5. **The approval page is built from the checked action, not from the text of the AI.** It shows
-   "Set living room 1 from 21.0 to 19.0 °C for 3 hours", old and new value, and the risk class.
+5. **The approval page is built from the checked action, not from the text of the AI.** It shows "Set
+   living room 1 from 21.0 to 19.0 °C for 3 hours, then back to 21.0 °C", and the risk class.
 6. **The person approves this action and nothing else,** see below.
 7. **At most 10 requests an hour and a monthly limit for the costs.**
 
@@ -100,15 +123,19 @@ proposal is shown, and again by the action service with the current state of the
 
 | Action | Fixed limits | Risk | Who approves | Expires after |
 |---|---|---|---|---|
-| Change the target temperature of a room | 16 to 23 °C, at most 2 °C at once, for 1 to 12 hours, one change per room and hour. **Only if the device itself ends the change** at that time | medium | admin | 15 minutes |
-| Switch a light on or off | only lights that an admin has released, 10 changes an hour | low | admin or resident | 5 minutes |
-| Change a ticket | only priority and assignee of an open ticket, who must be an active user; only if the ticket still has the `version` of the proposal | low | admin or resident | 24 hours |
-| Everything else: locks, alarm, camera, sockets, cooker, boiler | **not possible**, the program has no code for it | | | |
+| Change the target temperature of a room | 17 to 22 °C, at most 2 °C up or down for each action, always with an end after 1 to 12 hours, then back to the old value. One change per room at the same time. **Only if the device itself ends the change** | medium | admin | 15 minutes |
+| Change the priority of a ticket | only an open ticket, and only if it still has the `version` of the proposal | low | admin or resident | 24 hours |
+| Everything else: lights, locks, alarm, camera, sockets, cooker, boiler | **not possible**, the program has no code for it | | | |
 
-A target of 16 °C does **not** promise that a room stays that warm or free of mould: a window can be
+The action service calculates with the real old value, which it reads from the device. It accepts an
+action only if the old **and** the new value are between 17 and 22 °C and the difference is at most
+2 °C. While a change is running, there is no second one for this room, so several small steps can never
+add up to more than 2 °C.
+
+A target of 17 °C does **not** promise that a room stays that warm or free of mould: a window can be
 open or the heating can fail. The [mould guide of the German Environment Agency][uba] explains why
 cool rooms are at risk. So the page shows the mould risk next to the action, and lowering is not
-offered while the risk is medium or high.
+offered while the risk is medium, high or unknown.
 
 ### One approval, one action
 
@@ -121,17 +148,17 @@ The action service takes these steps:
 
 1. **Claim.** In one transaction, with a lock for the device: the approval was not used and is not
    expired (time of the database), the approver is still active and still has the role, the stop is
-   off, the limits per hour are not reached, the data is younger than 10 minutes and the room is not
-   `suspicious`, the ticket is unchanged. It then saves "started". A second worker finds the approval
-   used.
+   off, no other change is running in this room, the data is younger than 10 minutes and the room is
+   not `suspicious`, the ticket is unchanged. It then saves "started". A second worker finds the
+   approval used.
 2. **Compare.** It reads the device. If it does not have the old value of the proposal, somebody else
    changed it: stop, nothing is sent.
-3. **Send once.** Directly before sending, it takes the lock of the emergency stop, checks that
-   the stop is off, the approval has not expired and the claim is still valid, saves "sending", sends with a short time limit, and only then gives the lock back. It
-   never sends again by itself.
-4. **Check.** It reads the device again and saves the result: done, failed, or **unknown**, for
-   example after a power failure in between. Unknown is never repeated. It is shown to people, and new
-   actions for this device wait until a person has looked at it.
+3. **Send once.** Directly before sending, it takes the lock of the emergency stop, checks that the
+   stop is off, the approval has not expired and the claim is still valid, saves "sending", sends with
+   a short time limit, and only then gives the lock back. It never sends again by itself.
+4. **Check.** It reads the device again and saves the result: done, failed, or **unknown**, for example
+   after a power failure in between. Unknown is never repeated. It is shown to people, and new actions
+   for this device wait until a person has looked at it.
 
 **Going back** is first of all the job of the device: a temporary change of the heating is only offered
 if the device ends it by itself, also when our server is off or the stop is on. If the simulator and
@@ -150,12 +177,13 @@ per room and kind.
 - Sending needs the lock of the stop. So pressing the button waits for a command that is being sent at
   this moment, a few seconds at most, and after the confirmation nothing is sent any more, also not for
   approvals that were already claimed. The page shows the result of that last command.
-- In the same step, all proposals, approvals and claims that were not sent yet become invalid for
-  ever. So nothing old is sent after an admin ends the stop. Going back is stopped too, except
-  what the device does by itself. The stop does not change devices, and their normal controls always keep working without us.
+- In the same step, all proposals, approvals and claims that were not sent yet become invalid for ever.
+  So nothing old is sent after an admin ends the stop. Going back is stopped too, except what the
+  device does by itself. The stop does not change devices, and their normal controls always keep
+  working without us.
 - Only an admin can end it, with a password and a reason.
-- It is on after the installation, **after each restore of a backup**, and if its state cannot be
-  read. A restore also makes all proposals and approvals invalid, so an old one never comes back.
+- It is on after the installation, **after each restore of a backup**, and if its state cannot be read.
+  A restore also makes all proposals and approvals invalid, so an old one never comes back.
 
 ## Audit log
 
@@ -170,7 +198,7 @@ not contain this table, so it really ends after this time. The audit log keeps o
 
 | ITIL practice | Here |
 |---|---|
-| Incident management | The ticket. The adviser may explain it and suggest a next step, a priority or an assignee. These are normal work on an incident, not a change, but they still need a click because the AI suggested them. Closing stays with rules and people |
+| Incident management | The ticket. The adviser may explain it and suggest a next step or a priority. These are normal work on an incident, not a change, but they still need a click because the AI suggested them. Closing stays with rules and people |
 | Problem management | A later step: "the third ticket in this bathroom this month" as a fixed rule, with a text by the AI |
 | Change enablement | A proposal for a device is a request for change, with risk, approval, time and result. All of them are **normal changes**: each one is assessed and approved. ITIL also has **standard changes**, which are approved in advance. We do not use them, because AGENTS.md asks for a human approval each time. An **emergency change** is done by hand at the device and written down afterwards |
 | Risk management | The risk class of each action, fixed limits, and a review of the list twice a year. The table below is the beginning of a risk register |
@@ -187,23 +215,33 @@ not contain this table, so it really ends after this time. The audit log keeps o
 | Device ends in a wrong state | low | medium | Check after the action, back to the old value, ends by itself |
 | Stolen login of an admin | low | high | Password again before an approval, fixed limits, emergency stop |
 
-## Steps, if accepted
+## Steps, if it is built one day
 
 Each is a small pull request, first with a simulator:
 
 1. Proposals, approvals, expiry, emergency stop and audit log, with invented proposals and **without**
    AI or devices. Tests for two workers, a crash at each step, a stop at each step, a restored backup, and
    a person who loses the role in between.
-2. The adviser with a simulated model, then the comparison of the models with invented tickets.
-3. The action service for one light, simulated, then with a real one.
-4. The heating.
+2. The adviser with a simulated model, and the test that only the allowed fields leave the home. Then the
+   comparison of the models with invented tickets.
+3. The action service with a simulated heating, with a test for each limit.
+4. The real heating.
 
-## Decisions for the Product Owner
+## Decisions of the Product Owner
 
-1. Cloud model, local model, or no AI? Before that: may we pay a few cents for the comparison? A cloud model needs an account and a monthly limit for costs.
-2. Is the list of data that may leave the home acceptable?
-3. Are the limits right, above all 16 to 23 °C, and may residents approve lights?
-4. Is it right that no change happens without an approval at first?
+From 2026-12-27:
+
+1. A cloud model behind an interface that can be replaced, off by default. The system works fully
+   without it.
+2. The AI may receive only a neutral room label, temperature, humidity, mould risk, and the type and
+   duration of a ticket. It never receives names, accounts, addresses, addresses of sensors, light states,
+   presence, travel dates, photos or free text from users.
+3. The AI only suggests. A person approves every action. The action service checks the limits itself: 17
+   to 22 °C, at most 2 °C for each action, with an end, then back to the old value.
+4. For now this is only a design, without code.
+
+To decide before it is built: which AI service and account, the monthly limit for its costs, and
+whether it is right that only admins approve a change of the heating.
 
 [retention]: https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data
 [pi]: https://stratospherelinuxips.readthedocs.io/en/develop/immune/research_rpi_llm_performance.html
