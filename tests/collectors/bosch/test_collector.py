@@ -174,7 +174,7 @@ def test_a_thermostat_counts_also_without_a_temperature_of_its_own(kind):
     services = [target(20), temperature(19)]
     home.replace([device(CONTROL), device("one", **kind)], services)
     assert home.rooms() == {"bedroom": RoomHeating(19, 20, None)}
-    home.apply(device("one", status="UNAVAILABLE", **kind))
+    home.replace([device(CONTROL), device("one", status="UNAVAILABLE", **kind)], services)
     assert home.rooms() == {}
 
 
@@ -185,24 +185,66 @@ def test_a_control_without_any_thermostat_has_no_current_temperature(home):
     assert home.rooms() == {}
 
 
-def test_a_new_thermostat_counts(home):
-    home.apply(device("valve_3"))
-    home.apply(valve(90, "valve_3"))
-    assert home.rooms()["bedroom"].valve_position == 90
+@pytest.mark.parametrize("before", [None, "hz_9", "no room"])
+@pytest.mark.parametrize("name", ["valve_3", CONTROL])
+def test_a_room_that_gets_a_device_is_unknown_until_everything_was_read(home, before, name):
+    """It is new, or it comes from a room that was left out or from none."""
+    devices, services = [device(CONTROL), device("valve_1")], [target(20), temperature(18.3)]
+    others = [one for one in devices if one["id"] != name]
+    if before:
+        others.append(device(name, room=None if before == "no room" else before))
+    home.replace(others, services)
+    assert not home.is_outdated
+    home.apply(device(name))
+    home.apply(temperature(18.3))
+    assert (home.is_outdated, home.rooms()) == (True, {})
+    home.replace([*devices, device("valve_3")], [target(20), temperature(24), valve(90, "valve_3")])
+    assert (home.is_outdated, home.rooms()) == (False, {"bedroom": RoomHeating(24, 20, 90)})
+
+
+def test_after_a_move_between_two_rooms_both_are_unknown():
+    home = Home({"hz_1": "bedroom", "hz_2": "attic", "hz_3": "hall"})
+    devices, services = [], []
+    for room in ("hz_1", "hz_2", "hz_3"):
+        control = f"roomClimateControl_{room}"
+        kind = {"deviceModel": "ROOM_CLIMATE_CONTROL", "deviceServiceIds": ["RoomClimateControl"]}
+        devices += [device(control, room, **kind), device(f"valve_{room}", room)]
+        services += [target(20, control), temperature(19, control)]
+    home.replace([*devices, device("moving", "hz_1")], services)
+    assert home.rooms().keys() == {"bedroom", "attic", "hall"}
+    home.apply(device("moving", "hz_2"))
+    assert home.rooms().keys() == {"hall"}
+    home.replace([*devices, device("moving", "hz_2")], services)
+    assert home.rooms().keys() == {"bedroom", "attic", "hall"}
+
+
+@pytest.mark.parametrize(
+    ("before", "after"), [("UNAVAILABLE", "AVAILABLE"), ("AVAILABLE", "UNAVAILABLE")]
+)
+@pytest.mark.parametrize("name", ["valve_1", CONTROL])
+def test_a_device_that_can_or_cannot_be_reached_again_needs_a_read(home, before, after, name):
+    """Until then, the temperature of the room can be from the time before."""
+    others = [device(one) for one in (CONTROL, "valve_1") if one != name]
+    services = [target(20), temperature(18.3)]
+    home.replace([*others, device(name, status=before)], services)
+    home.apply(device(name, status=before))  # the same again
+    assert not home.is_outdated
+    home.apply(device(name, status=after))
+    assert (home.is_outdated, home.rooms()) == (True, {})
 
 
 def test_a_thermostat_that_cannot_be_reached_gives_no_old_value(home):
-    home.apply(device("valve_2", status="UNAVAILABLE"))
+    services = [target(20), temperature(19), valve(10), valve(35, "valve_2")]
+    devices = [device(CONTROL), device("valve_1"), device("valve_2", status="UNAVAILABLE")]
+    home.replace(devices, services)
     assert home.rooms()["bedroom"].valve_position == 10
 
 
 def test_a_room_whose_thermostats_all_cannot_be_reached_is_unknown(home):
     """The controller itself still has the last temperature, for hours or days."""
-    for name in ("valve_1", "valve_2"):
-        home.apply(device(name, status="UNAVAILABLE"))
+    devices = [device(name, status="UNAVAILABLE") for name in ("valve_1", "valve_2")]
+    home.replace([device(CONTROL), *devices], [target(20), temperature(19)])
     assert home.rooms() == {}
-    home.apply(device("valve_1"))
-    assert home.rooms() == {"bedroom": RoomHeating(19.0, 20, 10)}
 
 
 @pytest.mark.parametrize(
@@ -358,6 +400,29 @@ def test_a_deleted_thermostat_leads_to_a_complete_read(controller, follow, caplo
     room.valves = 1
     controller.send(thermostat, *room.services())
     wait_until(lambda: "bedroom" in follower.latest.rooms)
+
+
+def test_the_old_value_of_a_room_that_gets_a_thermostat_is_never_confirmed(controller, follow):
+    """Nobody measured the temperature there before, and the controller sends only the move."""
+    room = controller.rooms[0]
+    room.valves = 0
+    follower = follow()
+    wait_until(lambda: follower.latest)
+    assert "bedroom" not in follower.latest.rooms
+    seen = []
+    real_confirm = follower._confirm
+
+    def confirm():
+        real_confirm()
+        if heating := follower.latest.rooms.get("bedroom"):
+            seen.append(heating.temperature)
+
+    follower._confirm = confirm
+    room.temperature, room.valves = 24, 1
+    controller.send(room.devices()[1])
+    wait_until(lambda: len(seen) >= 3)
+    assert set(seen) == {24}
+    assert reads(controller) == 2
 
 
 def test_values_that_have_not_changed_are_still_confirmed(follow):
