@@ -1,4 +1,4 @@
-import { expect, setVisible, test } from "./fixtures.ts";
+import { expect, NO_CONNECTION, setVisible, test } from "./fixtures.ts";
 
 test("shows every room with its values and its state", async ({ page, openAs }) => {
   await openAs("resident");
@@ -67,7 +67,7 @@ test("says when the connection is gone, and recovers", async ({
   openAs,
   expectProblem,
 }) => {
-  expectProblem(/ERR_CONNECTION_REFUSED/);
+  expectProblem(NO_CONNECTION);
   await page.clock.install();
   await openAs("resident");
   await expect(page.getByText("as of 14:00")).toBeVisible();

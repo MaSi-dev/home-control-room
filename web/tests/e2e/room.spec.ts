@@ -216,7 +216,11 @@ for (const again of ["button", "by itself"]) {
     if (again === "button") await alert.getByRole("button", { name: "Try again" }).click();
     else await page.clock.runFor(31_000);
     await expect(alert).toHaveCount(0);
-    await expect(chart(page, "Temperature")).toContainText("Now");
+    await expect(async () => {
+      // The refresh of the rooms can still wait for an answer from before the jump of the clock.
+      await page.clock.runFor(31_000);
+      await expect(chart(page, "Temperature")).toContainText("Now", { timeout: 500 });
+    }).toPass();
   });
 }
 

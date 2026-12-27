@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as createSecureServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { extname, join } from "node:path";
 import { MockApi } from "./api.ts";
@@ -43,8 +45,9 @@ export async function answerApi(
   const headers = new Headers();
   for (const [name, value] of Object.entries(request.headers)) headers.set(name, String(value));
   const method = request.method ?? "GET";
+  const scheme = "encrypted" in request.socket ? "https" : "http";
   const answer = await api.handle(
-    new Request(`http://${request.headers.host}${request.url}`, {
+    new Request(`${scheme}://${request.headers.host}${request.url}`, {
       method,
       headers,
       body: method === "GET" || method === "HEAD" ? null : Buffer.concat(chunks),
@@ -53,6 +56,12 @@ export async function answerApi(
   await held?.(method, request.url ?? "");
   response.writeHead(answer.status, Object.fromEntries(answer.headers));
   response.end(Buffer.from(await answer.arrayBuffer()));
+}
+
+/** A new key and a certificate for it, in one text. No browser trusts it. */
+function selfSignedCertificate() {
+  const request = "req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -keyout - -out -";
+  return execFileSync("openssl", request.split(" "), { stdio: ["ignore", "pipe", "ignore"] });
 }
 
 /** Serves the production build like the backend will do it, with the mock API. */
@@ -64,24 +73,34 @@ export class AppServer {
   held?: Parameters<typeof answerApi>[3];
   readonly #folder: string;
   readonly #host: string;
+  /** With HTTPS. Safari needs it to keep our cookies, also from localhost. */
+  readonly #secure: boolean;
   #server: Server | null = null;
   #port = 0;
 
-  constructor(folder: string, host = "localhost") {
+  constructor(folder: string, { host = "localhost", secure = false } = {}) {
     this.#folder = folder;
     this.#host = host;
+    this.#secure = secure;
   }
 
   get url() {
-    return `http://${this.#host}:${this.#port}`;
+    return `${this.#secure ? "https" : "http"}://${this.#host}:${this.#port}`;
   }
 
   async start(port = this.#port) {
     if (this.files.size === 0) await this.loadFiles();
-    const server = createServer((request, response) => {
+    const answer = (request: IncomingMessage, response: ServerResponse) => {
       // An error here means that the browser went away, or that a test stopped the server.
       this.#answer(request, response).catch(() => response.destroy());
-    });
+    };
+    let server: Server;
+    if (this.#secure) {
+      const both = selfSignedCertificate();
+      server = createSecureServer({ key: both, cert: both }, answer);
+    } else {
+      server = createServer(answer);
+    }
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(port, this.#host, resolve);
@@ -98,6 +117,11 @@ export class AppServer {
     const closed = new Promise((resolve) => server.close(resolve));
     server.closeAllConnections();
     await closed;
+  }
+
+  /** Ends all connections, so that no late request of a closed page arrives any more. */
+  disconnect() {
+    this.#server?.closeAllConnections();
   }
 
   get running() {

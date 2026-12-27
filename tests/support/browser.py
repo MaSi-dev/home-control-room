@@ -13,9 +13,9 @@ class Browser:
     """Keeps cookies, and sends the CSRF token and `Origin` like our web app."""
 
     def __init__(self, app, address="192.0.2.1"):
-        self.client = TestClient(
-            app, base_url=ORIGIN, client=(address, 50000), raise_server_exceptions=False
-        )
+        # Without an address, it is like a connection through the Unix socket of the proxy.
+        client = (address, 50000) if address else None
+        self.client = TestClient(app, base_url=ORIGIN, client=client, raise_server_exceptions=False)
         self.csrf_token = None
 
     def request(self, method, path, *, headers=None, **options):

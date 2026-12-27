@@ -16,10 +16,10 @@ The main decisions are in [0002](0002-web-api.md). These came up while building.
 | Normal functions with a small connection pool, no `async` for the database | Simple code, and enough for a home | Asynchronous database access |
 | The files of the web app are read into memory at the start | A request can only choose one of them, so no path leads to another file | Reading files by the path of the request |
 | Docker builds the web app in a stage of its own | The Pi needs no Node.js, and nothing of it is in the finished image | Building it by hand, or committing the result |
-| The API listens on a second Docker network without address translation | The port works, but the API cannot reach the internet | A normal network |
+| The API of the demo listens on a second Docker network without address translation. The real one has no port since [0010](0010-https.md) | The port works, but the API cannot reach the internet | A normal network |
 | Backups contain no sessions and login attempts, and a restore deletes them | An old session never works again | Keeping them |
 | A backup of the demo is refused | Its passwords were shown on a screen | Trusting the user |
-| The demo runs at `127.0.0.1`, the real server at `localhost` | Browsers do not separate cookies by port. Chrome, Edge and Firefox keep secure cookies on both | `demo.localhost`, which not every program can find |
+| The demo runs at `127.0.0.1`, the web app of the developers at `localhost` | Browsers do not separate cookies by port. Chrome, Edge and Firefox keep secure cookies on both | `demo.localhost`, which not every program can find |
 | The audit log also refuses changes by the owner of the table | A mistake in a later migration cannot change it | Only rights |
 
 ## What the programs may do in the database
@@ -47,11 +47,11 @@ rights, because the first migrations give it rights. PostgreSQL would refuse the
 
 - **Safari** does not keep cookies with the prefix `__Host-` on `http://localhost`. Tested on
   macOS 27.0.1 with its WebKit: a plain `Secure` cookie is kept, one with the prefix is not. The
-  prefix stays, because it protects the session, and the problem ends with HTTPS. Until then,
-  use Chrome, Edge or Firefox.
+  prefix stays, because it protects the session. **Solved** for the real server by
+  [0010](0010-https.md). For the demo, use Chrome, Edge or Firefox.
 - Behind the port of Docker, all clients have the same network address. So 20 failed logins of
-  anyone lock the login of everyone for up to 15 minutes. Sessions keep working. A later proxy
-  for HTTPS must pass on the real address, and only this proxy may be trusted.
+  anyone lock the login of everyone for up to 15 minutes. **Solved** for the real server by
+  [0010](0010-https.md): the API gets the address of each device from the proxy.
 - The worker can delete all readings, open and close tickets, and add wrong entries to the audit log and
   to the history of the tickets, but not in the name of a person. The API can change all users and
   sessions, and also add wrong entries. This is their work, so rights cannot prevent it.
