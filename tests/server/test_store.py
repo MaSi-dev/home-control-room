@@ -68,16 +68,25 @@ def test_the_sensor_of_a_room_is_noted_together_with_the_reading(save, worker_db
     assert sensors(worker_db) == {"bedroom": False}
 
 
-def test_a_room_with_a_sensor_is_neither_changed_nor_locked(save, worker_db, owner):
+def test_a_room_with_a_sensor_is_not_changed_again(save, worker_db):
     save([reading(0)])
     version = "SELECT xmin, ctid FROM rooms"
     before = worker_db.execute(version).fetchone()
-    worker_db.execute("SET lock_timeout = '100ms'")
-    with owner.transaction():
-        owner.execute("SELECT FROM rooms FOR NO KEY UPDATE")
-        save([reading(1), heating(1)])
+    save([reading(1), heating(1)])
     assert count(worker_db) == 2
     assert worker_db.execute(version).fetchone() == before
+
+
+def test_the_first_reading_of_a_sensor_does_not_wait_for_a_lock(save, worker_db, owner):
+    save([heating(0), heating(0, room="attic")])
+    worker_db.execute("SET lock_timeout = '100ms'")
+    with owner.transaction():
+        owner.execute("SELECT FROM rooms WHERE name = 'bedroom' FOR NO KEY UPDATE")
+        save([reading(0), reading(0, room="attic"), reading(0, room="hall")])
+    assert count(worker_db) == 3
+    assert sensors(worker_db) == {"bedroom": False, "attic": True, "hall": True}
+    save([reading(1)])
+    assert sensors(worker_db) == {"bedroom": True, "attic": True, "hall": True}
 
 
 def test_same_reading_is_stored_once_and_the_first_one_wins(save, worker_db):
