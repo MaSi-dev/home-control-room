@@ -26,11 +26,19 @@ _ADD_ROOM = """
     ON CONFLICT DO NOTHING
 """
 # Only the first message of a sensor changes the room. Readings never wait for a lock, so if
-# somebody else is changing the room, the next message does it. The same is true after a message
-# that the worker skips because of its time, which never comes here. Nobody else locks a new room.
+# somebody else is changing the room, `_NOTE_MISSED_SENSORS` does it later. A message that the
+# worker skips because of its time never comes here. Nobody else locks a new room.
 _NOTE_SENSOR = """
     UPDATE rooms SET had_sensor = true WHERE id IN (
         SELECT id FROM rooms WHERE name = ANY(%s) AND NOT had_sensor
+        FOR NO KEY UPDATE SKIP LOCKED
+    )
+"""
+# Once a minute, because the message that found the room locked can be the last one of its sensor.
+_NOTE_MISSED_SENSORS = """
+    UPDATE rooms SET had_sensor = true WHERE id IN (
+        SELECT id FROM rooms WHERE NOT had_sensor AND (last_rejected_at IS NOT NULL
+            OR EXISTS (SELECT FROM readings WHERE room_id = rooms.id))
         FOR NO KEY UPDATE SKIP LOCKED
     )
 """
@@ -75,7 +83,8 @@ _IS_BEHIND = """
     EXISTS (SELECT FROM readings WHERE room_id = rooms.id AND NOT clock_was_wrong
         AND measured_at > humidity_checked_until AND measured_at < %(limit)s + %(look_back)s)
 """
-# One search per room, because the primary key starts with the room.
+# One search per room, because the primary key starts with the room. As long as nobody has noted the
+# sensor of a room, its readings are the only sign of it.
 _DELETE_OLD = f"""
     DELETE FROM readings USING (
         SELECT old.room_id, old.measured_at
@@ -84,7 +93,7 @@ _DELETE_OLD = f"""
             WHERE room_id = rooms.id AND measured_at < %(limit)s
             ORDER BY measured_at LIMIT %(batch)s
         ) AS old
-        WHERE NOT {_IS_BEHIND}
+        WHERE had_sensor AND NOT {_IS_BEHIND}
     ) AS expired
     WHERE readings.room_id = expired.room_id AND readings.measured_at = expired.measured_at
 """  # noqa: S608
@@ -184,6 +193,8 @@ class ReadingStore:
         return self._connection.execute(query, parameters).fetchone()[0]
 
     def rooms(self) -> list[int]:
+        """Return all rooms for the next check, and note the sensors that `save` could not note."""
+        self._connection.execute(_NOTE_MISSED_SENSORS)
         return humidity_check.room_ids(self._connection)
 
     def forget_wrong_times(self, wrong_times: WrongTimes) -> int:
