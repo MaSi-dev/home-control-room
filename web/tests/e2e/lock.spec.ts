@@ -231,12 +231,21 @@ test("a late message does not hide why a login failed", async ({ page, context, 
     await other.evaluate((what) => new BroadcastChannel("hcr.session").postMessage(what), change);
     await checked;
   };
+  const password = page.getByLabel("Password", { exact: true });
   for (const change of CHANGES) {
+    await password.fill("invented-typed-word");
+    await page.getByRole("button", { name: "Show password" }).click();
     await tell(change);
-    await page.waitForTimeout(200); // long enough to hide it by mistake
+    // The form is new, only the reason is still there.
+    await expect(password).toHaveValue("");
+    await expect(password).toHaveAttribute("type", "password");
     await expect(reason).toHaveText("User name or password is wrong.");
   }
-  // But the message still counts.
+  // After a break, somebody else can be here.
+  await setVisible(page, false);
+  await setVisible(page, true);
+  await expect(password).toBeVisible();
+  await expect(reason).toHaveCount(0);
   await become("resident");
   await tell("login");
   await shows(page, "resident");
