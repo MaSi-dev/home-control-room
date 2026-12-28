@@ -104,6 +104,12 @@ export function startSession() {
     tabs.onmessage = ({ data }: MessageEvent<TabMessage>) => {
       // Then this tab shows nobody, and soon knows more than the message.
       if (api.isLoggingIn()) return;
+      // Here is nobody to hide, so the form can stay. The message can be older than a login that
+      // failed here in the meantime, and then the person must still see why.
+      if (sessionState.get().status === "anonymous" && coverState.get() === null) {
+        void api.loadSession().catch(() => {});
+        return;
+      }
       // Everything private goes away now, and not only when the server has answered. After a new
       // password it is still the same person, so an open page can stay behind the cover.
       if (sessionState.get().status === "active" && data !== "password") {
