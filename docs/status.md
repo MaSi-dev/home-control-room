@@ -15,7 +15,7 @@ accepts it after the test on the Pi.
 | E Bosch heating | [#17](https://github.com/MaSi-dev/home-control-room/pull/17) | Temperature, target temperature and valve, read-only |
 | F IKEA lights | [#18](https://github.com/MaSi-dev/home-control-room/pull/18) | On or off, brightness and reachable, read-only |
 | G AI adviser | [#23](https://github.com/MaSi-dev/home-control-room/pull/23) | A design, no code |
-| Tabs of the web app | [#21](https://github.com/MaSi-dev/home-control-room/pull/21) | A message between two tabs could come too late. Found through a test that failed once |
+| Tabs of the web app | [#21](https://github.com/MaSi-dev/home-control-room/pull/21), [#25](https://github.com/MaSi-dev/home-control-room/pull/25) | A message between two tabs could come too late, and then hide why a login failed. Found through tests that failed once |
 
 ## Reviews
 
