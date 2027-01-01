@@ -53,9 +53,18 @@ https://{$HCR_HOSTNAME} {
 		-Via
 		defer # until Caddy has added them
 	}
+	# A little more than the 64 KB of the API, which so still answers for itself in most cases. Without
+	# this, many large uploads at the same time need more memory than this program may have.
+	request_body {
+		max_size 72KB
+	}
 	# Caddy replaces the X-Forwarded-For of the client, because no other proxy is trusted here. The
 	# API relies on it for the login limit.
 	reverse_proxy unix//run/api/api.sock
+	handle_errors 413 {
+		header -Server
+		respond "The request is too large." 413
+	}
 	handle_errors {
 		header -Server
 		respond "Home Control Room is not ready. Please try again in a minute." {err.status_code}

@@ -472,7 +472,24 @@ yourself out.**
 
 5. Keep both connections open and make a third one with `ssh -4 USER@PI`. If it does not work, turn the
    firewall off again: `sudo ufw disable` in an open connection, or with a screen and a keyboard.
-6. `sudo ufw status verbose` must show `Default: deny (incoming)` and only your two rules.
+6. **Only if the third connection works, delete old rules.** An older rule, for example `OpenSSH`, can still
+   let every device in, also with IPv6. Look for lines other than your two with `YOUR_NETWORK`:
+
+   ```sh
+   sudo ufw status numbered
+   ```
+
+   Such a rule often has two lines, one of them with `(v6)`. This deletes both. Write the rule as in
+   the first column:
+
+   ```sh
+   sudo ufw delete allow OpenSSH
+   ```
+
+   If ufw does not find it, use the number in the brackets: `sudo ufw delete NUMBER`. Then show the list again
+   before you delete the next one, because all numbers have changed. Never delete the two rules with
+   `YOUR_NETWORK`. At the end, make one more new connection with `ssh -4 USER@PI`, and only then close the others.
+7. `sudo ufw status verbose` must show `Default: deny (incoming)` and only your two rules, without `(v6)`.
 
 - The rules are for IPv4. With only `ssh`, your computer may try IPv6 first and wait a while.
 - The name `raspberrypi.local` keeps working, because ufw lets these questions (mDNS) through.

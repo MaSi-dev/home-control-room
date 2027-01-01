@@ -65,7 +65,7 @@ Measured on 2026-12-26 on a virtual Debian 13 arm64 machine with 4 GB. The limit
 | 200 clients at once | 35 MB |
 | 1000 open connections | 64 MB |
 | 1000 connections that each send 15 KB of a request and stop | 97 MB |
-| 60 uploads of 20 MB at the same moment | above the limit: Linux ends Caddy, and Docker starts it again within a second |
+| 60 uploads of 20 MB at the same moment | 19 MB, measured on 2026-12-27 in the automatic test. Before Caddy had a limit for uploads: more than 128 MB, so Linux ended it and Docker started it again |
 
 ## Known limits
 
@@ -83,6 +83,10 @@ Measured on 2026-12-26 on a virtual Debian 13 arm64 machine with 4 GB. The limit
 - HSTS counts for the whole name. Other programs of this Pi at `http://NAME` open only with HTTPS in browsers
   that know the web app, up to a year after an uninstall. Deleting the website data ends this.
 - The certificate contains the name of the Pi. Choose a name that says nothing about you.
+- **A serious bug in Caddy could expose the key of the certificate authority,** because Caddy reads it to
+  make its own certificates. Then somebody in the home network could pretend to be the web app, but no other
+  website, because the certificate is only valid for our name. `replace-authority` ends this. Optional later:
+  give Caddy only an intermediate key that is valid for a short time, and keep the root key away from it.
 - `ufw` must be set up by hand. The rules contain the network, so they must change with it.
 - Android finds names with `.local` only with updates since November 2021. Others need a name from the router.
 - **Not tried:** real iPhones and Android phones, Safari on a Mac with an installed certificate, and
