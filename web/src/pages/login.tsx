@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { useLanguage } from "../i18n/index.ts";
 import { type Language, setLanguage } from "../lib/settings.ts";
-import { api } from "../state/session.ts";
+import { api, loginProblem } from "../state/session.ts";
 import { Choices, Field, Form, SubmitButton, useAction } from "../ui/form.tsx";
 import { Mark } from "../ui/icons.tsx";
 import { expectNewPage } from "../ui/page.tsx";
@@ -27,7 +27,7 @@ export function LoginPage({ expired }: { expired: boolean }) {
   const { t } = useLanguage();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const action = useAction();
+  const action = useAction(loginProblem);
 
   useEffect(expectNewPage, []);
   useEffect(() => {

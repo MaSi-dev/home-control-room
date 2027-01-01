@@ -64,8 +64,8 @@ interface Options {
   onSession: (session: Session | null, expired: boolean) => void;
   /**
    * Other tabs must hear of this. After a break or a lost answer, it is only possible that it has
-   * happened. It is called before the work in `alone` ends. Or the message could disturb what the
-   * next tab does, for example hide why its login failed.
+   * happened. It is called before the work in `alone` ends, so the next tab mostly knows it before
+   * its own turn. But the browser does not promise this, and a message can also come later.
    */
   onChange: (change: SessionChange) => void;
 }

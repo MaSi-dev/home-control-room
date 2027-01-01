@@ -5,6 +5,7 @@ import type { Dictionary } from "../i18n/en.ts";
 import { useLanguage } from "../i18n/index.ts";
 import { breaks } from "../lib/breaks.ts";
 import { checkField, kindOf, LENGTHS } from "../lib/fields.ts";
+import { createStore, type Store, useStore } from "../lib/store.ts";
 
 /** The problem of each field, as a finished text. */
 export type FieldErrors = Record<string, string>;
@@ -41,21 +42,25 @@ export function checkText(t: Dictionary, field: string, value: string): FieldErr
   return code ? { [field]: fieldText(t, field, code) } : {};
 }
 
-/** Runs one action at a time and keeps its error. */
-export function useAction() {
+/** Runs one action at a time and keeps its error, in `kept` also for the next form. */
+export function useAction(kept?: Store<ApiError | null>) {
   const { t } = useLanguage();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
+  const [own] = useState(() => createStore<ApiError | null>(null));
+  const problem = kept ?? own;
+  const error = useStore(problem);
 
   async function run(action: () => Promise<unknown>): Promise<boolean> {
     if (busy) return false;
     setBusy(true);
-    setError(null);
+    problem.set(null);
     try {
       await action();
       return true;
     } catch (reason) {
-      setError(reason instanceof ApiError ? reason : new ApiError("unexpected"));
+      const next = reason instanceof ApiError ? reason : new ApiError("unexpected");
+      // The form after a break does not know what was interrupted.
+      if (!kept || next.code !== "interrupted") problem.set(next);
       return false;
     } finally {
       setBusy(false);
@@ -67,7 +72,7 @@ export function useAction() {
     run,
     error,
     message: error && errorText(t, error),
-    clear: () => setError(null),
+    clear: () => problem.set(null),
   };
 }
 

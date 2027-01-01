@@ -218,9 +218,42 @@ for (const [what, login, text] of failures) {
   });
 }
 
+/** The browser promises nothing about when a message arrives, compared with the next turn. */
+test("a late message does not hide why a login failed", async ({ page, context, become }) => {
+  const other = await context.newPage();
+  await other.goto("/");
+  await page.goto("/");
+  await logIn(page, wrong);
+  const reason = page.getByRole("alert");
+  await expect(reason).toHaveText("User name or password is wrong.");
+  const tell = async (change: Change) => {
+    const checked = page.waitForResponse("**/api/session");
+    await other.evaluate((what) => new BroadcastChannel("hcr.session").postMessage(what), change);
+    await checked;
+  };
+  const password = page.getByLabel("Password", { exact: true });
+  for (const change of CHANGES) {
+    await password.fill("invented-typed-word");
+    await page.getByRole("button", { name: "Show password" }).click();
+    await tell(change);
+    // The form is new, only the reason is still there.
+    await expect(password).toHaveValue("");
+    await expect(password).toHaveAttribute("type", "password");
+    await expect(reason).toHaveText("User name or password is wrong.");
+  }
+  // After a break, somebody else can be here.
+  await setVisible(page, false);
+  await setVisible(page, true);
+  await expect(password).toBeVisible();
+  await expect(reason).toHaveCount(0);
+  await become("resident");
+  await tell("login");
+  await shows(page, "resident");
+});
+
 /**
- * Otherwise the next tab can log in before it gets the message, and then forgets why its login
- * failed. The test above failed for this reason, but only rarely.
+ * Otherwise the next tab often gets the message only after its own turn, and then has to ask the
+ * server once more.
  */
 test("the message about an interrupted change comes before the next turn", async ({
   page,

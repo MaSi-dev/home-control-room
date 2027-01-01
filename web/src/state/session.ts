@@ -22,6 +22,12 @@ export const sessionState = createStore<SessionState>({ status: "loading" });
 export const coverState = createStore<null | "checking" | FailureCode>("checking");
 
 /**
+ * Why the last login of this tab failed. It is not in the form, because a message of another tab
+ * makes a new one. Such a message can be older than the login, see `onChange` in the client.
+ */
+export const loginProblem = createStore<ApiError | null>(null);
+
+/**
  * All tabs share one cookie, so a login in one tab changes the person in every tab. The message
  * says only what happened, never who it was. Other tabs ask the server.
  */
@@ -49,6 +55,7 @@ export const api = createClient({
         replaceRoute({ page: "overview" });
       }
       person = next;
+      loginProblem.set(null);
       sessionState.set({ status: "active", session });
     } else {
       clearRooms();
@@ -85,12 +92,16 @@ export async function uncover() {
 
 /** Covers already when the tab goes away, so that nothing old can flash up when it comes back. */
 function watchBreaks() {
-  document.addEventListener("visibilitychange", () => {
+  const leave = () => {
+    loginProblem.set(null); // somebody else can come back
     cover();
+  };
+  document.addEventListener("visibilitychange", () => {
+    leave();
     if (!document.hidden) void uncover();
   });
   // The browser can keep the whole page while it shows another one.
-  addEventListener("pagehide", cover);
+  addEventListener("pagehide", leave);
   addEventListener("pageshow", () => {
     if (coverState.get() !== null && !document.hidden) void uncover();
   });
