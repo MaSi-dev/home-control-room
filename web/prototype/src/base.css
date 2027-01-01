@@ -1,0 +1,464 @@
+/*
+ * The hills keep the quiet sea green of today's app. Each room has the colour of its wall paint, in
+ * the house, in the list and on its page. So colour means "which room" and never "how bad".
+ */
+:root {
+  --serif: "Imbue", "Iowan Old Style", Georgia, serif;
+  font-family: "Figtree", system-ui, sans-serif;
+
+  /* The names that the charts and forms of the real app use. */
+  --action: var(--ink);
+  --on-action: var(--on-ink);
+  --action-press: var(--ink-soft);
+  --line: var(--track);
+  --gap: 0.75rem;
+  --radius: 1.4rem;
+  --radius-small: 0.9rem;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+
+  --sky-top: #a9d0d8;
+  --sky-low: #f9e3c6;
+  --far: #a9c8bf;
+  --near: #6c9d84;
+  --ground: #e4ecd9;
+  --ink: #12271f;
+  --ink-soft: #40564c;
+  --on-ink: #f4f8f0;
+  --panel: #f7faf1;
+  --edge: #6d8377;
+  --mist: #ffffff;
+  --haze: #e6eae6;
+  --sun: #ffd98a;
+  --glow: #fff0c9;
+  --roof: #b4573d;
+  --wall: #fbf6ea;
+  --a: #35544c;
+  --b: #ffffff;
+  --c: #d58f5f;
+  --alert: #7d4300;
+  --alert-fill: #8a4a00;
+  --on-alert: #ffffff;
+  --alert-wash: #ffe9c2;
+  --alert-mark: #e08a1e;
+  --track: rgb(18 39 31 / 16%);
+  --well: #ecf1e4;
+  --error: #a02413;
+  --temperature: #a2452b;
+  --humidity: #1d6478;
+  --paint-1: #f1d3c0;
+  --paint-2: #d3dbee;
+  --paint-3: #c3e3e2;
+  --paint-4: #f0e0b8;
+  --paint-5: #dbe6b4;
+  --paint-6: #ecd2d6;
+}
+:root[data-time="midday"] {
+  --sky-top: #7fc0dc;
+  --sky-low: #e3f2ec;
+  --far: #a5cfc4;
+  --near: #5fa27c;
+  --ground: #e6f0d6;
+  --sun: #fff3b8;
+  --glow: #fffbe2;
+}
+:root[data-time="sunset"],
+:root[data-time="night"] {
+  color-scheme: dark;
+  --sky-top: #0a1a24;
+  --sky-low: #21454f;
+  --far: #1f434b;
+  --near: #142e34;
+  --ground: #0e2024;
+  --ink: #ecf2e9;
+  --ink-soft: #b4c5bf;
+  --on-ink: #0e2024;
+  --panel: #172d32;
+  --edge: #7d958f;
+  --mist: #a9c3c6;
+  --haze: #3a5459;
+  --sun: #f5efd9;
+  --glow: #9fc1c4;
+  --roof: #5a3a37;
+  --wall: #35494b;
+  --a: #0f2327;
+  --b: #7f9896;
+  --c: #56706f;
+  --alert: #ffca7a;
+  --alert-fill: #ffc062;
+  --on-alert: #2b1900;
+  --alert-wash: #3d2c10;
+  --alert-mark: #f0a63c;
+  --track: rgb(236 242 233 / 20%);
+  --well: #10262b;
+  --error: #ffb4a3;
+  --temperature: #f0a184;
+  --humidity: #84c5d6;
+  --paint-1: #46302a;
+  --paint-2: #28365a;
+  --paint-3: #1c484b;
+  --paint-4: #453a1d;
+  --paint-5: #344220;
+  --paint-6: #4a2f3a;
+}
+:root[data-time="sunset"] {
+  --sky-top: #34506a;
+  --sky-low: #f3a566;
+  --far: #7c5c5c;
+  --near: #38474c;
+  --ground: #1f3135;
+  --on-ink: #1f3135;
+  --panel: #2a4044;
+  --mist: #e6c3ab;
+  --haze: #a98a80;
+  --sun: #ffd08a;
+  --glow: #ffb36b;
+  --roof: #8f4a39;
+  --wall: #6b625d;
+}
+:root[data-time="sunset"] {
+  --well: #22373b;
+}
+
+/* Both fonts have the SIL Open Font License. The licences are in the folder fonts. */
+@font-face {
+  font-family: "Imbue";
+  src: url("../fonts/imbue-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Figtree";
+  src: url("../fonts/figtree-latin.woff2") format("woff2");
+  font-weight: 300 900;
+  font-display: swap;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+fieldset {
+  margin: 0;
+  padding: 0;
+}
+fieldset {
+  border: 0;
+}
+ul,
+ol {
+  list-style: none;
+}
+h1,
+h2 {
+  hyphens: auto;
+  overflow-wrap: anywhere;
+  font-family: var(--serif);
+  font-variation-settings: "opsz" 34;
+  font-weight: 420;
+  letter-spacing: 0.012em;
+  text-wrap: balance;
+}
+h1:focus {
+  outline: none;
+}
+h2 {
+  font-size: 1.625rem;
+  line-height: 1.1;
+}
+h3 {
+  font-size: 1rem;
+  font-weight: 600;
+}
+a {
+  color: inherit;
+}
+table {
+  border-collapse: collapse;
+}
+svg {
+  display: block;
+}
+::selection {
+  background: var(--ink);
+  color: var(--ground);
+}
+:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+  border-radius: 0.5rem;
+}
+.icon {
+  flex: none;
+  width: 1.35em;
+  height: 1.35em;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skip {
+  position: fixed;
+  z-index: 20;
+  top: 0.5rem;
+  left: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: var(--ink);
+  color: var(--on-ink);
+  font: inherit;
+}
+.skip:not(:focus) {
+  transform: translateY(-5rem);
+}
+.quiet,
+.hint {
+  color: var(--ink-soft);
+}
+/* In the place of a value that nobody knows now. */
+.none {
+  color: var(--ink-soft);
+  font-weight: 400;
+}
+.value {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.unit {
+  margin-left: 0.12em;
+  font-size: 0.6em;
+}
+.tint-1 {
+  --paint: var(--paint-1);
+}
+.tint-2 {
+  --paint: var(--paint-2);
+}
+.tint-3 {
+  --paint: var(--paint-3);
+}
+.tint-4 {
+  --paint: var(--paint-4);
+}
+.tint-5 {
+  --paint: var(--paint-5);
+}
+.tint-6 {
+  --paint: var(--paint-6);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 1.75rem;
+  font-weight: 600;
+}
+.mark {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+.mark-house {
+  fill: var(--ink);
+}
+.mark-scale {
+  fill: none;
+  stroke: var(--on-ink);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+.mark-pointer {
+  fill: var(--on-ink);
+}
+
+/* The menu is at the bottom of a phone, in reach of the thumb. */
+.menu {
+  position: fixed;
+  z-index: 5;
+  inset: auto 0 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 0.3rem 0.4rem calc(0.3rem + env(safe-area-inset-bottom));
+  background: var(--panel);
+  box-shadow: 0 -1px 0 var(--track);
+}
+.menu a {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 0.1rem;
+  min-height: 3.25rem;
+  border-radius: 1.1rem;
+  font-size: 0.8125rem;
+  text-decoration: none;
+}
+.menu a[aria-current] {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+.menu .icon {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+.menu-count {
+  position: absolute;
+  top: 0.2rem;
+  left: calc(50% + 0.5rem);
+  min-width: 1.2rem;
+  padding: 0 0.3rem;
+  border-radius: 1rem;
+  background: var(--alert-fill);
+  color: var(--on-alert);
+  font-size: 0.75rem;
+  line-height: 1.2rem;
+  text-align: center;
+}
+
+/* Room, reason and target time. */
+.ticket-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.7rem 0.9rem 0.75rem;
+  border-radius: var(--radius);
+  background: var(--alert-wash);
+  box-shadow: inset 0 0 0 2px var(--alert-mark);
+  line-height: 1.3;
+}
+.ticket-card > .icon {
+  width: 1.6rem;
+  height: 1.6rem;
+  color: var(--alert);
+}
+.ticket-card :is(h1, h2) {
+  font-size: 1.75rem;
+  line-height: 1.05;
+}
+.ticket-card a {
+  text-decoration: none;
+}
+.ticket-card a::after {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+  content: "";
+}
+.ticket-card a:focus-visible {
+  outline: none;
+}
+.ticket-card a:focus-visible::after {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+}
+.ticket-due {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.explain {
+  display: flex;
+  gap: 0.6rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-small);
+  background: var(--panel);
+}
+.explain.lost {
+  margin-bottom: 0.75rem;
+}
+.stack > .explain.lost {
+  margin-bottom: 0;
+}
+/* Belongs to the prototype and not to the app, like the demo bar. */
+.demo-note {
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-small);
+  background: #17181a;
+  color: #f2f2f2;
+  font-size: 0.9375rem;
+}
+
+@media (hover: hover) {
+  .menu a:not([aria-current]):hover {
+    background: var(--track);
+  }
+  .ticket-card:has(a:hover) :is(h1, h2) {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.16em;
+  }
+}
+
+@media (min-width: 56rem) {
+  .menu {
+    position: static;
+    display: flex;
+    gap: 0.25rem;
+    padding: 0;
+    background: none;
+    box-shadow: none;
+  }
+  .menu a {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    border-radius: 2rem;
+    font-size: 0.9375rem;
+  }
+  .menu .icon {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+  .menu-count {
+    position: static;
+  }
+}
+
+/* The mist moves slowly. Nothing else moves on its own. */
+@keyframes drift {
+  from {
+    transform: translateX(-20px);
+  }
+  to {
+    transform: translateX(20px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

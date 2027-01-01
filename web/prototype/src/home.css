@@ -1,0 +1,494 @@
+/* The picture. `--s` is the size of one unit of the drawing, and `--h` how much of it is visible. */
+.hero {
+  --h: 15.25rem;
+  --s: 0.0375rem;
+  --at: 50%;
+  --below: 0.75rem;
+  position: relative;
+  height: var(--h);
+  overflow: hidden;
+  background: linear-gradient(var(--sky-top), var(--sky-low) 80%);
+}
+/* The flag on the roof stays visible under the ticket. */
+.hero.with-ticket {
+  --h: 18rem;
+  --s: 0.035rem;
+}
+/* With more than three rooms, the house has more floors. */
+.hero.tall {
+  --s: 0.0245rem;
+}
+/* The words stand on the dark part of the evening sky. */
+[data-time="sunset"] .hero {
+  background: linear-gradient(var(--sky-top) 52%, var(--sky-low) 84%);
+}
+.scene {
+  position: absolute;
+  inset: 0;
+}
+.scene > svg {
+  position: absolute;
+  /* The house stands at 2300 of 3400, and 74 units above the bottom of the drawing. */
+  bottom: calc(var(--below) - 74 * var(--s));
+  left: calc(var(--at) - 2300 * var(--s));
+  width: calc(3400 * var(--s));
+  height: calc(640 * var(--s));
+  overflow: visible;
+}
+.land,
+.house path,
+.house rect {
+  transition: fill 0.9s ease;
+}
+.far {
+  fill: var(--far);
+}
+.near {
+  fill: var(--near);
+}
+.front {
+  fill: var(--ground);
+}
+/* In the mist, everything far away becomes pale. */
+[data-air="humid"] .home .hero {
+  background: linear-gradient(
+    color-mix(in srgb, var(--sky-top) 55%, var(--haze)),
+    color-mix(in srgb, var(--sky-low) 25%, var(--haze)) 80%
+  );
+}
+[data-air="humid"][data-time="sunset"] .home .hero {
+  background: linear-gradient(var(--sky-top) 40%, var(--haze) 84%);
+}
+[data-air="humid"] .home .far {
+  fill: color-mix(in srgb, var(--far) 28%, var(--haze));
+}
+[data-air="humid"] .home .near {
+  fill: color-mix(in srgb, var(--near) 62%, var(--haze));
+}
+[data-air="humid"] .home .light {
+  opacity: 0.55;
+}
+.stars {
+  opacity: 0.7;
+  fill: #f3efdc;
+}
+
+/* The sun rises on the right of the house, and sets on the left. */
+.light {
+  transform: translate(2566px, 398px);
+  transition: transform 1.2s var(--ease-out);
+}
+.light.midday {
+  transform: translate(2566px, 300px);
+}
+.light.sunset {
+  transform: translate(2034px, 430px);
+}
+.light.night {
+  transform: translate(2566px, 340px);
+}
+.with-ticket .light.night {
+  transform: translate(2566px, 420px);
+}
+.sun,
+.moon {
+  fill: var(--sun);
+}
+.glow-inside {
+  stop-color: var(--glow);
+  stop-opacity: 0.8;
+}
+[data-time="night"] .glow-inside {
+  stop-opacity: 0.25;
+}
+.glow-outside {
+  stop-color: var(--glow);
+  stop-opacity: 0;
+}
+.mist-inside {
+  stop-color: var(--mist);
+  stop-opacity: 0.8;
+}
+.mist-inside.soft {
+  stop-opacity: 0.55;
+}
+.mist-outside {
+  stop-color: var(--mist);
+  stop-opacity: 0;
+}
+[data-time="night"] .mist-inside {
+  stop-opacity: 0.62;
+}
+[data-time="night"] .mist-inside.soft {
+  stop-opacity: 0.42;
+}
+.mist {
+  animation: drift 16s ease-in-out infinite alternate;
+}
+.mist.slow {
+  animation-duration: 24s;
+  animation-direction: alternate-reverse;
+}
+
+/* The house */
+.roof {
+  fill: var(--roof);
+}
+.wall {
+  fill: var(--wall);
+}
+.step,
+.door,
+.shutter rect {
+  fill: var(--a);
+}
+.shutter path {
+  fill: none;
+  stroke: var(--wall);
+  stroke-width: 2;
+  stroke-opacity: 0.45;
+}
+.cell-paint {
+  fill: var(--paint);
+}
+.cell .a {
+  fill: var(--a);
+}
+.cell .b {
+  fill: var(--b);
+}
+.cell .c {
+  fill: var(--c);
+}
+.cell .s {
+  fill: none;
+  stroke: var(--a);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+/* A lamp is on in this room. */
+.lit .cell-paint {
+  fill: #ffd58c;
+}
+.lit .a {
+  fill: #5b3a22;
+}
+.lit .s {
+  stroke: #5b3a22;
+}
+.lit .b {
+  fill: #fff3d6;
+}
+.lit .c {
+  fill: #c97f45;
+}
+.cell-unknown {
+  fill: var(--wall);
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-dasharray: 6 5;
+}
+.hatch {
+  stroke: var(--ink);
+  stroke-width: 1.4;
+  stroke-opacity: 0.55;
+}
+.cell-ticket {
+  fill: none;
+  stroke: var(--alert-mark);
+  stroke-width: 4;
+}
+.flag-pole {
+  stroke: var(--ink);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+.house .flag-cloth {
+  fill: var(--alert-mark);
+}
+
+/* Without fresh data there is no weather and no light, only a sketch on paper. */
+[data-air="lost"] .home .hero {
+  background: var(--ground);
+}
+.sketch :is(.light, .stars) {
+  display: none;
+}
+.sketch path,
+.sketch rect {
+  fill: var(--ground);
+  stroke: var(--edge);
+  stroke-width: 2;
+  stroke-dasharray: 7 6;
+}
+.sketch .hatch {
+  stroke-width: 1.4;
+  stroke-dasharray: none;
+}
+.sketch rect[fill^="url"] {
+  fill: url("#unknown");
+}
+
+/* The words on the picture */
+.hero-bar,
+.hero-text {
+  position: relative;
+  padding-inline: 1rem;
+}
+.hero-bar {
+  padding-top: calc(0.6rem + env(safe-area-inset-top));
+}
+.hero-text {
+  padding-top: 0.4rem;
+}
+.hero-text > h1 {
+  font-size: 2.125rem;
+  line-height: 1;
+}
+.hero-text > p {
+  margin-top: 0.3rem;
+}
+
+.home-main {
+  display: grid;
+  gap: 2rem;
+  padding: 0.6rem 0.75rem calc(6rem + env(safe-area-inset-bottom));
+}
+
+/* One line for each room: name, status, humidity. */
+.rooms {
+  display: grid;
+  gap: 0.5rem;
+}
+.room {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 1rem;
+  align-items: center;
+  min-height: 4.5rem;
+  padding: 0.6rem 1.1rem;
+  border-radius: var(--radius);
+  background: var(--paint);
+  line-height: 1.3;
+  transition:
+    background 0.9s ease,
+    transform 0.16s var(--ease-out);
+}
+.room:active {
+  transform: scale(0.985);
+}
+.room h2 {
+  align-self: end;
+  font-size: 1.625rem;
+  line-height: 1.05;
+}
+.room h2 a {
+  text-decoration: none;
+}
+.room h2 a::after {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+  content: "";
+}
+.room h2 a:focus-visible {
+  outline: none;
+}
+.room h2 a:focus-visible::after {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+}
+.room-state {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  align-self: start;
+}
+.room-value {
+  display: grid;
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  justify-items: end;
+}
+.room-value strong {
+  font-size: 1.875rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.room-value span {
+  font-size: 0.875rem;
+}
+.room-value.none {
+  max-width: 6.5rem;
+  font-size: 0.9375rem;
+  text-align: right;
+  text-wrap: balance;
+}
+.room.humid,
+.room-head.humid {
+  box-shadow: inset 0 0 0 3px var(--alert-mark);
+}
+.humid > .room-state {
+  justify-self: start;
+  padding: 0.05rem 0.7rem 0.05rem 0.45rem;
+  border-radius: 1rem;
+  background: var(--alert-fill);
+  color: var(--on-alert);
+  font-weight: 600;
+}
+.room.unknown,
+.room-head.unknown {
+  outline: 2px dashed var(--edge);
+  outline-offset: -2px;
+  background: var(--ground);
+}
+
+/* Details of all rooms */
+.more,
+.picture {
+  padding-inline: 0.35rem;
+}
+.more > ul {
+  display: grid;
+  gap: 1.1rem;
+  margin: 0.8rem 0 1rem;
+}
+.more dl {
+  margin-top: 0.15rem;
+}
+.more dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.4rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.more dt {
+  color: var(--ink-soft);
+}
+.more dd {
+  text-align: right;
+}
+.picture ul {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.8rem;
+}
+.picture li {
+  display: flex;
+  gap: 0.6rem;
+}
+.home-main > .button {
+  margin-top: -1.4rem;
+}
+
+/* Very narrow phones need one more line for a headline. */
+@media (max-width: 22.4rem) {
+  .hero,
+  .hero.with-ticket {
+    --h: 18.5rem;
+    --s: 0.032rem;
+  }
+  .hero-text > h1 {
+    font-size: 1.875rem;
+  }
+}
+
+@media (hover: hover) {
+  .room:has(a:hover) h2 {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.16em;
+  }
+}
+
+@media (min-width: 56rem) {
+  .hero,
+  .hero.with-ticket {
+    --h: 25rem;
+    --s: 0.0625rem;
+    --at: 74%;
+    --below: 1.75rem;
+  }
+  .hero.tall {
+    --s: 0.046rem;
+  }
+  .with-ticket .light.night {
+    transform: translate(2566px, 340px);
+  }
+  .hero-bar,
+  .hero-text,
+  .home-main {
+    width: min(100% - 5rem, 78rem);
+    margin-inline: auto;
+    padding-inline: 0;
+  }
+  .hero-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 1.1rem;
+  }
+  .hero-text {
+    padding-top: 3.5rem;
+  }
+  .hero-text > h1 {
+    max-width: 9em;
+    font-size: 4.5rem;
+    line-height: 0.95;
+  }
+  .hero-text > p {
+    margin-top: 1rem;
+    font-size: 1.25rem;
+  }
+  .hero .ticket-card {
+    max-width: 32rem;
+    padding: 1.4rem 1.5rem;
+    font-size: 1.125rem;
+  }
+  .hero .ticket-card h1 {
+    margin-bottom: 0.3rem;
+    font-size: 2.75rem;
+  }
+  .home-main {
+    gap: 2.5rem;
+    padding-block: 0.75rem 3rem;
+  }
+  .rooms,
+  .more > ul {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1rem;
+  }
+  .more > ul {
+    gap: 2rem 1rem;
+  }
+  .room {
+    min-height: 7.5rem;
+    padding: 1.2rem 1.4rem;
+  }
+  .room h2 {
+    font-size: 2.125rem;
+  }
+  .room-value strong {
+    font-size: 2.75rem;
+  }
+  .more,
+  .picture {
+    padding: 0;
+  }
+  .more li {
+    padding-inline: 1.4rem;
+  }
+  .more > h2,
+  .more > p,
+  .picture {
+    padding-inline: 1.4rem;
+  }
+  .picture ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 2rem;
+  }
+}
